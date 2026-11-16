@@ -7,6 +7,8 @@ import { inject } from 'vue'
 import { connectionErrorsKey } from './connection-errors'
 import ChevronIcon from './ChevronIcon.vue'
 import { randomID } from './random-id'
+import { copyText } from './relay-access'
+import { editorSession } from './editor-session'
 import {
   ref,
   shallowRef,
@@ -38,6 +40,7 @@ import DecisionDialog from './DecisionDialog.vue'
 import { useDecision } from './decision'
 const props = defineProps<{
   target: Target
+  workspaceKey: string
   theme: string
   showTree: boolean
   terminalConnected?: boolean
@@ -57,6 +60,12 @@ const systemRoot: FileEntry = {
   modified: '',
 }
 const treeElement = ref<HTMLElement>()
+const deleting = ref(false)
+const renaming = ref(false)
+const selectedEntry = computed(() => {
+  if (!selected.value || selected.value === '/') return undefined
+  return Object.values(childrenByPath).flat().find(entry => entry.path === selected.value)
+})
 const directoryError = ref('')
 const connectionErrors = inject(connectionErrorsKey)
 watch(directoryError, message => {
@@ -75,6 +84,7 @@ const previewExtensions = /\.(png|jpe?g|gif|webp|bmp|ico|svg|avif|pdf|mp3|wav|og
 const error = ref(''),
   note = ref(''),
   menu = ref<{ x: number; y: number; entry: FileEntry | null } | null>(null)
+const menuElement = ref<HTMLElement>()
 const favoritesExpanded = ref(true)
 const favorites = ref<FileEntry[]>([]),
   favoriteKey = `ssh-gateway:favorites:${props.target.id}`
@@ -136,6 +146,45 @@ const documents = shallowRef<Document[]>([]),
   editorElement = ref<HTMLElement>()
 let editor: monaco.editor.IStandaloneCodeEditor | undefined
 const pending = new Map<string, Promise<void>>()
+const rememberedEditor = editorSession(props.workspaceKey)
+let restoringTabs = false, tabsRestored = false
+let tabSelection = 0
+function rememberTabs() {
+  if (disposed || restoringTabs || !tabsRestored) return
+  rememberedEditor.write({
+    files: [
+      ...documents.value.filter(doc => !doc.local).map(doc => ({ path: doc.path, preview: false })),
+      ...previews.value.map(doc => ({ path: doc.path, preview: true })),
+    ].slice(0, 50),
+    active: previewPath.value || activePath.value,
+  })
+}
+watch(() => [documents.value.map(doc => doc.path), previews.value.map(doc => doc.path), activePath.value, previewPath.value], rememberTabs, { deep: true })
+async function restoreTabs() {
+  if (!editor || !sharedID() || restoringTabs || tabsRestored || disposed) return
+  restoringTabs = true
+  const connection = sharedID(), requested = requestedPath, selection = tabSelection
+  const stored = rememberedEditor.read()
+  try {
+    for (const file of stored.files) {
+      if (disposed || connection !== sharedID()) return
+      await open({ name: baseName(file.path), path: file.path, kind: 'file', size: 0, modified: '' }, { background: true, restoring: true, preview: file.preview })
+    }
+    if (disposed || connection !== sharedID()) return
+    tabsRestored = true
+    // A user selecting another tab while files load takes precedence over restoration.
+    if (requestedPath === requested && tabSelection === selection) {
+      const preview = previews.value.find(doc => doc.path === stored.active)
+      const document = documents.value.find(doc => doc.path === stored.active)
+      if (preview) activatePreview(preview)
+      else if (document) activate(document)
+    }
+  } finally {
+    restoringTabs = false
+    rememberTabs()
+    if (!disposed && sharedID() && connection !== sharedID()) void restoreTabs()
+  }
+}
 const active = computed(() =>
   documents.value.find((d) => d.path === activePath.value),
 )
@@ -281,11 +330,18 @@ function context(event: MouseEvent, entry: FileEntry | null) {
     y: Math.max(52, Math.min(event.clientY, window.innerHeight - 410)),
     entry,
   }
+  void nextTick(() => {
+    const bounds = menuElement.value?.getBoundingClientRect()
+    if (!menu.value || !bounds) return
+    menu.value.x = Math.max(8, Math.min(menu.value.x, window.innerWidth - bounds.width - 8))
+    menu.value.y = Math.max(8, Math.min(menu.value.y, window.innerHeight - bounds.height - 8))
+  })
 }
 function hideMenu() {
   menu.value = null
 }
 function activate(d: Document) {
+  ++tabSelection
   previewPath.value = ''
   if (!d.local) lastOpenedDirectory.value = parentPath(d.path)
   requestedPath = d.path
@@ -297,6 +353,7 @@ function activate(d: Document) {
   editor?.focus()
 }
 function activatePreview(doc: PreviewDocument) {
+  ++tabSelection
   if (!previewPath.value && active.value && editor) active.value.view = editor.saveViewState()
   requestedPath = doc.path
   previewPath.value = doc.path
@@ -384,33 +441,38 @@ function openLocalNote() {
   activate(doc)
   void refreshDocument(doc)
 }
-async function open(entry: FileEntry) {
+async function open(entry: FileEntry, options: { background?: boolean; restoring?: boolean; preview?: boolean } = {}) {
   if (entry.kind === 'directory') {
     await navigate(entry.path)
     return
   }
-  lastOpenedDirectory.value = parentPath(entry.path)
-  if (previewExtensions.test(entry.path)) {
+  if (!options.background) lastOpenedDirectory.value = parentPath(entry.path)
+  if (options.preview ?? previewExtensions.test(entry.path)) {
     let doc = previews.value.find(item => item.path === entry.path)
-    if (doc) { activatePreview(doc); return }
+    if (doc) { if (!options.background) activatePreview(doc); return }
     previews.value.push({ path: entry.path, content: null, error: '' })
     doc = previews.value[previews.value.length - 1]!
-    activatePreview(doc)
+    if (!options.background) activatePreview(doc)
     try {
       const result = await call<{ path: string; mime: string; data: string }>({ op: 'preview', path: entry.path })
       if (!disposed && previews.value.includes(doc)) doc.content = result
     } catch (e) {
-      if (!disposed && previews.value.includes(doc)) doc.error = errorText(e)
+      if (!disposed && previews.value.includes(doc)) {
+        if (options.restoring) closePreview(doc)
+        else doc.error = errorText(e)
+      }
     }
     return
   }
-  previewPath.value = ''
-  requestedPath = entry.path
+  if (!options.background) {
+    previewPath.value = ''
+    requestedPath = entry.path
+  }
   const existing = documents.value.find(
     (d) => d.path === (resolvedPaths.get(entry.path) || entry.path),
   )
   if (existing) {
-    activate(existing)
+    if (!options.background) activate(existing)
     return
   }
   if (pending.has(entry.path)) {
@@ -418,7 +480,7 @@ async function open(entry: FileEntry) {
     const loaded = documents.value.find(
       (d) => d.path === (resolvedPaths.get(entry.path) || entry.path),
     )
-    if (loaded && requestedPath === entry.path) activate(loaded)
+    if (loaded && !options.background && requestedPath === entry.path) activate(loaded)
     return
   }
   const task = (async () => {
@@ -429,7 +491,7 @@ async function open(entry: FileEntry) {
       resolvedPaths.set(entry.path, data.path)
       const duplicate = documents.value.find((d) => d.path === data.path)
       if (duplicate) {
-        if (requestedPath === entry.path) activate(duplicate)
+        if (!options.background && requestedPath === entry.path) activate(duplicate)
         return
       }
       const model = monaco.editor.createModel(
@@ -439,6 +501,8 @@ async function open(entry: FileEntry) {
           scheme: 'ssh',
           authority: props.target.id,
           path: data.path,
+          // Keep model identities unique so path changes can preserve undo history.
+          query: randomID(),
         }),
       )
       const doc: Document = {
@@ -451,9 +515,10 @@ async function open(entry: FileEntry) {
         saving: false,
       }
       documents.value = [...documents.value, doc]
-      if (requestedPath === entry.path) activate(doc)
+      if (!options.background && requestedPath === entry.path) activate(doc)
       revision.value++
     } catch (e) {
+      if (options.restoring) return
       error.value = errorText(e)
       if (e instanceof MachineError && [413, 422].includes(e.status)) {
         const result = await ask({
@@ -559,7 +624,74 @@ async function create(directory: boolean, destination: string) {
     error.value = errorText(e)
   }
 }
+async function copyEntry(entry: FileEntry, fullPath: boolean) {
+  error.value = ''
+  try {
+    await copyText(fullPath ? entry.path : entry.name)
+    note.value = msg(fullPath ? 'files.pathCopied' : 'files.nameCopied')
+  } catch (e) { error.value = errorText(e) }
+}
+async function rename(entry: FileEntry) {
+  if (entry.path === '/' || deleting.value || renaming.value || !sharedID()) return
+  const within = (path: string) => path === entry.path || path.startsWith(entry.path + '/')
+  const affected = documents.value.filter(doc => !doc.local && !entry.link && within(doc.path))
+  if (affected.some(doc => doc.saving || doc.refreshing) || [...pending.keys()].some(within) || previews.value.some(doc => within(doc.path) && !doc.content && !doc.error)) {
+    error.value = msg('files.renameBusy')
+    return
+  }
+  const answer = await ask({ title: msg('files.rename'), message: entry.path, input: entry.name, choices: [msg('files.rename')] })
+  if (answer.choice < 0 || answer.text === entry.name) return
+  const name = answer.text
+  if (!name.trim() || name === '.' || name === '..' || /[\/\0]/.test(name)) {
+    error.value = msg('text.c39d8e23e029')
+    return
+  }
+  renaming.value = true
+  error.value = ''
+  try {
+    const result = await call<{ path: string }>({ op: 'rename', path: entry.path, name })
+    const moved = (path: string) => within(path) ? result.path + path.slice(entry.path.length) : path
+    // Invalidate responses for old paths, but keep already loaded subtrees expanded.
+    ++directoryEpoch
+    for (const path of loading) if (!childrenByPath[path]) expanded.delete(path)
+    loading.clear()
+    const cached = Object.entries(childrenByPath)
+    for (const path of Object.keys(childrenByPath)) delete childrenByPath[path]
+    for (const [path, entries] of cached) childrenByPath[moved(path)] = entries.map(item => ({ ...item, path: moved(item.path), name: baseName(moved(item.path)) }))
+    const expandedPaths = [...expanded]
+    expanded.clear()
+    for (const path of expandedPaths) expanded.add(moved(path))
+    for (const doc of affected) {
+      doc.path = moved(doc.path)
+      if (doc.location) doc.location = moved(doc.location)
+      monaco.editor.setModelLanguage(doc.model, language(doc.path))
+    }
+    documents.value = [...documents.value]
+    previews.value = previews.value.map(doc => ({ ...doc, path: moved(doc.path) }))
+    if (!entry.link) activePath.value = moved(activePath.value)
+    previewPath.value = moved(previewPath.value)
+    requestedPath = moved(requestedPath)
+    const aliases = [...resolvedPaths]
+    resolvedPaths.clear()
+    for (const [path, resolved] of aliases) resolvedPaths.set(moved(path), entry.link ? resolved : moved(resolved))
+    selected.value = moved(selected.value)
+    root.value = moved(root.value)
+    lastOpenedDirectory.value = moved(lastOpenedDirectory.value)
+    rememberDirectory(root.value)
+    revision.value++
+    note.value = msg('files.renamed')
+    await refreshDirectory(parentPath(result.path))
+    const oldFavorites = favorites.value.filter(item => within(item.path))
+    if (oldFavorites.length) {
+      // Add the replacements first, so a failed favorites update does not lose saved entries.
+      await updateFavorites('add', oldFavorites.map(item => ({ ...item, path: moved(item.path) })))
+      await updateFavorites('remove', oldFavorites)
+    }
+  } catch (e) { error.value = errorText(e) }
+  finally { renaming.value = false }
+}
 async function remove(entry: FileEntry) {
+  if (entry.path === '/' || !sharedID() || deleting.value || renaming.value) return
   const affected = documents.value.filter(
     (d) =>
       !d.local &&
@@ -576,15 +708,38 @@ async function remove(entry: FileEntry) {
     choices: [msg('text.a3ea3c17b401')],
   })
   if (answer.choice < 0) return
+  deleting.value = true
+  error.value = ''
   try {
     await call({ op: 'delete', path: entry.path })
+    const withinDeleted = (path: string) => path === entry.path || path.startsWith(entry.path + '/')
+    // Ignore directory responses started before deletion and discard stale subtrees.
+    ++directoryEpoch
+    loading.clear()
+    for (const path of Object.keys(childrenByPath)) {
+      if (withinDeleted(path)) delete childrenByPath[path]
+    }
+    for (const path of expanded) if (withinDeleted(path)) expanded.delete(path)
+    for (const [path, resolved] of resolvedPaths) {
+      if (withinDeleted(path) || (!entry.link && withinDeleted(resolved))) resolvedPaths.delete(path)
+    }
     affected.forEach(disposeDoc)
+    for (const doc of [...previews.value]) if (withinDeleted(doc.path)) closePreview(doc)
+    const parent = parentPath(entry.path)
+    if (withinDeleted(selected.value)) selected.value = parent
+    if (withinDeleted(root.value)) {
+      root.value = parent
+      rememberDirectory(parent)
+    }
+    if (withinDeleted(lastOpenedDirectory.value)) lastOpenedDirectory.value = parent
+    await refreshDirectory(parent)
     await updateFavorites('remove', favorites.value.filter(
-      f => f.path === entry.path || f.path.startsWith(entry.path + '/'),
+      f => withinDeleted(f.path),
     ))
-    await refreshDirectory(parentPath(entry.path))
   } catch (e) {
     error.value = errorText(e)
+  } finally {
+    deleting.value = false
   }
 }
 async function menuAction(action: string) {
@@ -601,6 +756,9 @@ async function menuAction(action: string) {
   if (action === 'favorite' && item) favorite(item)
   if (action === 'open' && item) await open(item)
   if (action === 'download' && item) await download(item.path)
+  if (action === 'copy-name' && item) await copyEntry(item, false)
+  if (action === 'copy-path' && item) await copyEntry(item, true)
+  if (action === 'rename' && item) await rename(item)
   if (action === 'delete' && item) await remove(item)
   if (action === 'file' || action === 'directory')
     await create(action === 'directory', destination)
@@ -762,7 +920,10 @@ onMounted(async () => {
     void save()
   })
   openLocalNote()
-  if (sharedID()) void navigate(root.value || savedDirectory(), true, true)
+  if (sharedID()) {
+    void navigate(root.value || savedDirectory(), true, true)
+    void restoreTabs()
+  }
   window.addEventListener('click', hideMenu)
   window.addEventListener('keydown', escapeMenu)
 })
@@ -775,7 +936,10 @@ watch(() => sharedID(), () => {
   expanded.clear()
   loading.clear()
   directoryError.value = ''
-  if (sharedID()) void navigate(root.value || savedDirectory(), true, true)
+  if (sharedID()) {
+    void navigate(root.value || savedDirectory(), true, true)
+    void restoreTabs()
+  }
 })
 function escapeMenu(e: KeyboardEvent) {
   if (e.key === 'Escape') hideMenu()
@@ -785,6 +949,7 @@ watch(
   (theme) => monaco.editor.setTheme(theme === 'dark' ? 'vs-dark' : 'vs'),
 )
 onPageLeave(() => {
+  rememberTabs()
   disposed = true
   noteController.abort()
   ++directoryEpoch
@@ -797,6 +962,7 @@ onPageLeave(() => {
   loading.clear()
 })
 onBeforeUnmount(() => {
+  rememberTabs()
   disposed = true
   noteController.abort()
   controller.abort()
@@ -844,6 +1010,13 @@ onBeforeUnmount(() => {
         /
       </button>
       <button :aria-label="t('files.refreshDirectory')" :title="t('files.refreshDirectory')" :disabled="!sharedID() || loading.has('$root')" @click="refreshCurrentDirectory">↻</button>
+      <button
+        class="danger-text"
+        :aria-label="t('files.deleteSelected')"
+        :title="selectedEntry ? t('files.deletePath', [selectedEntry.path]) : t('files.selectToDelete')"
+        :disabled="!sharedID() || !selectedEntry || deleting || renaming"
+        @click="selectedEntry && remove(selectedEntry)"
+      >{{ t('text.2f9daa828907') }}</button>
     </div>
     <p v-if="directoryError && !connectionErrors" class="tree-error" role="alert">
       {{ display(directoryError) }}<button @click="navigate(root || '/')">{{ t('text.b8784c8dd563') }}</button>
@@ -959,6 +1132,7 @@ onBeforeUnmount(() => {
   </section>
   <div
     v-if="menu"
+    ref="menuElement"
     class="file-context-menu"
     role="menu"
     :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
@@ -976,7 +1150,13 @@ onBeforeUnmount(() => {
       role="menuitem"
       @click="menuAction('open')"
     >{{ t('text.4c8a4e3da39e') }}</button
-    ><button role="menuitem" @click="menuAction('upload')">
+    >
+    <template v-if="menu.entry">
+      <button role="menuitem" @click="menuAction('copy-name')">{{ t('files.copyName') }}</button>
+      <button role="menuitem" @click="menuAction('copy-path')">{{ t('files.copyPath') }}</button>
+      <button role="menuitem" :disabled="menu.entry.path === '/' || deleting || renaming || !sharedID()" @click="menuAction('rename')">{{ t('files.rename') }}</button>
+    </template>
+    <button role="menuitem" @click="menuAction('upload')">
       {{ t('text.e53737c32e6c') }}</button
     ><button
       v-if="menu.entry && menu.entry.kind !== 'directory'"
@@ -996,6 +1176,7 @@ onBeforeUnmount(() => {
       v-if="menu.entry"
       role="menuitem"
       class="danger-text"
+      :disabled="menu.entry.path === '/' || deleting || renaming || !sharedID()"
       @click="menuAction('delete')"
     >
       {{ t('text.2f9daa828907') }}

@@ -138,6 +138,7 @@ func (web *Web) temporaryCleanup(r *http.Request, operation context.Context) fun
 type fileRequest struct {
 	Op        string `json:"op"`
 	Path      string `json:"path"`
+	Name      string `json:"name"`
 	Content   string `json:"content"`
 	Version   string `json:"version"`
 	Overwrite bool   `json:"overwrite"`
@@ -420,6 +421,32 @@ func (web *Web) files(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		err = removeRemote(ctx, c, p, 0)
+	case "rename":
+		if p == "." || p == "/" || in.Name == "" || in.Name == "." || in.Name == ".." || strings.ContainsAny(in.Name, "/\x00") || !utf8.ValidString(in.Name) {
+			err = fail(400, "文件路径无效")
+			break
+		}
+		destination, pathErr := cleanRemote(path.Join(path.Dir(p), in.Name))
+		if pathErr != nil {
+			err = pathErr
+			break
+		}
+		// Rename the directory entry itself, including a symbolic link, without resolving its target.
+		if _, err = c.Lstat(p); err != nil {
+			break
+		}
+		if destination != p {
+			if _, checkErr := c.Lstat(destination); checkErr == nil {
+				err = fail(409, "同名文件或目录已存在")
+				break
+			} else if !os.IsNotExist(checkErr) {
+				err = checkErr
+				break
+			}
+			// Standard SFTP rename does not request replacement of an existing destination.
+			err = c.Rename(p, destination)
+		}
+		result = map[string]string{"path": destination}
 	default:
 		err = fail(400, "未知文件操作")
 	}

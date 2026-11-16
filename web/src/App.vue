@@ -555,7 +555,7 @@ watch([locale, terminal], () => { document.title = terminal.value ? t('text.076f
     </dialog>
     <dialog ref="deleteDialog" class="small-dialog" @close="pendingDelete = null"><div class="dialog-heading"><h2>{{ t('text.92e11347ed70') }}</h2></div><div class="dialog-content"><p>{{ t('text.9fad3beb4471') }}{{ display(pendingDelete?.name) }}{{ t('text.18f62bfaba71') }}</p></div><div class="dialog-footer"><button @click="deleteDialog?.close()">{{ t('text.2cd0f3be8738') }}</button><button class="danger" :disabled="!!busy" @click="remove">{{ t('text.a3ea3c17b401') }}</button></div></dialog>
   </div>
-  <MachinePage v-if="me && terminal" ref="machinePage" :key="terminal.id" :target="terminal" :detached="detached" :selection="params.get('connection') || ''" :can-manage="me.is_admin" @close="terminal = null" @edit="editFromMachine" />
+  <MachinePage v-if="me && terminal" ref="machinePage" :key="terminal.id" :target="terminal" :user-key="me.id || me.username" :detached="detached" :selection="params.get('connection') || ''" :can-manage="me.is_admin" @close="terminal = null" @edit="editFromMachine" />
   <ProgramUpdate v-if="!detached && (loading || !me || vault.locked)" ref="programUpdate" :enabled="!!native || !!me" />
   <dialog v-if="native" ref="quitDialog" class="small-dialog" @cancel="native.CancelQuit()" @close="native.CancelQuit()">
     <div class="dialog-heading"><h2>{{ t('text.3f2097b8e990') }}</h2></div>

@@ -24,7 +24,7 @@ import { useDecision } from './decision'
 import './machine.css'
 import MappingWorkspace from './MappingWorkspace.vue'
 const mappings = ref<InstanceType<typeof MappingWorkspace>>()
-const props = defineProps<{ target: Target; selection?: string; detached?: boolean; canManage?: boolean }>()
+const props = defineProps<{ target: Target; userKey: string; selection?: string; detached?: boolean; canManage?: boolean }>()
 const connectionTarget = computed(() => {
  const selection = props.selection
  const relay = props.target.relays?.find(item => selection ? item.id === selection : item.enabled)
@@ -287,6 +287,7 @@ defineExpose({ leave })
       <FileWorkspace
         ref="files"
         :target="target"
+        :workspace-key="JSON.stringify([userKey, target.id, selection || ''])"
         :theme="theme"
         :show-tree="showTree"
         :terminal-connected="!!active?.connected"
