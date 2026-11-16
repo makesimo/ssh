@@ -6,7 +6,7 @@ type Login = {id?:string;user:string;auth_type:string;target_password?:string;ta
 type Input = Login & {name:string;host:string;port:number;tags:string[];allowed_sources:string[];host_fingerprint:string;logins?:Login[];[key:string]:unknown}
 type Row = {input:Input;identity_file?:string;issues:string[];issues_i18n?:LocalizedMessage[];duplicate:boolean;blocked:boolean;selected:boolean;confirmed:boolean}
 const emit=defineEmits<{saved:[]}>()
-const dialog=ref<HTMLDialogElement>(), format=ref('ssh_config'), content=ref(''),rows=ref<Row[]>([]),busy=ref(false),error=ref(''),notice=ref('')
+const dialog=ref<HTMLDialogElement>(), format=ref('auto'), content=ref(''),rows=ref<Row[]>([]),busy=ref(false),error=ref(''),notice=ref('')
 function clear(){rows.value=[];content.value='';error.value=notice.value=''}
 function show(){clear();dialog.value?.showModal()}
 function close(){if(!busy.value){dialog.value?.close();clear()}}
@@ -34,7 +34,8 @@ defineExpose({show})
   <div class="dialog-content">
    <p class="hint">{{ t('feature.importHint') }}</p>
    <form v-if="!rows.length" @submit.prevent="preview">
-    <label>{{ t('feature.format') }}<span class="polished-select"><select v-model="format"><option value="ssh_config">SSH config</option><option value="json">JSON</option></select></span></label>
+    <label>{{ t('feature.format') }}<span class="polished-select"><select v-model="format" :disabled="busy"><option value="auto">{{ t('feature.autoFormat') }}</option><option value="key_value">{{ t('feature.keyValueFormat') }}</option><option value="ssh_config">SSH config</option><option value="json">JSON</option></select></span></label>
+    <p v-if="format==='auto'||format==='key_value'" class="hint">{{ t('feature.keyValueHint') }}</p>
     <label>{{ t('feature.chooseFile') }}<input type="file" :disabled="busy" @change="loadFile" /></label>
     <label>{{ t('feature.importContent') }}<textarea v-model="content" required rows="7" :disabled="busy" /></label>
     <button class="primary" :disabled="busy">{{ t('feature.preview') }}</button>

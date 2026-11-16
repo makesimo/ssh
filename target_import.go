@@ -85,8 +85,18 @@ func sshFields(line string) ([]string, error) {
 	return fields, nil
 }
 func parseImport(format, content string) ([]ImportRow, error) {
+	content = strings.TrimPrefix(content, "\ufeff")
+	if format == "auto" {
+		format = detectImportFormat(content)
+	}
 	rows := []ImportRow{}
-	if format == "json" {
+	if format == "key_value" {
+		var err error
+		rows, err = parseKeyValueImport(content)
+		if err != nil {
+			return nil, err
+		}
+	} else if format == "json" {
 		var inputs []PutInput
 		dec := json.NewDecoder(strings.NewReader(content))
 		dec.DisallowUnknownFields()
@@ -190,7 +200,7 @@ func parseImport(format, content string) ([]ImportRow, error) {
 			}
 		}
 	} else {
-		return nil, fmt.Errorf("导入格式必须为 ssh_config 或 json")
+		return nil, fmt.Errorf("导入格式必须为 auto、key_value、ssh_config 或 json")
 	}
 	if len(rows) == 0 || len(rows) > 200 {
 		return nil, fmt.Errorf("每次导入必须为 1～200 台机器")

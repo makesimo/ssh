@@ -1704,9 +1704,15 @@
     "prefix": false
   },
   "backend.feature.ea1adfdbf8d2": {
-    "source": "导入格式必须为 ssh_config 或 json",
-    "zh-CN": "导入格式必须为 ssh_config 或 json",
-    "en": "Import format must be ssh_config or json",
+    "source": "导入格式必须为 auto、key_value、ssh_config 或 json",
+    "zh-CN": "导入格式必须为 auto、key_value、ssh_config 或 json",
+    "en": "Import format must be auto, key_value, ssh_config, or json",
+    "prefix": false
+  },
+  "backend.import.keyValueLine": {
+    "source": "第 %d 行键值配置无效",
+    "zh-CN": "第 {0} 行键值配置无效",
+    "en": "Invalid key=value configuration on line {0}",
     "prefix": false
   },
   "backend.feature.729e9bc21bb1": {

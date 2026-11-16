@@ -9,6 +9,14 @@ A lightweight SSH bastion for managing servers, terminals, and remote files. Giv
 
 In WebSSH, right-click a file or folder to copy its name or full path, or rename it in a dialog. The file tree also has a **Delete** button; deleting a directory requires confirmation and recursively removes its contents. Opening WebSSH again on the same device restores your file and preview tabs for that login and connection. Only paths and the active tab are remembered, so save edits before leaving.
 
+Use **System settings → Import machines** to paste connection details with automatic format detection. Key=value text accepts one machine per line, alongside SSH config and project JSON:
+
+```text
+host=192.0.2.10 port=22 user=deploy authType=password password=example-only title="Demo server"
+```
+
+The fields can appear in any order. Port defaults to 22 and authentication to `password`; `title` sets the machine name. Quote values containing spaces. Unquoted passwords retain characters such as `!`, `#`, `$`, `=`, and backslashes without shell expansion. Inside quoted values, escape the matching quote or a backslash with a backslash. Review the parsed fields, complete any missing credentials, and verify the host fingerprint before importing. Up to 200 machines can be added at once; existing machines are skipped rather than overwritten.
+
 ## Download and run
 
 [Download](https://davidkeith2018.github.io/ssh-gateway/#downloads) a package for your system. No Go, Node.js, or compilation is required.
