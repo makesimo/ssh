@@ -7,6 +7,8 @@ A lightweight SSH bastion for managing servers, terminals, and remote files. Giv
 - Local and reverse port forwarding, diagnostics, and bulk import.
 - Encrypted backups, credential encryption using the administrator password, and light/dark themes.
 
+In WebSSH, right-click a file or folder to copy its name or full path, or rename it in a dialog. The file tree also has a **Delete** button; deleting a directory requires confirmation and recursively removes its contents. Opening WebSSH again on the same device restores your file and preview tabs for that login and connection. Only paths and the active tab are remembered, so save edits before leaving.
+
 ## Download and run
 
 [Download](https://davidkeith2018.github.io/ssh-gateway/#downloads) a package for your system. No Go, Node.js, or compilation is required.

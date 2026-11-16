@@ -999,12 +999,14 @@ onBeforeUnmount(() => {
       ><button
         :aria-label="t('text.6e47a48c0a2d')"
         :title="t('text.38e44b678ede')"
+        :disabled="!sharedID()"
         @click="navigate('')"
       >
         ⌂</button
       ><button
         :aria-label="t('text.d093db003b48')"
         :title="t('text.a4e0f339f3ad')"
+        :disabled="!sharedID()"
         @click="navigate('/')"
       >
         /
