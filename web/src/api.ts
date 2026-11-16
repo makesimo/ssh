@@ -14,6 +14,7 @@ export interface Target {
   tags: string[]
   id: string
   name: string
+  slug?: string
   host: string
   port: number
   user: string

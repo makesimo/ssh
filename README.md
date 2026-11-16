@@ -12,10 +12,10 @@ In WebSSH, right-click a file or folder to copy its name or full path, or rename
 Use **System settings → Import machines** to paste connection details with automatic format detection. Key=value text accepts one machine per line, alongside SSH config and project JSON:
 
 ```text
-host=192.0.2.10 port=22 user=deploy authType=password password=example-only title="Demo server"
+host=192.0.2.10 port=22 user=deploy authType=password password=example-only title="Demo server" slug=demo-sg
 ```
 
-The fields can appear in any order. Port defaults to 22 and authentication to `password`; `title` sets the machine name. Quote values containing spaces. Unquoted passwords retain characters such as `!`, `#`, `$`, `=`, and backslashes without shell expansion. Inside quoted values, escape the matching quote or a backslash with a backslash. Review the parsed fields, complete any missing credentials, and verify the host fingerprint before importing. Up to 200 machines can be added at once; existing machines are skipped rather than overwritten.
+The fields can appear in any order. Port defaults to 22 and authentication to `password`; `title` sets the machine name. The optional `slug` is a machine identifier of up to 24 ASCII letters, digits, underscores, dots, or hyphens, starting with a letter or digit. New relay usernames include it and the bound target account, for example `relay-demo-sg-deploy-<random suffix>`; without it, they use the hostname or IP. Editing the identifier keeps existing relay usernames unchanged. Quote values containing spaces. Unquoted passwords retain characters such as `!`, `#`, `$`, `=`, and backslashes without shell expansion. Inside quoted values, escape the matching quote or a backslash with a backslash. Review the parsed fields, complete any missing credentials, and verify the host fingerprint before importing. Up to 200 machines can be added at once; existing machines are skipped rather than overwritten.
 
 ## Download and run
 

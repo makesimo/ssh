@@ -1715,6 +1715,12 @@
     "en": "Invalid key=value configuration on line {0}",
     "prefix": false
   },
+  "backend.target.slugInvalid": {
+    "source": "机器英文标识必须为 1～24 位字母、数字、下划线、点或连字符，且以字母或数字开头",
+    "zh-CN": "机器英文标识必须为 1～24 位字母、数字、下划线、点或连字符，且以字母或数字开头",
+    "en": "Machine identifier must contain 1–24 letters, digits, underscores, dots, or hyphens and start with a letter or digit",
+    "prefix": false
+  },
   "backend.feature.729e9bc21bb1": {
     "source": "每次导入必须为 1～200 台机器",
     "zh-CN": "每次导入必须为 1～200 台机器",

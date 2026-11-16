@@ -30,6 +30,7 @@ type Target struct {
 	Tags            []string      `json:"tags"`
 	ID              string        `json:"id"`
 	Name            string        `json:"name"`
+	Slug            string        `json:"slug,omitempty"`
 	Host            string        `json:"host"`
 	Port            int           `json:"port"`
 	User            string        `json:"user"`
@@ -232,6 +233,9 @@ func (s *Store) Close() error {
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 
 func validate(t Target) error {
+	if t.Slug != "" && (len(t.Slug) > 24 || !identifier.MatchString(t.Slug)) {
+		return fmt.Errorf("机器英文标识必须为 1～24 位字母、数字、下划线、点或连字符，且以字母或数字开头")
+	}
 	if !identifier.MatchString(t.ID) || !identifier.MatchString(t.RelayUser) {
 		return fmt.Errorf("ID 和中转用户名必须是 1～64 位字母、数字、下划线、点或连字符，且以字母或数字开头")
 	}
@@ -269,6 +273,7 @@ func (s *Store) Put(ctx context.Context, in PutInput) (string, error) {
 }
 
 func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, err error) {
+	in.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
 	if in.ID == "" {
 		in.ID = newTargetID()
 	}
@@ -299,7 +304,7 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 		if in.RelayUser == "" {
 			in.RelayUser = old.RelayUser
 			if in.RelayUser == "" {
-				in.RelayUser = newRelayUser(in.User)
+				in.RelayUser = newRelayUser(in.Target, in.User)
 			}
 		}
 		result.RelayUser = in.RelayUser

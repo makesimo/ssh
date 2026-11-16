@@ -18,6 +18,7 @@ func TestRelayPasswordsPersistenceAndUpdates(t *testing.T) {
 	}
 	t.Cleanup(func() { s.Close() })
 	in := multiLoginInput(t)
+	in.Slug = "relay-demo"
 	created, err := s.PutTarget(ctx, in)
 	if err != nil {
 		t.Fatal(err)
@@ -30,8 +31,8 @@ func TestRelayPasswordsPersistenceAndUpdates(t *testing.T) {
 		if strings.Contains(stored, credential.Password) || !strings.HasPrefix(stored, relayCipherPrefix) {
 			t.Fatal("中转密码未加密保存")
 		}
-		if !strings.HasPrefix(credential.Username, "relay-"+in.LoginInputs[i].User+"-") {
-			t.Fatal("自动中转名称未包含绑定账号")
+		if !strings.HasPrefix(credential.Username, "relay-relay-demo-"+in.LoginInputs[i].User+"-") {
+			t.Fatal("generated relay username must contain the machine identifier and bound account")
 		}
 	}
 	if strings.Contains(stored, in.LoginInputs[0].TargetPassword) || strings.Contains(stored, in.LoginInputs[1].TargetPrivateKey) {
@@ -50,9 +51,15 @@ func TestRelayPasswordsPersistenceAndUpdates(t *testing.T) {
 	}
 	update := PutInput{Target: *created.Target}
 	update.Name = "改名保留中转密码"
+	update.Slug = "renamed-demo"
 	result, err := s.PutTarget(ctx, update)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for i, relay := range result.Target.Relays {
+		if relay.Username != created.Credentials[i].Username {
+			t.Fatal("editing the machine identifier renamed an existing relay account")
+		}
 	}
 	passwords, _ = s.relayPasswords(ctx, in.ID)
 	if passwords[created.Credentials[1].ID] != created.Credentials[1].Password {

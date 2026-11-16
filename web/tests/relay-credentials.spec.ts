@@ -49,7 +49,7 @@ test('中转凭证：连接列表可复制，终端页移除凭证区域和弹�
   await page.getByRole('button', { name: '进入中转台' }).click()
   await expect(page.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
   const id = 'copy-relay-accounts'
-  const response = await page.request.post('/api/targets', { data: { ...fixture.multi_target, id, name: '复制凭证验收' } })
+  const response = await page.request.post('/api/targets', { data: { ...fixture.multi_target, id, name: '复制凭证验收', slug: 'copy-relay-demo' } })
   expect(response.ok()).toBe(true)
   const result = await response.json()
   const ip = '198.51.100.88'
@@ -59,8 +59,8 @@ test('中转凭证：连接列表可复制，终端页移除凭证区域和弹�
     const row = page.getByRole('row').filter({ hasText: '复制凭证验收' })
     const dialog = page.getByRole('dialog', { name: '中转连接参数', exact: true })
     const choose = row.getByRole('combobox')
-    await expect(choose.locator('option').first()).toContainText('ubuntu · relay-ubuntu-')
-    await expect(choose.locator('option').nth(1)).toContainText('root · relay-root-')
+    await expect(choose.locator('option').first()).toContainText('ubuntu · relay-copy-relay-demo-ubuntu-')
+    await expect(choose.locator('option').nth(1)).toContainText('root · relay-copy-relay-demo-root-')
     for (const [index, user] of ['ubuntu', 'root'].entries()) {
       await row.getByRole('combobox').selectOption(result.credentials[index].id)
       await row.getByRole('button', { name: '复制连接信息', exact: true }).click()

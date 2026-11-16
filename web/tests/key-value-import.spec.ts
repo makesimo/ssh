@@ -18,7 +18,7 @@ for (const lang of ['en', 'zh-CN']) {
       const password = String.raw`fictional!s.#$=;path\end`
       const spacedPassword = 'fictional password !#$=;'
       const user = `import-kv-${lang}-${theme}`.toLowerCase()
-      const input = `host=192.0.2.51 port=2222 user=${user} authType=password password=${password} title=演示服务器\r\n` +
+      const input = `host=192.0.2.51 port=2222 user=${user} authType=password password=${password} title=演示服务器 slug=singapore-119\r\n` +
         `title="Demo server with spaces" password="${spacedPassword}" user=${user} host=192.0.2.52`
       let commits = 0
       page.on('request', request => { if (request.url().endsWith('/api/import/commit')) commits++ })
@@ -33,6 +33,8 @@ for (const lang of ['en', 'zh-CN']) {
         await page.keyboard.press('Enter')
         const rows = dialog.locator('fieldset.import-row')
         await expect(rows).toHaveCount(2)
+        await expect(rows.nth(0).getByLabel(labels['target.slug'], { exact: true })).toHaveValue('singapore-119')
+        await rows.nth(1).getByLabel(labels['target.slug'], { exact: true }).fill('demo-sg')
         for (const [index, expected] of [
           { host: '192.0.2.51', port: '2222', name: '演示服务器', password },
           { host: '192.0.2.52', port: '22', name: 'Demo server with spaces', password: spacedPassword },
@@ -70,6 +72,8 @@ for (const lang of ['en', 'zh-CN']) {
           const target = await targetResponse.json()
           expect(target.host).toBe(index === 0 ? '192.0.2.51' : '192.0.2.52')
           expect(target.user).toBe(user)
+          expect(target.slug).toBe(index === 0 ? 'singapore-119' : 'demo-sg')
+          expect(target.relay_user).toMatch(index === 0 ? /^relay-singapore-119-/ : /^relay-demo-sg-/)
           expect(JSON.stringify(target)).not.toContain(index === 0 ? password : spacedPassword)
         }
         // The same parser is available explicitly when loading a text file.

@@ -61,20 +61,31 @@ type targetSecrets struct {
 }
 
 func newTargetID() string { return "ssh-" + uuid.NewString() }
-func newRelayUser(user string) string {
+func relayLabel(value, fallback string, limit int) string {
 	var label strings.Builder
-	for _, ch := range user {
-		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-' {
+	for _, ch := range value {
+		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-' || ch == '.' {
 			label.WriteRune(ch)
+		} else {
+			label.WriteByte('-')
 		}
-		if label.Len() >= 24 {
+		if label.Len() >= limit {
 			break
 		}
 	}
-	if label.Len() == 0 {
-		label.WriteString("user")
+	result := strings.Trim(label.String(), "._-")
+	if result == "" {
+		return fallback
 	}
-	return "relay-" + label.String() + "-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	return result
+}
+func newRelayUser(target Target, user string) string {
+	machine := target.Slug
+	if machine == "" {
+		machine = target.Host
+	}
+	// Keep the machine, bound account and random suffix within the 64-character identifier limit.
+	return "relay-" + relayLabel(strings.ToLower(machine), "machine", 24) + "-" + relayLabel(user, "user", 16) + "-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 }
 func generateRelayPassword() (string, error) {
 	secret := make([]byte, 24)
@@ -251,7 +262,7 @@ func (s *Store) prepareLogins(in *PutInput, old record, result *PutResult) ([]by
 					break
 				}
 			}
-			input.Username = newRelayUser(user)
+			input.Username = newRelayUser(in.Target, user)
 		}
 		if !identifier.MatchString(input.ID) || !identifier.MatchString(input.Username) {
 			return nil, nil, fmt.Errorf("中转账号名称或编号无效")

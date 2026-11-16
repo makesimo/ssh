@@ -52,7 +52,7 @@ const originalTarget = ref<Target>()
 const editing = ref(false), busy = ref(false), probing = ref(false), error = ref('')
 const tagInput = ref(''), pickingTags = ref(false), activeLogin = ref('')
 const relaySection = ref(false), sourceSection = ref(true), fingerprintSection = ref(false)
-const form = reactive({ id: '', revision: 0, name: '', host: '', port: 22, enabled: true, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '' })
+const form = reactive({ id: '', revision: 0, name: '', slug: '', host: '', port: 22, enabled: true, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '' })
 watch(activeLogin, () => {
  revealVersion++; revealingPassword.value = false
  form.logins.forEach(hideSecrets)
@@ -76,7 +76,7 @@ async function show(target?: Target, showRelays = false) {
   if (!logins.length) logins.push(makeLogin())
   const defaultID = target?.default_login_id || logins[0]!.id
   const relays = target?.relays?.length ? target.relays.map(relay => makeRelay(defaultID, relay)) : [makeRelay(defaultID, target ? { id: 'default', username: target.relay_user, login_id: defaultID, enabled: true, expires_at: target.relay_expires_at } : undefined)]
-  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources })
+  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources })
   activeLogin.value = logins[0]!.id
   tagInput.value = ''; pickingTags.value = false; error.value = ''
   sourceSection.value = true
@@ -147,7 +147,7 @@ async function save() {
   busy.value = true
   try {
     const result = await api<PutResult>(editing.value ? `/targets/${encodeURIComponent(form.id)}` : '/targets', editing.value ? 'PUT' : 'POST', {
-      id: form.id, revision: form.revision, name: form.name, host: form.host, port: Number(form.port), enabled: form.enabled, tags: form.tags,
+      id: form.id, revision: form.revision, name: form.name, slug: form.slug, host: form.host, port: Number(form.port), enabled: form.enabled, tags: form.tags,
       default_login_id: form.default_login_id, host_fingerprint: form.host_fingerprint, source_mode: 'custom', allowed_sources: form.sources.split(/[\s,，]+/).filter(Boolean),
       logins: form.logins.map(({ id, user, auth_type, target_password, target_private_key, target_key_passphrase }) => ({ id, user, auth_type, target_password, target_private_key, target_key_passphrase })),
       relays: form.relays.map(relay => ({ id: relay.id, username: relay.automatic ? '' : relay.username, login_id: relay.login_id, enabled: relay.enabled, expires_at: relay.expires ? new Date(relay.expires).toISOString() : null, password: relay.automatic ? '' : relay.password })),
@@ -174,6 +174,8 @@ defineExpose({ show, close })
             <div class="editor-section-heading"><h3>{{ t('text.309dcbeed129') }}</h3></div>
             <div class="editor-fields"><label>{{ t('text.d44e9b3d3b31') }}<input v-model="form.name" required maxlength="100" :placeholder="t('text.56b804603622')" /></label><label class="port-field">{{ t('text.1c22cc57aee8') }}<input v-model.number="form.port" type="number" min="1" max="65535" required @change="form.host_fingerprint = ''" /></label></div>
             <label>{{ t('text.9a2aca2f99cd') }}<input v-model="form.host" required :placeholder="t('text.99c485452eec')" @input="form.host_fingerprint = ''" /></label>
+            <label>{{ t('target.slug') }}<input v-model.trim="form.slug" maxlength="24" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,23}" placeholder="singapore-119" autocomplete="off" aria-describedby="target-slug-hint" /></label>
+            <p id="target-slug-hint" class="hint">{{ t('target.slugHint') }}</p>
             <div class="tag-picker">
               <div class="editor-section-heading"><span>{{ t('text.dd81be2f32d7') }} <small>{{ t('text.537352400c49') }}</small></span><button type="button" class="editor-link" :aria-expanded="pickingTags" @click="pickingTags = !pickingTags">{{ t('text.e530f798e6f4') }}</button></div>
               <div class="tag-input-box"><button v-for="tag in form.tags" :key="tag" type="button" class="tag-chip" :aria-label="display(t('text.efbf2ea99be9', [tag]))" @click="toggleTag(tag)">{{ display(tag) }} <span>×</span></button><input v-model="tagInput" :aria-label="t('text.dd81be2f32d7')" :placeholder="t('text.86bd596d65b9')" maxlength="100" @keydown.enter.prevent="addTag" /><button v-if="tagInput.trim()" type="button" class="editor-link" @click="addTag">{{ t('text.7a8a11ead507') }}</button></div>
