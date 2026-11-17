@@ -111,6 +111,13 @@ onMounted(() => {
   fit = new FitAddon()
   terminal.loadAddon(fit)
   terminal.open(element.value!)
+  terminal.attachCustomKeyEventHandler(event => {
+    if (!event.ctrlKey || event.altKey || event.metaKey) return true
+    const key = event.key.toLowerCase()
+    // Let the browser's clipboard events reach xterm; keep Ctrl+C as SIGINT without a selection.
+    if (key === 'v' || (key === 'c' && terminal.hasSelection())) return false
+    return true
+  })
   resize()
   observer = new ResizeObserver(resize)
   observer.observe(element.value!)

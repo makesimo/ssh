@@ -62,10 +62,6 @@ const systemRoot: FileEntry = {
 const treeElement = ref<HTMLElement>()
 const deleting = ref(false)
 const renaming = ref(false)
-const selectedEntry = computed(() => {
-  if (!selected.value || selected.value === '/') return undefined
-  return Object.values(childrenByPath).flat().find(entry => entry.path === selected.value)
-})
 const directoryError = ref('')
 const connectionErrors = inject(connectionErrorsKey)
 watch(directoryError, message => {
@@ -1012,13 +1008,6 @@ onBeforeUnmount(() => {
         /
       </button>
       <button :aria-label="t('files.refreshDirectory')" :title="t('files.refreshDirectory')" :disabled="!sharedID() || loading.has('$root')" @click="refreshCurrentDirectory">↻</button>
-      <button
-        class="danger-text"
-        :aria-label="t('files.deleteSelected')"
-        :title="selectedEntry ? t('files.deletePath', [selectedEntry.path]) : t('files.selectToDelete')"
-        :disabled="!sharedID() || !selectedEntry || deleting || renaming"
-        @click="selectedEntry && remove(selectedEntry)"
-      >{{ t('text.2f9daa828907') }}</button>
     </div>
     <p v-if="directoryError && !connectionErrors" class="tree-error" role="alert">
       {{ display(directoryError) }}<button @click="navigate(root || '/')">{{ t('text.b8784c8dd563') }}</button>
@@ -1142,47 +1131,38 @@ onBeforeUnmount(() => {
   >
     <small class="truncate" :title="display(menu.entry?.path || root)">{{
       display(menu.entry?.name || t('text.257f4442af73'))
-    }}</small
-    ><button role="menuitem" @click="menuAction('refresh')">{{ t('text.ae93d47bc513') }}</button>
-    <button role="menuitem" :disabled="!target.enabled" @click="menuAction('new-terminal')">{{ t('text.fd5257a55b62') }}</button>
-    <button role="menuitem" :disabled="!terminalConnected" @click="menuAction('enter-directory')">{{ t('text.a573c613a8c5') }}</button>
-    <hr role="separator" />
-    <button
-      v-if="menu.entry && menu.entry.kind !== 'directory'"
-      role="menuitem"
-      @click="menuAction('open')"
-    >{{ t('text.4c8a4e3da39e') }}</button
-    >
+    }}</small>
+    <div role="group" :aria-label="t('files.menuNavigation')">
+      <button role="menuitem" @click="menuAction('refresh')">{{ t('text.ae93d47bc513') }}</button>
+      <button role="menuitem" :disabled="!target.enabled" @click="menuAction('new-terminal')">{{ t('text.fd5257a55b62') }}</button>
+      <button role="menuitem" :disabled="!terminalConnected" @click="menuAction('enter-directory')">{{ t('text.a573c613a8c5') }}</button>
+    </div>
     <template v-if="menu.entry">
-      <button role="menuitem" @click="menuAction('copy-name')">{{ t('files.copyName') }}</button>
-      <button role="menuitem" @click="menuAction('copy-path')">{{ t('files.copyPath') }}</button>
-      <button role="menuitem" :disabled="menu.entry.path === '/' || deleting || renaming || !sharedID()" @click="menuAction('rename')">{{ t('files.rename') }}</button>
+      <hr role="separator" />
+      <div role="group" :aria-label="t('files.menuActions')">
+        <button v-if="menu.entry.kind !== 'directory'" role="menuitem" @click="menuAction('open')">{{ t('text.4c8a4e3da39e') }}</button>
+        <button role="menuitem" @click="menuAction('copy-name')">{{ t('files.copyName') }}</button>
+        <button role="menuitem" @click="menuAction('copy-path')">{{ t('files.copyPath') }}</button>
+        <button role="menuitem" :disabled="menu.entry.path === '/' || deleting || renaming || !sharedID()" @click="menuAction('rename')">{{ t('files.rename') }}</button>
+        <button role="menuitem" @click="menuAction('favorite')">{{ display(favorites.some(f => f.path === menu!.entry!.path) ? t('text.dca60869e7d2') : t('text.991ab30a8e4d')) }}</button>
+      </div>
     </template>
-    <button role="menuitem" @click="menuAction('upload')">
-      {{ t('text.e53737c32e6c') }}</button
-    ><button
-      v-if="menu.entry && menu.entry.kind !== 'directory'"
-      role="menuitem"
-      @click="menuAction('download')"
-    >
-      {{ t('text.3926d1bb98be') }}</button
-    ><button role="menuitem" @click="menuAction('file')">{{ t('text.6ddd1eaccab1') }}</button
-    ><button role="menuitem" @click="menuAction('directory')">{{ t('text.84244abc71de') }}</button
-    ><button v-if="menu.entry" role="menuitem" @click="menuAction('favorite')">
-      {{
-        display(favorites.some((f) => f.path === menu!.entry!.path)
-          ? t('text.dca60869e7d2')
-          : t('text.991ab30a8e4d'))
-      }}</button
-    ><button
-      v-if="menu.entry"
-      role="menuitem"
-      class="danger-text"
-      :disabled="menu.entry.path === '/' || deleting || renaming || !sharedID()"
-      @click="menuAction('delete')"
-    >
-      {{ t('text.2f9daa828907') }}
-    </button>
+    <hr role="separator" />
+    <div role="group" :aria-label="t('files.menuTransfer')">
+      <button role="menuitem" @click="menuAction('upload')">{{ t('text.e53737c32e6c') }}</button>
+      <button v-if="menu.entry && menu.entry.kind !== 'directory'" role="menuitem" @click="menuAction('download')">{{ t('text.3926d1bb98be') }}</button>
+    </div>
+    <hr role="separator" />
+    <div role="group" :aria-label="t('files.menuCreate')">
+      <button role="menuitem" @click="menuAction('file')">{{ t('text.6ddd1eaccab1') }}</button>
+      <button role="menuitem" @click="menuAction('directory')">{{ t('text.84244abc71de') }}</button>
+    </div>
+    <template v-if="menu.entry">
+      <hr role="separator" />
+      <div role="group" :aria-label="t('files.menuDelete')">
+        <button role="menuitem" class="danger-text" :disabled="menu.entry.path === '/' || deleting || renaming || !sharedID()" @click="menuAction('delete')">{{ t('text.2f9daa828907') }}</button>
+      </div>
+    </template>
   </div>
   <DecisionDialog :value="display(decision)" @finish="finish" />
 </template>

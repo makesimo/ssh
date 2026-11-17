@@ -80,8 +80,24 @@ function dragTree(event: PointerEvent) {
   handle.addEventListener('pointercancel', stopTreeDrag, { once: true })
 }
 const showTree = ref(window.innerWidth >= 900),
-  showInfo = ref(window.innerWidth >= 1200),
-  split = ref(49)
+  showInfo = ref(window.innerWidth >= 1200)
+const splitKey = 'ssh-gateway:editor-split'
+const splitCookie = 'ssh-gateway-editor-split'
+const split = ref(49)
+try {
+  const saved = document.cookie.split('; ').find(value => value.startsWith(splitCookie + '='))?.slice(splitCookie.length + 1) || localStorage.getItem(splitKey)
+  if (saved) {
+    const value = Number(saved)
+    if (Number.isFinite(value)) split.value = Math.max(25, Math.min(75, value))
+  }
+} catch {}
+function setSplit(value: number) {
+  if (!Number.isFinite(value)) return
+  split.value = Math.max(25, Math.min(75, value))
+  try { localStorage.setItem(splitKey, String(split.value)) } catch {}
+  // Cookies preserve the local layout when the desktop loopback port changes.
+  try { document.cookie = `${splitCookie}=${split.value}; Path=/; Max-Age=31536000; SameSite=Strict` } catch {}
+}
 const sessions = ref<
     { id: string; name: string; status: string; connected: boolean; initialDirectory?: string; connection?: TerminalConnectionInfo }[]
   >([]),
@@ -131,6 +147,9 @@ async function openWindow() {
       error instanceof Error ? error.message : msg('text.9e12a8aeec49')
   }
 }
+function refreshPage() {
+  window.location.reload()
+}
 async function leave(edit = false) {
   if (leaving.value) return false
   leaving.value = true
@@ -174,20 +193,21 @@ function beforeUnload(event: BeforeUnloadEvent) {
 }
 let stopDrag: (() => void) | undefined
 function startDrag(event: PointerEvent) {
+  if (event.button !== 0) return
+  stopDrag?.()
   const container = (event.currentTarget as HTMLElement).parentElement!
   const rect = container.getBoundingClientRect()
   const move = (event: PointerEvent) => {
-    split.value = Math.max(
-      25,
-      Math.min(75, ((event.clientY - rect.top) / rect.height) * 100),
-    )
+    setSplit(((event.clientY - rect.top) / rect.height) * 100)
   }
   stopDrag = () => {
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', stopDrag!)
+    window.removeEventListener('pointercancel', stopDrag!)
   }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', stopDrag, { once: true })
+  window.addEventListener('pointercancel', stopDrag, { once: true })
 }
 function resize() {
   if (window.innerWidth < 900) showTree.value = false
@@ -254,6 +274,13 @@ defineExpose({ leave })
           {{ display(theme === 'light' ? '☾' : '☀') }}<span> {{ t('text.788db1cfec2a') }}</span>
         </button>
         <LanguageSwitcher />
+        <button
+          :aria-label="t('machine.refreshPage')"
+          :title="t('machine.refreshPage')"
+          @click="refreshPage"
+        >
+          ↻<span> {{ t('machine.refresh') }}</span>
+        </button>
         </div>
         <button
           v-if="!detached"
@@ -309,8 +336,8 @@ defineExpose({ leave })
         :aria-valuemax="75"
         tabindex="0"
         @pointerdown.prevent="startDrag"
-        @keydown.up.prevent="split = Math.max(25, split - 5)"
-        @keydown.down.prevent="split = Math.min(75, split + 5)"
+        @keydown.up.prevent="setSplit(split - 5)"
+        @keydown.down.prevent="setSplit(split + 5)"
       >
         <span />
       </div>
@@ -341,8 +368,14 @@ defineExpose({ leave })
             </div>
             <button :aria-label="t('text.14ee5380fc86')" :disabled="!target.enabled" @click="addTerminal()">＋</button>
           </div>
-          <div v-if="canManage" class="terminal-tabs-actions">
-            <button class="terminal-mapping-button" :aria-label="t('text.c263674112e4')" :title="t('text.ecdd3ebeb7ac')" @click="mappings?.show(target)">{{ t('text.951c3aa87c99') }}</button>
+          <div class="terminal-tabs-actions">
+            <button v-if="canManage" class="terminal-mapping-button" :aria-label="t('text.c263674112e4')" :title="t('text.ecdd3ebeb7ac')" @click="mappings?.show(target)">{{ t('text.951c3aa87c99') }}</button>
+            <button
+              :aria-label="t('machine.refreshTerminal')"
+              :title="t('machine.refreshTerminalHint')"
+              :disabled="!active || !target.enabled || active.status === msg('text.8be0ea36a9bb')"
+              @click="terminalRefs.get(activeID)?.reconnect()"
+            >↻ {{ t('machine.refresh') }}</button>
           </div>
         </div>
         <TerminalPanel

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
-test('列表选择账号后直接复制，来源位于账号上方，右侧笔记保存', async ({ page, context }) => {
+test('列表选择账号与入口后复制，来源位于账号上方，右侧笔记保存', async ({ page, context }) => {
  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
  await page.goto('/')
@@ -20,6 +20,11 @@ test('列表选择账号后直接复制，来源位于账号上方，右侧笔�
  ]) {
    await choose.selectOption(selection)
    await row.getByRole('button', { name: label, exact: true }).click()
+   if (selection === 'default') {
+     const dialog = page.getByRole('dialog', { name: '中转连接参数', exact: true })
+     await expect(dialog.getByLabel('访问入口')).toHaveValue('local')
+     await dialog.getByRole('button', { name: '复制连接信息', exact: true }).click()
+   }
    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(password)
    expect(await page.evaluate(() => navigator.clipboard.readText())).not.toContain(other)
    await expect(page.locator('dialog[open]')).toHaveCount(0)

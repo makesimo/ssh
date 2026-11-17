@@ -1768,5 +1768,10 @@
     "zh-CN": "预览最大支持 32 MiB，请下载此文件查看。",
     "en": "Preview is limited to 32 MiB. Download this file to view.",
     "prefix": false
+  },
+  "relayEntry.unspecified": {
+    "source": "访问地址不能是 0.0.0.0 或 ::，请填写可连接的 IP 或域名",
+    "zh-CN": "访问地址不能是 0.0.0.0 或 ::，请填写可连接的 IP 或域名",
+    "en": "The access address cannot be 0.0.0.0 or ::. Enter a reachable IP or hostname."
   }
 }

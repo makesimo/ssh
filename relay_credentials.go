@@ -147,6 +147,7 @@ type relayAccess struct {
 	GlobalIPs   []GlobalIP      `json:"global_ips"`
 	SSHPort     string          `json:"ssh_port"`
 	Fingerprint string          `json:"host_fingerprint"`
+	Entries     []RelayEntry    `json:"entries"`
 }
 
 func (web *Web) relayCredentials(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +217,11 @@ func (web *Web) relayCredentials(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "读取中转访问设置失败")
 		return
 	}
+	entries, err := web.relayEntries(r)
+	if err != nil {
+		apiError(w, 500, "读取中转访问设置失败")
+		return
+	}
 	if !selected.Active() {
 		apiError(w, 409, "中转凭证已过期，请续期后复制")
 		return
@@ -225,5 +231,5 @@ func (web *Web) relayCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	web.store.logEvent(target.ID, sourceIP(r), "读取中转凭证："+selected.Username)
-	jsonResponse(w, 200, relayAccess{host, target, RelayCredential{selected.ID, selected.Username, selected.LoginID, passwords[selected.ID]}, login, active, port, ssh.FingerprintSHA256(web.signer.PublicKey())})
+	jsonResponse(w, 200, relayAccess{host, target, RelayCredential{selected.ID, selected.Username, selected.LoginID, passwords[selected.ID]}, login, active, port, ssh.FingerprintSHA256(web.signer.PublicKey()), entries})
 }

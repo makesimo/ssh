@@ -23,10 +23,12 @@ Administrator-password encryption protects locked credentials, but cannot preven
 Download and extract the Linux amd64 or arm64 server archive, then run inside its directory:
 
 ```bash
-./ssh-gateway-server -data ./data -listen 127.0.0.1:2222 -web 127.0.0.1:8080 serve
+./ssh-gateway-server -data ./data -listen 0.0.0.0:2222 -web 127.0.0.1:8080 serve
 ```
 
 Open `http://127.0.0.1:8080`. The initial administrator password is printed at startup. Put flags before `serve`.
+
+SSH listens on all IPv4 interfaces by default; web administration stays on loopback. Use `-listen 127.0.0.1:2222` for loopback-only SSH. In **Relay access**, set one shared **Local / LAN address** if clients need a fixed LAN IP; its port always follows the SSH listener. Leave it blank to use the hostname of the current browser connection (or the desktop connection address). Keep the existing external hostname/IP and forwarded port for **External** access. Choose **Local / LAN** or **External** before copying relay connection information. These entries do not change listener bindings or source restrictions.
 
 For initial remote administration, use the server's existing SSH service to create a tunnel:
 

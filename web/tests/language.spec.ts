@@ -163,6 +163,9 @@ test('复制说明本地化且用户内容及密码原样保留', async ({ page 
   await login(page)
   const row = page.getByRole('row').filter({ hasText: fixture().target.name })
   await row.getByRole('button', { name: 'Copy connection info', exact: true }).click()
+  const connection = page.getByRole('dialog', { name: 'Relay connection details', exact: true })
+  await expect(connection.getByLabel('Access entry')).toHaveValue('local')
+  await connection.getByRole('button', { name: 'Copy connection info', exact: true }).click()
   await expect.poll(() => page.evaluate(() => (window as any).copied || '')).toContain('Password:')
   const copied = await page.evaluate(() => (window as any).copied)
   expect(copied).toContain(fixture().target.name)
@@ -171,6 +174,7 @@ test('复制说明本地化且用户内容及密码原样保留', async ({ page 
   expect(copied).toContain('Credential validity: No expiration')
   await chooseLanguage(page, 'zh-CN')
   await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
+  await page.getByRole('dialog', { name: '中转连接参数', exact: true }).getByRole('button', { name: '复制连接信息', exact: true }).click()
   await expect.poll(() => page.evaluate(() => (window as any).copied || '')).toContain('密码：' + password)
 })
 

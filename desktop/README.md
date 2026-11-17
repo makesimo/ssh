@@ -11,9 +11,13 @@ The desktop application uses Wails v3 (`v3.0.0-beta.20`) and shares the Go backe
 
 Windows requires Microsoft WebView2. If the runtime is present, use the app directly. App setup does not install or download it automatically. If missing, run the included `MicrosoftEdgeWebview2Setup.exe` separately; it requires internet access. Both the ZIP and the application installation directory include this helper.
 
+SSH listens on all IPv4 interfaces (`0.0.0.0`) by default on new installations. Existing saved listener settings are retained. You can restrict it to loopback in desktop listener settings.
+
 On first launch, set an administrator password, which also protects stored credentials. You can select an existing data directory instead. Add a server, verify its host fingerprint, and configure relay credentials and allowed sources. Local desktop terminal connections require the target to allow `127.0.0.1`.
 
 Desktop settings control the SSH listener and remote access. The advertised connection address is used in copied connection commands; it does not change the listening interface.
+
+In **Relay access**, local and LAN clients share one entry using the actual SSH listener port. Set **Local / LAN address** to this computer's LAN IP when sharing connection information with other devices. Leave it blank to use the desktop connection address. Configure the existing external hostname/IP and forwarded port separately, then choose the entry before copying connection information. Source restrictions still apply to both entries.
 
 ## Windows, tray, and data
 

@@ -15,8 +15,9 @@ import (
 
 // RelayEndpoint 是客户端访问中转服务的全局地址，不改变服务监听。
 type RelayEndpoint struct {
-	Host string `json:"host"`
-	Port int    `json:"port"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	LANHost string `json:"lan_host,omitempty"`
 }
 
 func (s *Store) relayEndpoint(ctx context.Context) (RelayEndpoint, error) {
@@ -34,6 +35,14 @@ func (s *Store) relayEndpoint(ctx context.Context) (RelayEndpoint, error) {
 }
 
 func (e *RelayEndpoint) validate() error {
+	e.LANHost = strings.TrimSpace(e.LANHost)
+	if e.LANHost != "" {
+		local := RelayEndpoint{Host: e.LANHost, Port: 22}
+		if err := local.validate(); err != nil {
+			return err
+		}
+		e.LANHost = local.Host
+	}
 	e.Host = strings.TrimSpace(e.Host)
 	if strings.HasPrefix(e.Host, "[") && strings.HasSuffix(e.Host, "]") {
 		e.Host = strings.TrimSuffix(strings.TrimPrefix(e.Host, "["), "]")
@@ -44,7 +53,10 @@ func (e *RelayEndpoint) validate() error {
 	if e.Host == "" || e.Port < 1 || e.Port > 65535 {
 		return fmt.Errorf("请同时填写中转访问域名/IP 和 1–65535 范围内的端口")
 	}
-	if net.ParseIP(e.Host) != nil {
+	if ip := net.ParseIP(e.Host); ip != nil {
+		if ip.IsUnspecified() {
+			return fmt.Errorf("访问地址不能是 0.0.0.0 或 ::，请填写可连接的 IP 或域名")
+		}
 		return nil
 	}
 	if len(e.Host) > 253 {
@@ -100,6 +112,37 @@ func (web *Web) relayAccessEndpoint(ctx context.Context) (string, string, error)
 	}
 	_, port, _ := net.SplitHostPort(web.sshAddress)
 	return web.relayHost, port, nil
+}
+
+// RelayEntry describes a client address, independently of source authorization.
+type RelayEntry struct {
+	ID   string `json:"id"`
+	Host string `json:"host"`
+	Port string `json:"port"`
+}
+
+func (web *Web) relayEntries(r *http.Request) ([]RelayEntry, error) {
+	endpoint, err := web.store.relayEndpoint(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	host := endpoint.LANHost
+	if host == "" {
+		host = web.relayHost
+	}
+	if host == "" {
+		host = r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+	}
+	_, port, _ := net.SplitHostPort(web.sshAddress)
+	entries := []RelayEntry{{ID: "local", Host: host, Port: port}}
+	if endpoint.Host != "" {
+		entries = append(entries, RelayEntry{ID: "external", Host: endpoint.Host, Port: strconv.Itoa(endpoint.Port)})
+	}
+	return entries, nil
 }
 
 func (web *Web) terminalEndpoint(r *http.Request) (*TerminalEndpoint, error) {

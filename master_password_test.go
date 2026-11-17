@@ -309,6 +309,7 @@ func TestMasterPasswordDesktopSetupAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	isolateDesktopListener(t, d)
 	reply := desktopCall(t, d, "POST", "/desktop/setup", map[string]any{"password": testAdminPassword, "encryption": false})
 	if reply.Status != 200 || !d.store.MasterPasswordStatus().Enabled {
 		t.Fatal("首次设置未启用保护")

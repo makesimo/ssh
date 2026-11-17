@@ -37,7 +37,7 @@ func run(ctx context.Context, args []string, input io.Reader, output, diagnostic
 	flags.SetOutput(diagnostics)
 	replaceBackup := flags.Bool("replace", false, "恢复备份时允许替换现有数据（原数据自动保留）")
 	dir := flags.String("data", "./data", "数据目录")
-	listen := flags.String("listen", "127.0.0.1:2222", "SSH 监听地址")
+	listen := flags.String("listen", "0.0.0.0:2222", "SSH 监听地址")
 	webListen := flags.String("web", "127.0.0.1:8080", "网页监听地址")
 	publicOrigin := flags.String("web-origin", "", "反向代理后的固定网页来源，例如 https://ssh.example.com")
 	certFile := flags.String("tls-cert", "", "网页 HTTPS 证书文件")

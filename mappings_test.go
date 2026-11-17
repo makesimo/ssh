@@ -559,6 +559,7 @@ func TestMappingsHTTPAndDesktopAdapter(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer d.Close()
+	isolateDesktopListener(t, d)
 	reply, e := d.Call("POST", "/desktop/setup", `{"password":"test-admin-password-only"}`)
 	if e != nil || reply.Status != 200 {
 		t.Fatal(e, reply)

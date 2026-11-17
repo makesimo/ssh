@@ -97,7 +97,7 @@ func OpenDesktop(parent context.Context, dir string) (*Desktop, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	d := &Desktop{ctx: ctx, cancel: cancel, store: store, lock: lock, dir: dir, signer: signer, terminals: map[string]*nativeTerminal{}, settings: DesktopSettings{Port: 2222, ConnectHost: "127.0.0.1"}}
+	d := &Desktop{ctx: ctx, cancel: cancel, store: store, lock: lock, dir: dir, signer: signer, terminals: map[string]*nativeTerminal{}, settings: DesktopSettings{External: true, Port: 2222, ConnectHost: "127.0.0.1"}}
 	var raw []byte
 	err = store.db.QueryRow(`SELECT value FROM settings WHERE name='desktop_settings'`).Scan(&raw)
 	if err == nil {

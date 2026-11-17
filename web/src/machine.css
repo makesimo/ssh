@@ -550,6 +550,11 @@
 .file-context-menu button {
   text-align: left;
 }
+.file-context-menu [role='group'] {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
 .file-context-menu small {
   padding: 4px 8px;
   border-bottom: 1px solid var(--border);

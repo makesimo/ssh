@@ -29,8 +29,28 @@ func freshDesktop(t *testing.T) *Desktop {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
+	isolateDesktopListener(t, d)
 	return d
 }
+
+func isolateDesktopListener(t *testing.T, d *Desktop) {
+	t.Helper()
+	// Keep the production binding scope, but never reuse a real service's port.
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.settings.Port = listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	data, err := json.Marshal(d.settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.store.db.Exec(`INSERT INTO settings(name,value) VALUES('desktop_settings',?)`, data); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func loginDesktop(t *testing.T, d *Desktop) {
 	t.Helper()
 	if d.Info().NeedsSetup {
@@ -45,6 +65,9 @@ func loginDesktop(t *testing.T, d *Desktop) {
 }
 func TestDesktopSetupLockSettingsAndRestart(t *testing.T) {
 	d := freshDesktop(t)
+	if !d.Info().Settings.External {
+		t.Fatal("new desktop installations should listen on all IPv4 interfaces")
+	}
 	if !d.Info().NeedsSetup || d.Info().Listen != "" {
 		t.Fatal("首次启动应等待设置管理员密码")
 	}
@@ -83,7 +106,7 @@ func TestDesktopSetupLockSettingsAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Close()
-	if next.Info().NeedsSetup || next.Info().Settings.Port != port || next.Info().Listen != "" {
+	if next.Info().NeedsSetup || next.Info().Settings.Port != port || next.Info().Settings.External || next.Info().Listen != "" {
 		t.Fatal("重启丢失配置或未释放端口")
 	}
 	if reply := desktopCall(t, next, "POST", "/unlock", map[string]string{"password": testAdminPassword}); reply.Status != 200 || next.Info().Listen == "" {

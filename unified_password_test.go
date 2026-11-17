@@ -110,6 +110,7 @@ func TestDesktopUnifiedPasswordChangeAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	isolateDesktopListener(t, d)
 	defer func() { d.Close() }()
 	reply := desktopCall(t, d, "POST", "/desktop/setup", map[string]any{"password": testAdminPassword, "encryption": true})
 	if reply.Status != 200 {

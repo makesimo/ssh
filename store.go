@@ -245,9 +245,11 @@ func validate(t Target) error {
 	if t.Port < 1 || t.Port > 65535 {
 		return fmt.Errorf("端口必须在 1～65535 之间")
 	}
-	fp, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(t.HostFingerprint, "SHA256:"))
-	if !strings.HasPrefix(t.HostFingerprint, "SHA256:") || err != nil || len(fp) != 32 {
-		return fmt.Errorf("必须填写目标主机的 SHA256 SSH 指纹")
+	if t.Enabled || t.HostFingerprint != "" {
+		fp, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(t.HostFingerprint, "SHA256:"))
+		if !strings.HasPrefix(t.HostFingerprint, "SHA256:") || err != nil || len(fp) != 32 {
+			return fmt.Errorf("必须填写目标主机的 SHA256 SSH 指纹")
+		}
 	}
 	prefixes, err := ParseSources(t.AllowedSources)
 	if err != nil {

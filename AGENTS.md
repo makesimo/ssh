@@ -36,7 +36,7 @@ Source builds require Go 1.26+, Node.js 22.12+, and npm. Run commands from the r
 
 Run `npm --prefix web ci` before the first standalone frontend build. `make build` includes dependency installation.
 
-Defaults: Web `127.0.0.1:8080`, SSH `127.0.0.1:2222`, server data `./data`. The first administrator password is printed at startup; never copy it into documentation or commits.
+Defaults: Web `127.0.0.1:8080`, SSH `0.0.0.0:2222`, server data `./data`. The first administrator password is printed at startup; never copy it into documentation or commits.
 
 Go embeds `web/dist`. Build the frontend before Go builds or tests that embed it, and avoid rewriting build output concurrently. Desktop builds require their platform dependencies. Regenerate bindings after desktop Go API changes; do not edit generated files under `web/src/bindings/`.
 

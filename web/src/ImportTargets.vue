@@ -21,7 +21,7 @@ async function loadKey(event:Event,login:Login){const input=event.target as HTML
 async function probe(row:Row){busy.value=true;error.value='';try{const result=await api<{fingerprint:string}>('/probe','POST',{host:row.input.host,port:Number(row.input.port)});row.input.host_fingerprint=result.fingerprint;row.confirmed=false}catch(e){error.value=e instanceof Error?e.message:String(e)}finally{busy.value=false}}
 async function commit(){
  const selected=rows.value.filter(row=>row.selected&&!row.duplicate&&!row.blocked)
- if(!selected.length || selected.some(row=>!row.confirmed)){error.value=t('feature.confirmFingerprint');return}
+ if(!selected.length || selected.some(row=>row.input.host_fingerprint&&!row.confirmed)){error.value=t('feature.confirmFingerprint');return}
  busy.value=true;error.value=notice.value=''
  try{const result=await api<{ids:string[]}>('/import/commit','POST',{rows:selected.map(row=>row.input)});clear();notice.value=t('feature.imported',[result.ids.length]);emit('saved')}
  catch(e){error.value=e instanceof Error?e.message:String(e)}finally{busy.value=false}
@@ -58,9 +58,10 @@ defineExpose({show})
        <template v-else><label>{{ t('feature.privateKey') }}<input type="file" @change="loadKey($event,login)" /><span>{{ login.target_private_key?t('feature.keyLoaded'):t('feature.keyRequired') }}</span></label><label>{{ t('feature.keyPassphrase') }}<input v-model="login.target_key_passphrase" type="password" autocomplete="off" /></label></template>
       </div>
       <label>{{ t('feature.sources') }}<textarea :value="row.input.allowed_sources?.join('\n')" required @input="row.input.allowed_sources=($event.target as HTMLTextAreaElement).value.split(/[\s,]+/).filter(Boolean);row.input.source_mode='custom'" /></label>
-      <label>{{ t('feature.fingerprint') }}<input v-model="row.input.host_fingerprint" required @input="row.confirmed=false" /></label>
+      <label>{{ t('feature.fingerprint') }}<input v-model="row.input.host_fingerprint" :aria-describedby="'import-fingerprint-hint-'+index" @input="row.confirmed=false" /></label>
+      <p :id="'import-fingerprint-hint-'+index" class="hint">{{ t('feature.fingerprintLater') }}</p>
       <button type="button" @click="probe(row)">{{ t('feature.probe') }}</button>
-      <label class="inline-checkbox"><input v-model="row.confirmed" type="checkbox" required />{{ t('feature.fingerprintTrust') }}</label>
+      <label v-if="row.input.host_fingerprint" class="inline-checkbox"><input v-model="row.confirmed" type="checkbox" required />{{ t('feature.fingerprintTrust') }}</label>
      </template>
     </fieldset>
     <div class="actions"><button type="button" :disabled="busy" @click="clear">{{ t('feature.reselect') }}</button><button class="primary" :disabled="busy">{{ t('feature.commitImport') }}</button></div>

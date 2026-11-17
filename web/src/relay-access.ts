@@ -3,9 +3,10 @@ const relayNow = ref(Date.now())
 setInterval(() => { relayNow.value=Date.now() },1000)
 import { msg, display, formatDate } from './i18n'
 import { api, type Target, type TargetLogin, type TargetRelay, type RelayCredential, type GlobalIP } from './api'
-import { native } from './desktop'
 
+export interface RelayEntry { id: 'local' | 'external'; host: string; port: string }
 export interface RelayAccess {
+  entries: RelayEntry[]
   target: Target
   credential: RelayCredential
   login: TargetLogin
@@ -24,18 +25,17 @@ export function relayLabel(target: Target, relay: TargetRelay) {
 }
 export async function fetchRelayAccess(target: Target, relayID: string) {
   const data = await api<RelayAccess>(`/targets/${encodeURIComponent(target.id)}/relays/${encodeURIComponent(relayID)}/credentials`, 'POST', {})
-  const host = data.ssh_host || (native ? (await native.Info()).settings.connect_host : location.hostname)
-  return { data, host: host.replace(/^\[|\]$/g, '') }
+  return { data }
 }
 export function shellArg(value: string) { return /^[a-zA-Z0-9_.:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'"'"'`)}'` }
-export function relayCommand(data: RelayAccess, host: string) {
-  return `ssh -p ${shellArg(data.ssh_port)} ${shellArg(`${data.credential.username}@${host}`)}`
+export function relayCommand(data: RelayAccess, host: string, port = data.ssh_port) {
+  return `ssh -p ${shellArg(port)} ${shellArg(`${data.credential.username}@${host}`)}`
 }
-export function relayInstructions(data: RelayAccess, host: string) {
+export function relayInstructions(data: RelayAccess, host: string, port = data.ssh_port) {
   const targetHost = data.target.host.includes(':') ? `[${data.target.host}]` : data.target.host
   return [
     msg('text.ef424ee5750f', [data.target.name, data.login.user, targetHost, data.target.port]),
-    msg('text.d3e4bc7bf99b', [relayCommand(data, host)]),
+    msg('text.d3e4bc7bf99b', [relayCommand(data, host, port)]),
     msg('text.0633a7464a97', [data.credential.password]),
     msg('feature.validUntil', [relayOptions(data.target).find(r => r.id === data.credential.id)?.expires_at ? new Date(relayOptions(data.target).find(r => r.id === data.credential.id)!.expires_at!).toISOString() : msg('feature.permanent')]),
   ].join('\n')

@@ -141,7 +141,7 @@ function revealInvalid(input: HTMLElement) {
 async function save() {
   if (busy.value || probing.value) return
   error.value = ''; addTag()
-  if (!form.host_fingerprint) { fingerprintSection.value = true; error.value = msg('text.a749b9ef7169'); return }
+  if (form.enabled && !form.host_fingerprint) { fingerprintSection.value = true; error.value = msg('text.a749b9ef7169'); return }
   const invalidField = formElement.value?.querySelector<HTMLElement>('input:invalid, textarea:invalid, select:invalid')
   if (invalidField) { revealInvalid(invalidField); await nextTick(); formElement.value?.reportValidity(); invalidField.focus(); return }
   busy.value = true
@@ -188,7 +188,7 @@ defineExpose({ show, close })
           </section>
           <section class="editor-fold">
             <div class="fingerprint-summary"><button class="fold-toggle" type="button" :aria-expanded="fingerprintSection" @click="fingerprintSection = !fingerprintSection"><span>{{ t('text.e78509a5f05a') }}</span><small :class="{ 'needs-input': !form.host_fingerprint }">{{ display(form.host_fingerprint ? t('text.fbf7fc3ed9ec') : t('text.24ae77da351a')) }}</small><ChevronIcon :direction="fingerprintSection ? 'up' : 'down'" /></button><button type="button" class="editor-link" :disabled="probing || busy || !form.host" @click="probe">{{ display(probing ? t('text.346ff60e6c7c') : t('text.b578cbb09126')) }}</button></div>
-            <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('text.cfcc8d4e7ca5') }}</p></div>
+            <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('text.cfcc8d4e7ca5') }}</p><p v-if="!form.enabled" class="hint">{{ t('feature.fingerprintLater') }}</p></div>
           </section>
         </div>
         <div class="editor-column">

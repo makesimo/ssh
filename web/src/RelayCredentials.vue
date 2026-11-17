@@ -8,7 +8,7 @@ import { copyText, fetchRelayAccess, relayCommand, relayInstructions, relayLabel
 const props = withDefaults(defineProps<{ target?: Target; card?: boolean; canEdit?: boolean }>(), { canEdit: true })
 const emit = defineEmits<{ edit: [target: Target]; selection: [target: Target, value: string]; copied: [message: string] }>()
 const current = ref<Target>()
-const selected = ref(''), host = ref(''), error = ref(''), note = ref('')
+const selected = ref(''), entry = ref('local'), error = ref(''), note = ref('')
 const loading = ref(false), visiblePassword = ref(false)
 const data = ref<RelayAccess>()
 const serverData = ref<ServerAccess>()
@@ -19,10 +19,13 @@ const fallbackText = ref('')
 let generation = 0
 const relays = computed(() => current.value ? relayOptions(current.value) : [])
 const selectedRelay = computed(() => relays.value.find(relay => relay.id === selected.value))
-const instructions = computed(() => isServer.value ? (serverData.value ? serverInstructions(serverData.value) : '') : data.value?.credential.password ? relayInstructions(data.value, host.value) : '')
+const selectedEntry = computed(() => data.value?.entries.find(item => item.id === entry.value))
+const entryCommand = computed(() => data.value && selectedEntry.value ? relayCommand(data.value, selectedEntry.value.host, selectedEntry.value.port) : '')
+function changeEntry() { error.value = ''; note.value = ''; fallbackText.value = '' }
+const instructions = computed(() => isServer.value ? (serverData.value ? serverInstructions(serverData.value) : '') : data.value?.credential.password && selectedEntry.value ? relayInstructions(data.value, selectedEntry.value.host, selectedEntry.value.port) : '')
 function chooseTarget(target: Target, username?: string) {
   generation++; data.value = undefined; serverData.value = undefined; error.value = ''; note.value = ''; fallbackText.value = ''
-  current.value = target
+  current.value = target; entry.value = 'local'
   selected.value = relayOptions(target).find(item => username ? item.username === username : relayActive(item) && item.login_id === target.default_login_id)?.id
     || relayOptions(target).find(item => relayActive(item))?.id || relayOptions(target)[0]?.id || ''
 }
@@ -40,7 +43,8 @@ async function load() {
     }
     const result = await fetchRelayAccess(current.value, selected.value)
     if (token !== generation) return false
-    data.value = result.data; host.value = result.host
+    data.value = result.data
+    if (!selectedEntry.value) { error.value = msg('relayEntry.unavailable'); return false }
     return true
   } catch (e) {
     if (token === generation) error.value = e instanceof Error ? e.message : msg('text.3064d664f660')
@@ -76,7 +80,7 @@ async function copySelected(direct = false) {
     await copyText(text, dialog.value?.open ? dialog.value : document.body)
     note.value = isServer.value ? msg('text.21f4d2db8ee2') : msg('text.10a45fceac70')
     data.value = undefined; serverData.value = undefined
-    if (direct) emit('copied', note.value)
+    if (direct || !props.card) { emit('copied', note.value); close() }
   } catch (e) {
     error.value = e instanceof Error ? e.message : msg('text.753d8bb0da99')
     fallbackText.value = text
@@ -84,14 +88,11 @@ async function copySelected(direct = false) {
   }
 }
 async function copyTarget(target: Target, selection?: string) {
-  if (selection) {
+  if (selection?.startsWith('server:')) {
     chooseTarget(target); selected.value = selection
     await copySelected(true); return
   }
-  if (relayOptions(target).filter(item => relayActive(item)).length > 1) { await show(target); return }
-  chooseTarget(target)
-  await nextTick(); dialog.value?.showModal()
-  await copySelected()
+  await show(target, undefined, selection)
 }
 function edit() { const target = current.value; close(); if (target) emit('edit', target) }
 onBeforeUnmount(clear)
@@ -110,6 +111,8 @@ defineExpose({ show, close, copyTarget })
     <div class="dialog-heading"><h2>{{ display(isServer ? t('text.ab1bb3274bec') : t('text.95bf1d8cc6e3')) }}</h2><button class="close-button" :aria-label="t('text.b07e75b8a70f')" @click="close">×</button></div>
     <div v-if="current" class="dialog-content">
       <p>{{ display(current.name) }} · {{ display(isServer ? t('text.0fd9864d097c') : t('text.f7b202315af6')) }}</p>
+      <label v-if="!isServer">{{ t('relayEntry.label') }}<select v-model="entry" :disabled="loading" @change="changeEntry"><option value="local">{{ t('relayEntry.local') }}</option><option value="external" :disabled="!data?.entries.some(item => item.id === 'external')">{{ t('relayEntry.external') }}</option></select></label>
+      <p v-if="!isServer" class="hint">{{ t('relayEntry.copyHint') }}</p>
       <label>{{ t('text.d2f007f98330') }}<select v-model="selected" :disabled="loading" @change="changeSelection"><optgroup :label="t('text.996fd8697aa1')"><option v-for="relay in relays" :key="relay.id" :value="display(relay.id)" :disabled="!relayActive(relay)">{{ display(relayLabel(current, relay)) }}</option></optgroup><optgroup v-if="canEdit" :label="t('text.6aaa81cb98ae')"><option v-for="login in logins" :key="login.id" :value="display('server:' + login.id)">{{ display(login.user) }} · {{ display(login.auth_type === 'private_key' ? t('text.3ffe935f9d0f') : t('text.a621ab606db2')) }}</option></optgroup></select></label>
       <p v-if="isServer" class="error" role="alert">{{ t('text.831db1be5a89') }}</p>
       <p v-if="loading" role="status">{{ t('text.b71ec8979285') }}</p>
@@ -122,7 +125,7 @@ defineExpose({ show, close, copyTarget })
       </template>
       <template v-if="data">
         <p>{{ t('text.99b697ecb1f5') }}<strong>{{ display(data.login.user) }}</strong>{{ display(data.login.user === 'root' ? t('text.2d9acab25dc5') : t('text.ca2abbdcd726')) }}</p>
-        <label>{{ t('text.a7e250a706be') }}<textarea :value="display(relayCommand(data, host))" readonly rows="2" /></label>
+        <label>{{ t('text.a7e250a706be') }}<textarea :value="display(entryCommand)" readonly rows="2" /></label>
         <template v-if="data.credential.password"><label>{{ t('text.5c8a25fb92b0') }}<input :type="visiblePassword ? 'text' : 'password'" :value="display(data.credential.password)" readonly autocomplete="off" /></label><button @click="visiblePassword = !visiblePassword">{{ display(visiblePassword ? t('text.dd1d07bd9ceb') : t('text.ffe21a671190')) }}</button></template>
         <div v-else class="error" role="alert">{{ t('text.37491b228e76') }}{{ display(canEdit ? t('text.c8b939f28654') : t('text.c355017498a6')) }}{{ t('text.f53f94a14014') }}<button v-if="canEdit" @click="edit">{{ t('text.7a2c0d2ad05b') }}</button></div>
         <p class="hint">{{ t('text.bab84e9a667d') }}</p><ul><li v-for="source in data.target.allowed_sources" :key="source">{{ display(source) }}</li></ul>
@@ -131,7 +134,7 @@ defineExpose({ show, close, copyTarget })
       </template>
       <label v-if="fallbackText">{{ display(isServer ? t('text.4b5d2f762787') : t('text.33076c4182b2')) }}<textarea :value="display(fallbackText)" readonly rows="12" /></label>
     </div>
-    <div class="dialog-footer"><button @click="close">{{ t('text.3fd47edce45b') }}</button><button class="primary relay-copy-button" :disabled="loading || (!isServer && (!current?.enabled || (!selectedRelay || !relayActive(selectedRelay)) || (!!data && !data.credential.password)))" @click="copySelected()">{{ display(isServer ? t('text.872fdffc7054') : t('text.c4a5b222e09d')) }}</button></div>
+    <div class="dialog-footer"><button @click="close">{{ t('text.3fd47edce45b') }}</button><button class="primary relay-copy-button" :disabled="loading || (!isServer && (!current?.enabled || (!selectedRelay || !relayActive(selectedRelay)) || (!!data && (!data.credential.password || !selectedEntry))))" @click="copySelected()">{{ display(isServer ? t('text.872fdffc7054') : t('text.c4a5b222e09d')) }}</button></div>
   </dialog>
 </template>
 <style>

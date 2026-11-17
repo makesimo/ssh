@@ -282,7 +282,11 @@ func (s *Store) PreviewImport(ctx context.Context, format, content string) ([]Im
 		if len(row.Issues) > 0 {
 			continue
 		}
-		if _, err = stage.PutTarget(ctx, row.Input); err != nil {
+		staged := row.Input
+		if staged.HostFingerprint == "" {
+			staged.Enabled = false
+		}
+		if _, err = stage.PutTarget(ctx, staged); err != nil {
 			row.Issues = append(row.Issues, err.Error())
 		}
 	}
@@ -304,6 +308,9 @@ func (s *Store) ImportTargets(ctx context.Context, inputs []PutInput) ([]string,
 	defer close()
 	ids := []string{}
 	for _, input := range inputs {
+		if input.HostFingerprint == "" {
+			input.Enabled = false
+		}
 		result, e := stage.PutTarget(ctx, normalizeImport(input))
 		if e != nil {
 			return nil, e
