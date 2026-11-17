@@ -9,7 +9,7 @@ A lightweight SSH bastion for managing servers, terminals, and remote files. Giv
 
 In WebSSH, right-click a file or folder to copy its name or full path, rename it, or delete it. The context menu groups directory and terminal actions, file actions, transfers, creation, and deletion with separators. Deletion is available only in the context menu and requires confirmation; deleting a directory recursively removes its contents. Opening WebSSH again on the same device restores your file and preview tabs for that login and connection. Only paths and the active tab are remembered, so save edits before leaving.
 
-Drag the divider between the editor and terminal to adjust their relative heights; the layout is saved on your device and restored when you reopen WebSSH. In a focused terminal, **Ctrl+C** copies selected terminal text and **Ctrl+V** pastes from the clipboard. Without a selection, **Ctrl+C** interrupts the running command.
+Drag the divider between the editor and terminal to adjust their relative heights; the layout is saved on your device and restored when you reopen WebSSH. Drag in the terminal to select text, including when a terminal application enables mouse interaction. Hold **Ctrl** while clicking or dragging to send mouse actions to the application. In a focused terminal, **Ctrl+C** copies selected text and **Ctrl+V** pastes from the clipboard. Without a selection, **Ctrl+C** interrupts the running command. The terminal's **Reconnect** button reconnects only the current terminal tab and interrupts its running commands.
 
 Use **System settings → Import machines** to paste connection details with automatic format detection. Key=value text accepts one machine per line, alongside SSH config and project JSON:
 

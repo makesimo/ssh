@@ -371,11 +371,11 @@ defineExpose({ leave })
           <div class="terminal-tabs-actions">
             <button v-if="canManage" class="terminal-mapping-button" :aria-label="t('text.c263674112e4')" :title="t('text.ecdd3ebeb7ac')" @click="mappings?.show(target)">{{ t('text.951c3aa87c99') }}</button>
             <button
-              :aria-label="t('machine.refreshTerminal')"
-              :title="t('machine.refreshTerminalHint')"
+              :aria-label="t('machine.reconnectTerminal')"
+              :title="t('machine.reconnectTerminalHint')"
               :disabled="!active || !target.enabled || active.status === msg('text.8be0ea36a9bb')"
               @click="terminalRefs.get(activeID)?.reconnect()"
-            >↻ {{ t('machine.refresh') }}</button>
+            >↻ {{ t('machine.reconnect') }}</button>
           </div>
         </div>
         <TerminalPanel

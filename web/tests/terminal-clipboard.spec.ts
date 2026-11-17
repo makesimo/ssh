@@ -1,10 +1,11 @@
 import { test, expect, type WebSocketRoute } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
-for (const lang of ['en', 'zh-CN']) {
-  test(`Terminal shortcuts copy selections, paste once and retain Ctrl+C interruption (${lang})`, async ({ page, context }) => {
+for (const [lang, platform] of [['en', 'Linux x86_64'], ['zh-CN', 'Linux x86_64'], ['en', 'Win32'], ['en', 'MacIntel']]) {
+  test(`Terminal shortcuts copy selections, paste once and retain Ctrl+C interruption (${lang}, ${platform})`, async ({ page, context }) => {
     const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await page.addInitScript(value => Object.defineProperty(navigator, 'platform', { value }), platform)
     await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
     const inputs: string[] = []
     let terminalSocket!: WebSocketRoute
@@ -35,6 +36,46 @@ for (const lang of ['en', 'zh-CN']) {
     await terminal.locator('.xterm-screen').click()
     await page.keyboard.press('Control+c')
     await expect.poll(() => inputs.slice(beforeCopy).join('')).toBe('\x03')
+
+    // Full-screen tools can enable mouse reporting. Plain dragging must still select text.
+    for (const mode of [1000, 1002, 1003]) {
+      const marker = `mousecopyfixture${mode}`
+      terminalSocket.send(Buffer.from(`\x1b[?${mode}h\x1b[?1006h\r\n${marker}\r\n`))
+      const mouseLine = terminal.locator('.xterm-rows > div').filter({ hasText: marker })
+      await expect(mouseLine).toBeVisible()
+      const text = mouseLine.locator('span').filter({ hasText: marker }).first()
+      const textBox = (await text.boundingBox())!
+      await page.mouse.move(textBox.x + 1, textBox.y + textBox.height / 2)
+      const beforeDrag = inputs.length
+      await page.mouse.down()
+      await page.mouse.move(textBox.x + textBox.width + 1, textBox.y + textBox.height / 2, { steps: 10 })
+      await page.mouse.up()
+      await page.keyboard.press('Control+c')
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(marker)
+      expect(inputs.slice(beforeDrag)).not.toContain('\x03')
+      await page.screenshot({ path: `test-results/terminal-selection-${lang}-${platform.split(' ')[0]}-${mode}.png` })
+
+      // Moving the pointer after releasing a drag must preserve the selection.
+      await page.evaluate(() => navigator.clipboard.writeText('selection sentinel'))
+      const beforeHover = inputs.length
+      await page.mouse.move(textBox.x + textBox.width + 20, textBox.y + textBox.height / 2)
+      await page.keyboard.press('Control+c')
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(marker)
+      expect(inputs.slice(beforeHover)).toEqual([])
+
+      // Explicit Ctrl+drag still sends mouse reports to terminal applications.
+      const beforeApplicationDrag = inputs.length
+      await page.keyboard.down('Control')
+      await page.mouse.move(textBox.x + 1, textBox.y + textBox.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(textBox.x + textBox.width, textBox.y + textBox.height / 2, { steps: 3 })
+      await page.mouse.up()
+      await page.keyboard.up('Control')
+      await expect.poll(() => inputs.slice(beforeApplicationDrag).join('')).toContain('\x1b[<')
+      terminalSocket.send(Buffer.from(`\x1b[?${mode}l\x1b[?1006l\r\nmodedisabled${mode}\r\n`))
+      await expect.poll(() => terminal.locator('.xterm-screen').innerText()).toContain(`modedisabled${mode}`)
+    }
+    await terminal.locator('.xterm-screen').click()
     await page.evaluate(() => navigator.clipboard.writeText('pastefixturetext'))
     const beforePaste = inputs.length
     await input.focus()

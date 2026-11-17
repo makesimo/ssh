@@ -47,8 +47,19 @@ function theme() {
   if (terminal)
     terminal.options.theme =
       props.theme === 'light'
-        ? { background: '#f8fafc', foreground: '#243247', cursor: '#3674ef' }
-        : { background: '#0d0d0d', foreground: '#d6deeb', cursor: '#72d6bb' }
+        ? { background: '#f8fafc', foreground: '#243247', cursor: '#3674ef', selectionBackground: '#3674ef55', selectionInactiveBackground: '#3674ef33' }
+        : { background: '#0d0d0d', foreground: '#d6deeb', cursor: '#72d6bb', selectionBackground: '#73a0ff66', selectionInactiveBackground: '#73a0ff44' }
+}
+function selectTerminalText(event: MouseEvent) {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || terminal.modes.mouseTrackingMode === 'none') return
+  // Use xterm's selection override when an application enables mouse reporting.
+  // Ctrl+drag keeps application mouse interaction available without changing its protocol.
+  const modifier = navigator.platform.startsWith('Mac') ? 'altKey' : 'shiftKey'
+  Object.defineProperty(event, modifier, { value: true, configurable: true })
+}
+function keepTerminalSelection(event: MouseEvent) {
+  // Mouse tracking must not clear a finished selection before it can be copied.
+  if (!event.buttons && !event.ctrlKey && !event.metaKey && terminal.hasSelection() && terminal.modes.mouseTrackingMode !== 'none') event.stopImmediatePropagation()
 }
 function connect() {
   connection?.close()
@@ -106,11 +117,14 @@ onMounted(() => {
     fontSize: 14,
     fontFamily: '"SFMono-Regular", Consolas, monospace',
     scrollback: 3000,
+    macOptionClickForcesSelection: true,
   })
   theme()
   fit = new FitAddon()
   terminal.loadAddon(fit)
   terminal.open(element.value!)
+  element.value!.addEventListener('mousedown', selectTerminalText, true)
+  element.value!.addEventListener('mousemove', keepTerminalSelection, true)
   terminal.attachCustomKeyEventHandler(event => {
     if (!event.ctrlKey || event.altKey || event.metaKey) return true
     const key = event.key.toLowerCase()
@@ -141,6 +155,8 @@ onBeforeUnmount(() => {
   disposed = true
   ++generation
   observer?.disconnect()
+  element.value?.removeEventListener('mousedown', selectTerminalText, true)
+  element.value?.removeEventListener('mousemove', keepTerminalSelection, true)
   connection?.close()
   terminal?.dispose()
 })

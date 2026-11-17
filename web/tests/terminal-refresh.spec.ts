@@ -2,7 +2,7 @@ import { test, expect, type WebSocket } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
 for (const lang of ['en', 'zh-CN']) {
-  test(`Terminal and page refresh preserve their boundaries (${lang})`, async ({ page }) => {
+  test(`Terminal reconnection and page refresh preserve their boundaries (${lang})`, async ({ page }) => {
     const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
     await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
     const selection = lang === 'en' ? 'server:default' : 'default'
@@ -12,7 +12,7 @@ for (const lang of ['en', 'zh-CN']) {
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(`/?lang=${lang}&window=1&machine=${encodeURIComponent(fixture.target.id)}&connection=${selection}`)
     await expect(page.locator('.terminal-tab i.online')).toHaveCount(1)
-    const terminalRefresh = page.getByRole('button', { name: lang === 'en' ? 'Refresh current terminal' : '刷新当前终端', exact: true })
+    const terminalRefresh = page.getByRole('button', { name: lang === 'en' ? 'Reconnect current terminal' : '重连当前终端', exact: true })
     const pageRefresh = page.getByRole('button', { name: lang === 'en' ? 'Refresh page' : '刷新页面', exact: true })
     await page.getByRole('button', { name: lang === 'en' ? 'New terminal' : '新建终端', exact: true }).click()
     await expect(page.locator('.terminal-tab i.online')).toHaveCount(2)
@@ -81,7 +81,7 @@ for (const lang of ['en', 'zh-CN']) {
   })
 }
 
-test('Terminal refresh retries a failed connection', async ({ page }) => {
+test('Terminal reconnection retries a failed connection', async ({ page }) => {
   const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
   await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
   let attempts = 0
@@ -95,7 +95,7 @@ test('Terminal refresh retries a failed connection', async ({ page }) => {
   const dialog = page.locator('dialog[open]').filter({ hasText: 'Fictional connection failure' })
   await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: 'Got it', exact: true }).click()
-  const refresh = page.getByRole('button', { name: 'Refresh current terminal', exact: true })
+  const refresh = page.getByRole('button', { name: 'Reconnect current terminal', exact: true })
   await expect(refresh).toBeEnabled()
   await refresh.click()
   await expect(page.locator('.terminal-tab.active i.online')).toBeVisible()
@@ -116,7 +116,7 @@ test('Authorized non-admin users can refresh their terminal and page', async ({ 
     await expect(page.locator('.terminal-tab.active i.online')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Port forwarding', exact: true })).toHaveCount(0)
     const newConnection = page.waitForEvent('websocket')
-    await page.getByRole('button', { name: 'Refresh current terminal', exact: true }).click()
+    await page.getByRole('button', { name: 'Reconnect current terminal', exact: true }).click()
     await newConnection
     await expect(page.locator('.terminal-tab.active i.online')).toBeVisible()
     page.once('dialog', dialog => dialog.accept())
