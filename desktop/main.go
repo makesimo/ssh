@@ -278,6 +278,7 @@ func newDesktopApp(dir string) *App {
 		Windows:        application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
 		SingleInstance: &application.SingleInstanceOptions{UniqueID: unique, OnSecondInstanceLaunch: func(application.SecondInstanceData) { app.showWindow() }},
 	})
+	app.application.Window.OnCreate(attachWindowIcon)
 	window := app.application.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name: "main", Title: "SSH Gateway", Width: 1280, Height: 860, MinWidth: 800, MinHeight: 600,
 	})

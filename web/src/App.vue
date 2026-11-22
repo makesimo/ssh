@@ -8,7 +8,7 @@ import TerminalQuickActions from './TerminalQuickActions.vue'
 const shortcutManager = ref<InstanceType<typeof TerminalQuickActions>>()
 import AccountWorkspace from './AccountWorkspace.vue'
 import { theme, changeTheme } from './theme'
-import { openMachineWindow } from './open-machine-window'
+import { machineWindowTitle, openMachineWindow } from './open-machine-window'
 import BackupPanel from './BackupPanel.vue'
 import ImportTargets from './ImportTargets.vue'
 const importTargets=ref<InstanceType<typeof ImportTargets>>()
@@ -404,7 +404,7 @@ onMounted(() => {
   restore()
 })
 onBeforeUnmount(() => { clearTimeout(copyNoticeTimer); clearInterval(activeClock); clearInterval(globalClock); window.removeEventListener('session-expired', clearSession); window.removeEventListener('credentials-locked', credentialsLocked); removeQuitListener?.() })
-watch([locale, terminal], () => { document.title = terminal.value ? t('text.076fcd4ebc2c', [terminal.value.name]) : t('text.267e3e1a658d') }, { immediate: true })
+watch([locale, terminal], () => { document.title = terminal.value ? machineWindowTitle(terminal.value.name) : t('text.267e3e1a658d') }, { immediate: true })
 </script>
 
 <template>

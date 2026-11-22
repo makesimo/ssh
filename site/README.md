@@ -36,7 +36,15 @@ Downloads use fixed asset names under `releases/latest/download/`. The release w
 
 ## Checks
 
-Install development dependencies and Playwright Chromium in `web`, start the preview, then run:
+Build the website with `GITHUB_REPOSITORY` set as shown under Preview, then run the same checks used before Pages deployment:
+
+```bash
+npm --prefix web ci
+(cd web && npx playwright install chromium)
+python3 scripts/test-site.py
+```
+
+The runner serves the build under `/ssh-gateway/` on a temporary loopback port. To run individual checks against an existing preview:
 
 ```bash
 node site/tests/language.mjs

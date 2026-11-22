@@ -42,7 +42,7 @@
   "text.7ce07540f8ba": "Deleted. Connections that lose access will disconnect in about one second.",
   "text.e113c7d13e87": "Operation failed. Please try again.",
   "text.39ef153fb9f5": "This machine does not exist or has been deleted. Please close this window.",
-  "text.076fcd4ebc2c": "{0} · Terminal",
+  "text.076fcd4ebc2c": "SSH-{0} — WebSSH",
   "text.791ca16886db": "Machine terminal page",
   "text.61153d5c7dd3": "The master passwords do not match",
   "text.dc1b93ccc710": "Target saved. Its previous connections will disconnect in about one second.",

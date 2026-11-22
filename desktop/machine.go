@@ -180,6 +180,10 @@ func (a *App) OpenMachineConnectionWindow(target, selection string) error {
 	return a.openMachineWindow(target, selection)
 }
 
+func machineWindowTitle(name string) string {
+	return "SSH-" + name + " — WebSSH"
+}
+
 func (a *App) openMachineWindow(target, selection string) error {
 	core, err := a.machineCore()
 	if err != nil {
@@ -204,7 +208,7 @@ func (a *App) openMachineWindow(target, selection string) error {
 	}
 	// Keep the one-use login ticket on the loopback server; never send it to an external browser.
 	a.application.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: machine.Name + " — WebSSH", URL: a.windowLanguage(address),
+		Title: machineWindowTitle(machine.Name), URL: a.windowLanguage(address),
 		Width: 1440, Height: 960, MinWidth: 800, MinHeight: 600,
 	})
 	return nil

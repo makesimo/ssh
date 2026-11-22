@@ -332,3 +332,63 @@ func TestWebPublicOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestWebFaviconAssets(t *testing.T) {
+	f := newWebFixture(t)
+	index := f.request(t, "GET", "/", nil, nil)
+	indexBody, err := io.ReadAll(index.Body)
+	index.Body.Close()
+	if err != nil || index.StatusCode != 200 {
+		t.Fatalf("首页加载失败：%d %v", index.StatusCode, err)
+	}
+	for _, needle := range []string{`href="/favicon.ico"`, `href="/icon.svg"`, `href="/icon.png"`} {
+		if !strings.Contains(string(indexBody), needle) {
+			t.Fatalf("首页缺少图标声明 %s", needle)
+		}
+	}
+	ico := f.request(t, "GET", "/favicon.ico", nil, nil)
+	icoBody, err := io.ReadAll(ico.Body)
+	ico.Body.Close()
+	if err != nil || ico.StatusCode != 200 || len(icoBody) < 4 || icoBody[0] != 0 || icoBody[1] != 0 || icoBody[2] != 1 || icoBody[3] != 0 {
+		t.Fatalf("favicon.ico 响应无效：%d len=%d err=%v", ico.StatusCode, len(icoBody), err)
+	}
+	svg := f.request(t, "GET", "/icon.svg", nil, nil)
+	svgBody, err := io.ReadAll(svg.Body)
+	svg.Body.Close()
+	if err != nil || svg.StatusCode != 200 || !strings.Contains(string(svgBody), "<svg") {
+		t.Fatalf("icon.svg 响应无效：%d err=%v", svg.StatusCode, err)
+	}
+}
+
+func TestWebFrameAncestors(t *testing.T) {
+	f := newWebFixture(t)
+	if err := f.web.SetPublicOrigin("https://ops.example.com:8443"); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		host    string
+		tls     bool
+		wantCSP string
+	}{
+		{"HTTP 同主机任意端口", "127.0.0.1:8080", false, "frame-ancestors 'self' http://127.0.0.1:*;"},
+		{"HTTP 域名任意端口", "gateway.local:8080", false, "frame-ancestors 'self' http://gateway.local:*;"},
+		{"IPv6 同主机任意端口", "[::1]:8080", false, "frame-ancestors 'self' http://[::1]:*;"},
+		{"反代 HTTPS 来源", "ops.example.com:8443", false, "frame-ancestors 'self' https://ops.example.com:*;"},
+		{"畸形 Host 回退到 self", "evil.example; script-src *", false, "frame-ancestors 'self';"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "http://127.0.0.1/", nil)
+			req.Host = tc.host
+			w := httptest.NewRecorder()
+			f.web.Handler().ServeHTTP(w, req)
+			if got := w.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+				t.Fatalf("X-Frame-Options = %q, want SAMEORIGIN", got)
+			}
+			if got := w.Header().Get("Content-Security-Policy"); !strings.Contains(got, tc.wantCSP) {
+				t.Fatalf("CSP = %q, want substring %q", got, tc.wantCSP)
+			}
+		})
+	}
+}

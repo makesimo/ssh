@@ -155,9 +155,9 @@ func (web *Web) Handler() http.Handler {
 	mux.Handle("/", assetHandler())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src blob:; frame-ancestors "+web.frameAncestors(r)+"; base-uri 'self'; form-action 'self'")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Header.Get("Sec-Fetch-Site") == "cross-site" || !web.sameOrigin(r) {
@@ -175,6 +175,49 @@ func (web *Web) Handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (web *Web) frameAncestors(r *http.Request) string {
+	scheme := "http"
+	if web.secureRequest(r) {
+		scheme = "https"
+	}
+	host := ""
+	if web.publicOrigin != nil && r.Host == web.publicOrigin.Host {
+		host = web.publicOrigin.Hostname()
+	} else if r.Host != "" && !strings.ContainsAny(r.Host, " \t\r\n/;,'\"") {
+		if u, err := url.Parse("http://" + r.Host); err == nil && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && u.Host == r.Host {
+			host = u.Hostname()
+		}
+	}
+	if !validFrameHost(host) {
+		return "'self'"
+	}
+	if strings.Contains(host, ":") {
+		return "'self' " + scheme + "://[" + host + "]:*"
+	}
+	return "'self' " + scheme + "://" + host + ":*"
+}
+
+func validFrameHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (web *Web) sameOrigin(r *http.Request) bool {

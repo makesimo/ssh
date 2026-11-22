@@ -148,7 +148,7 @@ test('独立机器页切换保留终端、笔记草稿与原始输出', async ({
   expect(connections).toBe(count)
   await chooseLanguage(page, 'en')
   await expect(machine.locator('.terminal-tab.active')).toContainText('Terminal 1')
-  await expect(page).toHaveTitle(data.target.name + ' · Terminal')
+  await expect(page).toHaveTitle(`SSH-${data.target.name} — WebSSH`)
   for (const width of [800, 390]) {
     await page.setViewportSize({ width, height: 1000 })
     await rightCorner(page)

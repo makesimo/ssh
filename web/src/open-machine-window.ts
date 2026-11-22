@@ -1,6 +1,10 @@
 import { msg, locale } from './i18n'
 import { native } from './desktop'
 
+export function machineWindowTitle(name: string) {
+  return `SSH-${name} — WebSSH`
+}
+
 export async function openMachineWindow(targetID: string, selection = '') {
   if (native) {
     if (selection) await native.OpenMachineConnectionWindow(targetID, selection)

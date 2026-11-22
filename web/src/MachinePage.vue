@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { msg, t, display } from './i18n'
+import { msg, t, display, locale } from './i18n'
 import LanguageSwitcher from './LanguageSwitcher.vue'
 import { machineConnectionKey } from './machine-connection'
 import { provide } from 'vue'
 import { connectionErrorsKey } from './connection-errors'
 import ChevronIcon from './ChevronIcon.vue'
-import { openMachineWindow } from './open-machine-window'
+import { machineWindowTitle, openMachineWindow } from './open-machine-window'
 import { theme, changeTheme } from './theme'
 import { randomID } from './random-id'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
@@ -34,7 +34,7 @@ const connectionTarget = computed(() => {
 })
 const selectedUser = computed(() => connectionTarget.value.user)
 const previousTitle = document.title
-watch(() => props.target.name, name => { document.title = `${name} — WebSSH` }, { immediate: true })
+watch([() => props.target.name, locale], ([name]) => { document.title = machineWindowTitle(name) }, { immediate: true })
 
 
 const emit = defineEmits<{ close: []; edit: [] }>()

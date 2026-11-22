@@ -14,7 +14,7 @@ test('Terminal output and default commands stay visible after resizing', async (
  }
  await page.goto('/?lang=en&window=1&machine=' + f.target.id)
  await expect(page.locator('.terminal-tab.active i.online')).toBeVisible()
- await expect(page).toHaveTitle(f.target.name + ' — WebSSH')
+ await expect(page).toHaveTitle('SSH-' + f.target.name + ' — WebSSH')
  const commands = page.locator('.terminal-quick-list')
  for (const command of ['pwd', 'ls -lah', 'df -h', 'free -h', 'uptime']) {
   await expect(commands.getByRole('button', { name: command, exact: true })).toBeVisible()
