@@ -11,6 +11,7 @@ export interface Target {
   logins?: TargetLogin[]
   relays?: TargetRelay[]
   default_login_id?: string
+  group?: string
   tags: string[]
   id: string
   name: string
@@ -27,7 +28,7 @@ export interface Target {
   revision: number
 }
 
-export type TargetOption = Pick<Target, 'id' | 'name' | 'host' | 'tags'>
+export type TargetOption = Pick<Target, 'id' | 'name' | 'host' | 'group' | 'tags'>
 
 export interface Event {
   id: number

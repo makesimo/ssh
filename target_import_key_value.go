@@ -45,7 +45,7 @@ func keyValueFields(line string) (map[string]string, error) {
 			}
 			if next < len(chars) && chars[next] == '=' {
 				switch strings.ToLower(string(chars[i:next])) {
-				case "host", "port", "user", "authtype", "auth_type", "password", "target_password", "title", "name", "slug":
+				case "host", "port", "user", "authtype", "auth_type", "password", "target_password", "title", "name", "slug", "group":
 					empty = true
 				}
 			}
@@ -84,7 +84,7 @@ func keyValueFields(line string) (map[string]string, error) {
 			key = "auth_type"
 		case "password":
 			key = "target_password"
-		case "host", "port", "user", "name", "auth_type", "target_password", "slug":
+		case "host", "port", "user", "name", "auth_type", "target_password", "slug", "group":
 		default:
 			return invalid()
 		}
@@ -116,7 +116,7 @@ func detectImportFormat(content string) string {
 				key, _, assignment := strings.Cut(word, "=")
 				if assignment {
 					switch strings.ToLower(key) {
-					case "host", "port", "user", "authtype", "auth_type", "password", "target_password", "title", "name", "slug":
+					case "host", "port", "user", "authtype", "auth_type", "password", "target_password", "title", "name", "slug", "group":
 						return "key_value"
 					}
 				}
@@ -145,6 +145,7 @@ func parseKeyValueImport(content string) ([]ImportRow, error) {
 		input := PutInput{Target: Target{Port: 22, Enabled: true, AuthType: "password", SourceMode: "private", AllowedSources: []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}, Tags: []string{}}}
 		input.Host, input.User, input.Name, input.TargetPassword = fields["host"], fields["user"], fields["name"], fields["target_password"]
 		input.Slug = fields["slug"]
+		input.Group = fields["group"]
 		if input.Name == "" {
 			input.Name = input.Host
 		}

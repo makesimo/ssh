@@ -18,14 +18,6 @@ func decodeBody[T any](t *testing.T, body io.Reader) T {
 	return value
 }
 
-type automationConnectionReply struct {
-	Target     automationTarget  `json:"target"`
-	Relay      automationRelay   `json:"relay"`
-	Password   string            `json:"password"`
-	Gateway    automationGateway `json:"gateway"`
-	SSHCommand string            `json:"ssh_command"`
-}
-
 func TestAccessTokenAutomationAPI(t *testing.T) {
 	f := newWebFixture(t)
 	f.login(t)
@@ -64,49 +56,33 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 	}
 	response = f.request(t, "GET", "/api/v1/targets", nil, bearer(token))
 	data, _ := io.ReadAll(response.Body)
-	if response.StatusCode != 200 || strings.Contains(string(data), f.input.TargetPassword) || strings.Contains(string(data), f.input.RelayPassword) {
-		t.Fatalf("target list failed or leaked secrets: %d", response.StatusCode)
+	if response.StatusCode != 200 || strings.Contains(string(data), f.input.TargetPassword) ||
+		strings.Contains(string(data), `"host_fingerprint"`) || strings.Contains(string(data), `"login_user"`) || strings.Contains(string(data), `"ssh_command"`) {
+		t.Fatalf("target list failed or leaked extra fields: %d", response.StatusCode)
 	}
 	var list struct {
-		Gateway automationGateway  `json:"gateway"`
-		Items   []automationTarget `json:"items"`
-		Total   int                `json:"total"`
+		Items []automationTarget `json:"items"`
+		Total int                `json:"total"`
 	}
 	if err := json.Unmarshal(data, &list); err != nil {
 		t.Fatal(err)
 	}
 	_, sshPort, _ := net.SplitHostPort(f.address)
-	if list.Total != 1 || list.Items[0].ID != f.input.ID || !list.Items[0].SourceAllowed || len(list.Items[0].Relays) != 1 ||
-		list.Items[0].Relays[0].Username != f.input.RelayUser || list.Items[0].Relays[0].LoginUser != f.input.User || !list.Items[0].Relays[0].Active ||
-		list.Gateway.Port != sshPort || list.Gateway.KnownHosts == "" || !strings.HasPrefix(list.Gateway.HostFingerprint, "SHA256:") {
+	if list.Total != 1 || list.Items[0].ID != f.input.ID || !list.Items[0].Enabled || len(list.Items[0].Relays) != 1 {
 		t.Fatal("unexpected target list metadata")
 	}
-	if got := decodeBody[struct{ Total int }](t, f.request(t, "GET", "/api/v1/targets?tag=missing", nil, bearer(token)).Body); got.Total != 0 {
-		t.Fatal("tag filter ignored")
+	relay := list.Items[0].Relays[0]
+	if !relay.Enabled || !relay.Active || relay.Username != f.input.RelayUser || relay.Password != f.input.RelayPassword ||
+		relay.Host == "" || relay.Port != sshPort {
+		t.Fatal("unexpected relay connection info in target list")
 	}
-	if got := f.request(t, "GET", "/api/v1/targets/"+f.input.ID, nil, bearer(token)).StatusCode; got != 200 {
-		t.Fatalf("target detail: %d", got)
-	}
-	response = f.request(t, "GET", "/api/v1/targets/"+f.input.ID+"/connection", nil, bearer(token))
-	if response.StatusCode != 200 {
-		t.Fatalf("connection: %d", response.StatusCode)
-	}
-	connection := decodeBody[automationConnectionReply](t, response.Body)
-	if connection.Password != f.input.RelayPassword || connection.Relay.Username != f.input.RelayUser || connection.SSHCommand != "ssh -p "+sshPort+" "+f.input.RelayUser+"@"+connection.Gateway.Host {
-		t.Fatal("unexpected connection metadata or relay password")
-	}
-	client, err := f.dial(connection.Relay.Username, connection.Password)
+	client, err := f.dial(relay.Username, relay.Password)
 	if err != nil {
 		t.Fatalf("relay connection returned by the API does not work: %v", err)
 	}
 	client.Close()
-	for path, status := range map[string]int{"/api/v1/targets/missing/connection": 404, "/api/v1/targets/" + f.input.ID + "/connection?relay=missing": 404} {
-		if got := f.request(t, "GET", path, nil, bearer(token)).StatusCode; got != status {
-			t.Fatalf("%s: %d", path, got)
-		}
-	}
-	if info := decodeBody[map[string]any](t, f.request(t, "GET", "/api/v1/token", nil, bearer(token)).Body); info["name"] != "AI 修复" || info["is_admin"] != true {
-		t.Fatalf("token info: %v", info)
+	if got := decodeBody[struct{ Total int }](t, f.request(t, "GET", "/api/v1/targets?tag=missing", nil, bearer(token)).Body); got.Total != 0 {
+		t.Fatal("tag filter ignored")
 	}
 
 	f.cookie = admin
@@ -155,14 +131,11 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 	if got := decodeBody[struct{ Total int }](t, f.request(t, "GET", "/api/v1/targets", nil, bearer(userToken)).Body); got.Total != 0 {
 		t.Fatal("user token sees unauthorized machines")
 	}
-	if got := f.request(t, "GET", "/api/v1/targets/"+f.input.ID+"/connection", nil, bearer(userToken)).StatusCode; got != 404 {
-		t.Fatalf("user token read an unauthorized connection: %d", got)
-	}
 	f.cookie = admin
 	userInput["enabled"], userInput["password"], userInput["target_ids"] = true, "", []string{f.input.ID}
 	f.request(t, "PUT", "/api/users/"+user["id"], userInput, nil)
-	if got := f.request(t, "GET", "/api/v1/targets/"+f.input.ID+"/connection", nil, bearer(userToken)).StatusCode; got != 200 {
-		t.Fatalf("granted user token rejected: %d", got)
+	if got := decodeBody[struct{ Total int }](t, f.request(t, "GET", "/api/v1/targets", nil, bearer(userToken)).Body); got.Total != 1 {
+		t.Fatalf("granted user token list: %+v", got)
 	}
 	userInput["enabled"] = false
 	f.request(t, "PUT", "/api/users/"+user["id"], userInput, nil)
@@ -175,6 +148,16 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 		t.Fatal("deleting a user must remove its tokens")
 	}
 
+	disabled := f.input
+	disabled.ID, disabled.RelayUser, disabled.Enabled = "disabled-one", "relay-disabled", false
+	if got := f.request(t, "POST", "/api/targets", disabled, nil).StatusCode; got != 200 {
+		t.Fatalf("create disabled target: %d", got)
+	}
+	disabledList := decodeBody[struct{ Items []automationTarget }](t, f.request(t, "GET", "/api/v1/targets?q=disabled-one", nil, bearer(token)).Body)
+	if len(disabledList.Items) != 1 || disabledList.Items[0].Enabled || disabledList.Items[0].Relays[0].Password != "" || disabledList.Items[0].Relays[0].Host != "" {
+		t.Fatal("disabled target must not expose relay password or host")
+	}
+
 	if got := f.request(t, "DELETE", "/api/access-tokens/"+created.Item.ID, nil, nil).StatusCode; got != 200 {
 		t.Fatalf("revoke: %d", got)
 	}
@@ -184,7 +167,7 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 		t.Fatalf("revoked token accepted or missing localization: %d %v", revokedResp.StatusCode, revokedBody)
 	}
 	data, _ = io.ReadAll(f.request(t, "GET", "/api/events", nil, nil).Body)
-	if strings.Contains(string(data), token) || strings.Contains(string(data), userToken) || !strings.Contains(string(data), "访问令牌读取中转连接") {
+	if strings.Contains(string(data), token) || strings.Contains(string(data), userToken) || !strings.Contains(string(data), "访问令牌读取中转列表") {
 		t.Fatal("events missing or leaking tokens")
 	}
 }

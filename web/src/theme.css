@@ -40,6 +40,7 @@
 :root[data-theme='dark'] :is(.app-layout, .login-page) :is(.error, .notice-error) { color: #ffb5aa; background: #442c2b; border-color: #71433e; }
 :root[data-theme='dark'] .app-layout .notice button { color: inherit; background: transparent; border: 0; }
 :root[data-theme='dark'] .app-layout :is(code, .empty-state h2) { color: #c5ddd3; }
+:root[data-theme='dark'] .app-layout .target-group { color: #c7e4d9; }
 :root[data-theme='dark'] .app-layout .empty-state { color: #a8bbba; }
 :root[data-theme='dark'] .app-layout .fold-toggle .needs-input { color: #edc884; }
 :root[data-theme='dark'] .app-layout .pagination select option { color: #dce7e5; background: #1d2b2e; }

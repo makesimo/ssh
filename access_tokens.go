@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,8 +15,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"golang.org/x/crypto/ssh"
-	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // Access tokens let scripts and AI agents read the machines an account may access and
@@ -269,10 +266,7 @@ func (web *Web) accessTokenRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/access-tokens/{id}/reveal", web.protected(web.accessTokenReveal))
 	mux.HandleFunc("POST /api/access-tokens/{id}/renew", web.protected(web.accessTokenRenew))
 	mux.HandleFunc("DELETE /api/access-tokens/{id}", web.protected(web.accessTokenDelete))
-	mux.HandleFunc("GET /api/v1/token", web.tokenProtected(web.automationToken))
 	mux.HandleFunc("GET /api/v1/targets", web.tokenProtected(web.automationTargets))
-	mux.HandleFunc("GET /api/v1/targets/{id}", web.tokenProtected(web.automationTargetDetail))
-	mux.HandleFunc("GET /api/v1/targets/{id}/connection", web.tokenProtected(web.automationConnection))
 }
 
 func (web *Web) accessTokenList(w http.ResponseWriter, r *http.Request) {
@@ -357,39 +351,29 @@ func (web *Web) tokenProtected(next func(http.ResponseWriter, *http.Request, acc
 
 type automationRelay struct {
 	ID        string     `json:"id"`
-	Username  string     `json:"username"`
-	LoginUser string     `json:"login_user"`
 	Enabled   bool       `json:"enabled"`
 	Active    bool       `json:"active"`
+	Host      string     `json:"host,omitempty"`
+	Port      string     `json:"port,omitempty"`
+	Username  string     `json:"username"`
+	Password  string     `json:"password,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 type automationTarget struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	Slug            string            `json:"slug,omitempty"`
-	Tags            []string          `json:"tags"`
-	Host            string            `json:"host"`
-	Port            int               `json:"port"`
-	Enabled         bool              `json:"enabled"`
-	HostFingerprint string            `json:"host_fingerprint"`
-	SourceAllowed   bool              `json:"source_allowed"`
-	Relays          []automationRelay `json:"relays"`
+	ID      string            `json:"id"`
+	Name    string            `json:"name"`
+	Slug    string            `json:"slug,omitempty"`
+	Group   string            `json:"group,omitempty"`
+	Tags    []string          `json:"tags,omitempty"`
+	Enabled bool              `json:"enabled"`
+	Relays  []automationRelay `json:"relays"`
 }
 
-type automationGateway struct {
-	Host            string       `json:"host"`
-	Port            string       `json:"port"`
-	HostFingerprint string       `json:"host_fingerprint"`
-	KnownHosts      string       `json:"known_hosts"`
-	Entries         []RelayEntry `json:"entries"`
-	SourceIP        string       `json:"source_ip"`
-}
-
-func (web *Web) automationGatewayInfo(r *http.Request) (automationGateway, error) {
+func (web *Web) automationGatewayEntry(r *http.Request) (RelayEntry, error) {
 	entries, err := web.relayEntries(r)
 	if err != nil {
-		return automationGateway{}, err
+		return RelayEntry{}, err
 	}
 	entry := entries[0]
 	for _, item := range entries {
@@ -397,52 +381,57 @@ func (web *Web) automationGatewayInfo(r *http.Request) (automationGateway, error
 			entry = item
 		}
 	}
-	key := web.signer.PublicKey()
-	return automationGateway{
-		Host: entry.Host, Port: entry.Port, HostFingerprint: ssh.FingerprintSHA256(key),
-		KnownHosts: knownhosts.Line([]string{knownhosts.Normalize(net.JoinHostPort(entry.Host, entry.Port))}, key),
-		Entries:    entries, SourceIP: sourceIP(r),
-	}, nil
+	return entry, nil
 }
 
-func automationRelays(target Target) []automationRelay {
-	relays, logins := target.Relays, target.Logins
+func automationHasLogin(target Target, relayID string) bool {
+	if len(target.Relays) == 0 {
+		return target.User != ""
+	}
+	for _, relay := range target.Relays {
+		if relay.ID != relayID {
+			continue
+		}
+		for _, login := range target.Logins {
+			if login.ID == relay.LoginID && login.User != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (web *Web) automationView(ctx context.Context, target Target, entry RelayEntry) (automationTarget, error) {
+	relays := target.Relays
 	if len(relays) == 0 {
 		relays = []TargetRelay{{ID: "default", Username: target.RelayUser, LoginID: "default", Enabled: true, ExpiresAt: target.RelayExpiresAt}}
-		logins = []TargetLogin{{ID: "default", User: target.User, AuthType: target.AuthType}}
+	}
+	var passwords map[string]string
+	if target.Enabled {
+		var err error
+		passwords, err = web.store.relayPasswords(ctx, target.ID)
+		if err != nil {
+			return automationTarget{}, err
+		}
 	}
 	result := make([]automationRelay, 0, len(relays))
 	for _, relay := range relays {
-		item := automationRelay{ID: relay.ID, Username: relay.Username, Enabled: relay.Enabled, Active: relay.Active(), ExpiresAt: relay.ExpiresAt}
-		for _, login := range logins {
-			if login.ID == relay.LoginID {
-				item.LoginUser = login.User
-			}
+		active := relay.Active()
+		item := automationRelay{ID: relay.ID, Enabled: relay.Enabled, Active: active, Username: relay.Username, ExpiresAt: relay.ExpiresAt}
+		if target.Enabled && active && automationHasLogin(target, relay.ID) && passwords[relay.ID] != "" {
+			item.Host, item.Port, item.Password = entry.Host, entry.Port, passwords[relay.ID]
 		}
 		result = append(result, item)
 	}
-	return result
-}
-
-func (web *Web) automationView(r *http.Request, target Target) automationTarget {
-	addr, _ := net.ResolveTCPAddr("tcp", r.RemoteAddr)
-	allowed := addr != nil && web.store.sourceAllowed(r.Context(), target, addr)
-	return automationTarget{ID: target.ID, Name: target.Name, Slug: target.Slug, Tags: target.Tags, Host: target.Host, Port: target.Port,
-		Enabled: target.Enabled, HostFingerprint: target.HostFingerprint, SourceAllowed: allowed, Relays: automationRelays(target)}
-}
-
-func (web *Web) automationToken(w http.ResponseWriter, r *http.Request, session accessTokenSession) {
-	username := adminUsername
-	if session.UserID != "" {
-		if err := web.store.db.QueryRowContext(r.Context(), `SELECT username FROM users WHERE id=?`, session.UserID).Scan(&username); err != nil {
-			machineFailure(w, errAccessTokenInvalid)
-			return
-		}
-	}
-	jsonResponse(w, 200, map[string]any{"id": session.ID, "name": session.Name, "expires_at": session.ExpiresAt, "username": username, "is_admin": session.UserID == ""})
+	return automationTarget{ID: target.ID, Name: target.Name, Slug: target.Slug, Group: target.Group, Tags: target.Tags, Enabled: target.Enabled, Relays: result}, nil
 }
 
 func (web *Web) automationTargets(w http.ResponseWriter, r *http.Request, session accessTokenSession) {
+	entry, err := web.automationGatewayEntry(r)
+	if err != nil {
+		apiError(w, 500, "读取中转访问设置失败")
+		return
+	}
 	rows, err := web.store.db.QueryContext(r.Context(), `SELECT t.config,t.revision FROM targets t WHERE `+targetAccessSQL+` ORDER BY `+targetNameOrder, session.UserID, session.UserID)
 	if err != nil {
 		machineFailure(w, err)
@@ -465,104 +454,26 @@ func (web *Web) automationTargets(w http.ResponseWriter, r *http.Request, sessio
 		return
 	}
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	group := strings.TrimSpace(r.URL.Query().Get("group"))
 	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 	items := []automationTarget{}
 	for _, target := range targets {
+		if group != "" && target.Group != group {
+			continue
+		}
 		if tag != "" && !slices.Contains(target.Tags, tag) {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(target.Name+"\x00"+target.Slug+"\x00"+target.Host+"\x00"+target.ID), query) {
+		if query != "" && !strings.Contains(strings.ToLower(target.Name+"\x00"+target.Slug+"\x00"+target.Group+"\x00"+target.ID), query) {
 			continue
 		}
-		items = append(items, web.automationView(r, target))
-	}
-	gateway, err := web.automationGatewayInfo(r)
-	if err != nil {
-		apiError(w, 500, "读取中转访问设置失败")
-		return
-	}
-	jsonResponse(w, 200, map[string]any{"gateway": gateway, "items": items, "total": len(items)})
-}
-
-func (web *Web) automationTarget(r *http.Request, session accessTokenSession) (Target, error) {
-	if !web.store.accountAccess(r.Context(), session.UserID, r.PathValue("id")) {
-		return Target{}, fail(404, "目标不存在")
-	}
-	target, err := web.store.Get(r.Context(), r.PathValue("id"))
-	if errors.Is(err, sql.ErrNoRows) {
-		return target, fail(404, "目标不存在")
-	}
-	return target, err
-}
-
-func (web *Web) automationTargetDetail(w http.ResponseWriter, r *http.Request, session accessTokenSession) {
-	target, err := web.automationTarget(r, session)
-	if err != nil {
-		machineFailure(w, err)
-		return
-	}
-	jsonResponse(w, 200, web.automationView(r, target))
-}
-
-func (web *Web) automationConnection(w http.ResponseWriter, r *http.Request, session accessTokenSession) {
-	target, err := web.automationTarget(r, session)
-	if err != nil {
-		machineFailure(w, err)
-		return
-	}
-	if !target.Enabled {
-		apiError(w, 409, "目标已禁用")
-		return
-	}
-	relays := automationRelays(target)
-	var selected *automationRelay
-	wanted := r.URL.Query().Get("relay")
-	for i := range relays {
-		if (wanted == "" && relays[i].Active) || (wanted != "" && relays[i].ID == wanted) {
-			selected = &relays[i]
-			break
+		view, err := web.automationView(r.Context(), target, entry)
+		if err != nil {
+			apiError(w, 500, "读取中转密码失败，请重试")
+			return
 		}
+		items = append(items, view)
 	}
-	if selected == nil && wanted == "" {
-		apiError(w, 409, "没有可用的中转凭证")
-		return
-	}
-	if selected == nil {
-		apiError(w, 404, "中转凭证不存在")
-		return
-	}
-	if !selected.Active {
-		apiError(w, 409, "中转凭证已禁用或已过期")
-		return
-	}
-	if selected.LoginUser == "" {
-		apiError(w, 409, "中转凭证未绑定有效目标账号")
-		return
-	}
-	passwords, err := web.store.relayPasswords(r.Context(), target.ID)
-	if err != nil {
-		apiError(w, 500, "读取中转密码失败，请重试")
-		return
-	}
-	if passwords[selected.ID] == "" {
-		apiError(w, 409, "该中转凭证没有可读取的密码，请先在编辑页重置中转密码")
-		return
-	}
-	gateway, err := web.automationGatewayInfo(r)
-	if err != nil {
-		apiError(w, 500, "读取中转访问设置失败")
-		return
-	}
-	web.store.logEvent(target.ID, sourceIP(r), "访问令牌读取中转连接："+session.Name+" / "+selected.Username)
-	jsonResponse(w, 200, map[string]any{
-		"target": web.automationView(r, target), "relay": selected, "password": passwords[selected.ID], "gateway": gateway,
-		"ssh_command": "ssh -p " + shellQuote(gateway.Port) + " " + shellQuote(selected.Username+"@"+gateway.Host),
-	})
-}
-
-func shellQuote(value string) string {
-	if value != "" && strings.Trim(value, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:@-") == "" {
-		return value
-	}
-	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
+	web.store.logEvent("", sourceIP(r), "访问令牌读取中转列表："+session.Name)
+	jsonResponse(w, 200, map[string]any{"items": items, "total": len(items)})
 }

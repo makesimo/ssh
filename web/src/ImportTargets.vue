@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { api } from './api'
 import { t, display, errorMessage, type LocalizedMessage } from './i18n'
 type Login = {id?:string;user:string;auth_type:string;target_password?:string;target_private_key?:string;target_key_passphrase?:string}
-type Input = Login & {name:string;slug?:string;host:string;port:number;tags:string[];allowed_sources:string[];host_fingerprint:string;logins?:Login[];[key:string]:unknown}
+type Input = Login & {name:string;slug?:string;group?:string;host:string;port:number;tags:string[];allowed_sources:string[];host_fingerprint:string;logins?:Login[];[key:string]:unknown}
 type Row = {input:Input;identity_file?:string;issues:string[];issues_i18n?:LocalizedMessage[];duplicate:boolean;blocked:boolean;selected:boolean;confirmed:boolean}
 const emit=defineEmits<{saved:[]}>()
 const dialog=ref<HTMLDialogElement>(), format=ref('auto'), content=ref(''),rows=ref<Row[]>([]),busy=ref(false),error=ref(''),notice=ref('')
@@ -48,7 +48,7 @@ defineExpose({show})
      <template v-if="row.selected&&!row.duplicate&&!row.blocked">
       <p class="hint">{{ t('feature.previewIssues') }}</p>
       <div class="import-fields"><label>{{ t('feature.name') }}<input v-model="row.input.name" required /></label><label>{{ t('feature.host') }}<input v-model="row.input.host" required @input="row.confirmed=false" /></label><label>{{ t('feature.port') }}<input v-model.number="row.input.port" type="number" min="1" max="65535" required @input="row.confirmed=false" /></label></div>
-      <label>{{ t('target.slug') }}<input v-model.trim="row.input.slug" maxlength="24" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,23}" placeholder="singapore-119" :aria-describedby="'import-slug-hint-'+index" /></label>
+      <div class="import-fields"><label>{{ t('target.slug') }}<input v-model.trim="row.input.slug" maxlength="24" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,23}" placeholder="singapore-119" :aria-describedby="'import-slug-hint-'+index" /></label><label>{{ t('target.group') }}<input v-model.trim="row.input.group" maxlength="100" :placeholder="t('target.groupPlaceholder')" /></label></div>
       <p :id="'import-slug-hint-'+index" class="hint">{{ t('target.slugHint') }}</p>
       <p v-if="row.identity_file" class="hint">{{ t('feature.identityHint',[row.identity_file]) }}</p>
       <div v-for="(login,i) in accounts(row)" :key="i" class="import-fields">

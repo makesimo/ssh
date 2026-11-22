@@ -30,10 +30,8 @@ test('访问令牌：随时生成、按月续期、复制 AI 提示词、调用 
   const initialPrompt = await promptArea.inputValue()
   expect(initialPrompt.includes(token), "Expected content in initialPrompt").toBe(true)
   expect(initialPrompt.includes('/api/v1/targets'), "Expected content in initialPrompt").toBe(true)
-  expect(initialPrompt.includes('/api/v1/targets/<目标ID>/connection'), "Expected content in initialPrompt").toBe(true)
   expect(initialPrompt.includes('Authorization: Bearer'), "Expected content in initialPrompt").toBe(true)
-  expect(initialPrompt.includes('ssh_command'), "Expected content in initialPrompt").toBe(true)
-  expect(initialPrompt.includes('known_hosts'), "Expected content in initialPrompt").toBe(true)
+  expect(initialPrompt.includes('sshpass'), "Expected content in initialPrompt").toBe(true)
 
   const apiBaseInput = dialog.getByLabel('API 基础地址', { exact: true })
   const originalBase = await apiBaseInput.inputValue()
@@ -68,18 +66,17 @@ test('访问令牌：随时生成、按月续期、复制 AI 提示词、调用 
     expect(listResp.status()).toBe(200)
     const listText = await listResp.text()
     expect(listText.includes(fixture.target.target_password), "Target list excludes target_password").toBe(false)
-    expect(listText.includes(fixture.target.relay_password), "Target list excludes relay_password").toBe(false)
+    expect(listText.includes('"host_fingerprint"'), "Target list excludes host_fingerprint").toBe(false)
+    expect(listText.includes('"ssh_command"'), "Target list excludes ssh_command").toBe(false)
     const listData = JSON.parse(listText)
     expect(listData.total).toBeGreaterThanOrEqual(1)
-    expect(listData.items.some((item: { id: string }) => item.id === fixture.target.id)).toBe(true)
-
-    const connResp = await apiContext.request.get(`/api/v1/targets/${fixture.target.id}/connection`, { headers })
-    expect(connResp.status()).toBe(200)
-    const connData = await connResp.json()
-    expect(connData.password === fixture.target.relay_password, "Relay password matches fixture").toBe(true)
-    expect(connData.relay.username).toBe(fixture.target.relay_user)
-    expect(connData.ssh_command).toContain(fixture.target.relay_user)
-    expect(connData.gateway.known_hosts).toBeTruthy()
+    const targetItem = listData.items.find((item: { id: string }) => item.id === fixture.target.id)
+    expect(targetItem).toBeTruthy()
+    expect(targetItem.enabled).toBe(true)
+    expect(targetItem.relays[0].username).toBe(fixture.target.relay_user)
+    expect(targetItem.relays[0].password === fixture.target.relay_password, "Relay password matches fixture").toBe(true)
+    expect(targetItem.relays[0].host).toBeTruthy()
+    expect(targetItem.relays[0].port).toBeTruthy()
   } finally {
     await apiContext.close()
   }
@@ -151,10 +148,6 @@ test('访问令牌：随时生成、按月续期、复制 AI 提示词、调用 
     const userList = await userContext.request.get('/api/v1/targets', { headers: { Authorization: `Bearer ${userToken}` } })
     expect(userList.status()).toBe(200)
     expect((await userList.json()).total).toBe(0)
-    const userDenied = await userContext.request.get(`/api/v1/targets/${fixture.target.id}/connection`, {
-      headers: { Authorization: `Bearer ${userToken}` },
-    })
-    expect(userDenied.status()).toBe(404)
   } finally {
     await userContext.close()
     await page.request.delete(`/api/users/${account.id}`, { data: {} })

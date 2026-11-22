@@ -1816,28 +1816,10 @@
     "en": "Access token validity cannot exceed 12 months",
     "prefix": false
   },
-  "token.errTargetDisabled": {
-    "source": "目标已禁用",
-    "zh-CN": "目标已禁用",
-    "en": "Target is disabled",
-    "prefix": false
-  },
-  "token.errNoActiveRelay": {
-    "source": "没有可用的中转凭证",
-    "zh-CN": "没有可用的中转凭证",
-    "en": "No active relay credential is available",
-    "prefix": false
-  },
-  "token.errRelayInactive": {
-    "source": "中转凭证已禁用或已过期",
-    "zh-CN": "中转凭证已禁用或已过期",
-    "en": "Relay credential is disabled or expired",
-    "prefix": false
-  },
-  "token.errRelayPasswordMissing": {
-    "source": "该中转凭证没有可读取的密码，请先在编辑页重置中转密码",
-    "zh-CN": "该中转凭证没有可读取的密码，请先在编辑页重置中转密码",
-    "en": "This relay credential has no readable password. Reset it in the editor first.",
+  "target.errGroup": {
+    "source": "分组必须是 100 字节以内的单行文本",
+    "zh-CN": "分组必须是 100 字节以内的单行文本",
+    "en": "Group must be single-line text of at most 100 bytes",
     "prefix": false
   }
 }

@@ -28,6 +28,17 @@ type accountInput struct {
 	Tags      []string `json:"tags"`
 }
 
+func cleanGroup(group string) (string, error) {
+	group = strings.TrimSpace(group)
+	if group == "" {
+		return "", nil
+	}
+	if !utf8.ValidString(group) || len(group) > 100 || strings.ContainsAny(group, "\r\n\x00") {
+		return "", fail(400, "分组必须是 100 字节以内的单行文本")
+	}
+	return group, nil
+}
+
 func cleanTags(tags []string) ([]string, error) {
 	result := []string{}
 	for _, tag := range tags {

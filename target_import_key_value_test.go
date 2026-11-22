@@ -41,8 +41,8 @@ func TestImportKeyValueFields(t *testing.T) {
 			}
 		})
 	}
-	rows, err := parseImport("auto", "\ufeff# Demo connections\r\n\r\nhost=2001:db8::10 user=deploy title=IPv6\r\nhost=192.0.2.11 user=deploy authType=privateKey title=Key\r\n")
-	if err != nil || len(rows) != 2 || rows[0].Input.Host != "2001:db8::10" || rows[1].Input.AuthType != "private_key" {
+	rows, err := parseImport("auto", "\ufeff# Demo connections\r\n\r\nhost=2001:db8::10 user=deploy title=IPv6 group=\"Core Prod\"\r\nhost=192.0.2.11 user=deploy authType=privateKey title=Key group=Staging\r\n")
+	if err != nil || len(rows) != 2 || rows[0].Input.Host != "2001:db8::10" || rows[0].Input.Group != "Core Prod" || rows[1].Input.AuthType != "private_key" || rows[1].Input.Group != "Staging" {
 		t.Fatalf("batch parsing failed: %v", err)
 	}
 }
