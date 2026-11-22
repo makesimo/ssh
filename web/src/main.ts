@@ -1,13 +1,16 @@
 import { t } from './i18n'
 import { createApp, h } from 'vue'
 import LanguageSwitcher from './LanguageSwitcher.vue'
-import { initialiseDesktop } from './desktop'
+import { initialiseDesktop, native } from './desktop'
 import './style.css'
 import './theme.css'
 import './compact.css'
 
 async function start() {
   await initialiseDesktop()
+  if (!native && window.isSecureContext && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {})
+  }
   const { default: App } = await import('./App.vue')
   createApp(App).mount('#app')
 }

@@ -395,3 +395,59 @@ func TestWebFrameAncestors(t *testing.T) {
 		})
 	}
 }
+
+func TestWebPWAAssets(t *testing.T) {
+	f := newWebFixture(t)
+	index := f.request(t, "GET", "/", nil, nil)
+	indexBody, err := io.ReadAll(index.Body)
+	index.Body.Close()
+	if err != nil || index.StatusCode != 200 || !strings.Contains(string(indexBody), `href="/manifest.webmanifest"`) {
+		t.Fatalf("首页缺少 manifest 声明：%d %v", index.StatusCode, err)
+	}
+	res := f.request(t, "GET", "/manifest.webmanifest", nil, nil)
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil || res.StatusCode != 200 {
+		t.Fatalf("manifest.webmanifest 加载失败：%d %v", res.StatusCode, err)
+	}
+	if ct := res.Header.Get("Content-Type"); !strings.Contains(ct, "application/manifest+json") {
+		t.Fatalf("manifest Content-Type = %q, want application/manifest+json", ct)
+	}
+	var manifest struct {
+		Name    string `json:"name"`
+		Display string `json:"display"`
+		Start   string `json:"start_url"`
+		Scope   string `json:"scope"`
+		Icons   []struct {
+			Src   string `json:"src"`
+			Sizes string `json:"sizes"`
+			Type  string `json:"type"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		t.Fatalf("manifest JSON 无效：%v", err)
+	}
+	if manifest.Name != "SSH Gateway" || manifest.Display != "standalone" || manifest.Start != "/" || manifest.Scope != "/" {
+		t.Fatalf("manifest 配置不符合预期：%+v", manifest)
+	}
+	if len(manifest.Icons) < 2 {
+		t.Fatalf("manifest 图标数量不足：%d", len(manifest.Icons))
+	}
+	for _, icon := range manifest.Icons {
+		r := f.request(t, "GET", icon.Src, nil, nil)
+		data, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || r.StatusCode != 200 || len(data) == 0 {
+			t.Fatalf("manifest 图标 %s 不可访问：%d %v", icon.Src, r.StatusCode, err)
+		}
+	}
+	sw := f.request(t, "GET", "/sw.js", nil, nil)
+	swBody, err := io.ReadAll(sw.Body)
+	sw.Body.Close()
+	if err != nil || sw.StatusCode != 200 || !strings.Contains(string(swBody), "skipWaiting") {
+		t.Fatalf("sw.js 响应无效：%d %v", sw.StatusCode, err)
+	}
+	if cc := sw.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("sw.js Cache-Control = %q, want no-cache", cc)
+	}
+}
