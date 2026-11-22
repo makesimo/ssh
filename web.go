@@ -125,6 +125,7 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/relay-endpoint", web.administrator(web.relayEndpointSettings))
 	web.mappingRoutes(mux)
 	web.userRoutes(mux)
+	web.accessTokenRoutes(mux)
 	mux.HandleFunc("POST /api/login", web.login)
 	mux.HandleFunc("POST /api/logout", web.protected(web.logout))
 	mux.HandleFunc("GET /api/me", web.protected(web.me))

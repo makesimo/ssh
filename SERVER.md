@@ -16,6 +16,8 @@ AI client -> relay credentials + source restrictions -> SSH Gateway -> target se
 
 Keep gateway host access, administrator accounts, database, encryption keys, and backups private. Do not expose them through shared folders, mounts, or synchronization. Use target accounts with only the required privileges, and revoke or rotate relay credentials after use. Source rules and credential expiration are separate controls; another active source rule can still authorize a connection.
 
+For AI agents or automation scripts, open **Access tokens** in the sidebar to generate a monthly Bearer token (`1–12` months, renewable one month at a time) and copy the ready-to-use AI prompt. The token authorizes read-only relay discovery under `/api/v1/token`, `/api/v1/targets`, `/api/v1/targets/{id}`, and `/api/v1/targets/{id}/connection` within the token owner's machine permissions, without exposing original target passwords or private keys.
+
 Administrator-password encryption protects locked credentials, but cannot prevent a privileged process from reading an unlocked application's memory. The gateway does not provide per-command approval.
 
 ## Run directly

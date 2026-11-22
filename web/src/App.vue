@@ -7,6 +7,8 @@ import { native, onDesktopEvent, type DesktopInfo } from './desktop'
 import TerminalQuickActions from './TerminalQuickActions.vue'
 const shortcutManager = ref<InstanceType<typeof TerminalQuickActions>>()
 import AccountWorkspace from './AccountWorkspace.vue'
+import AccessTokenWorkspace from './AccessTokenWorkspace.vue'
+const tokenWorkspace = ref<InstanceType<typeof AccessTokenWorkspace>>()
 import { theme, changeTheme } from './theme'
 import { machineWindowTitle, openMachineWindow } from './open-machine-window'
 import BackupPanel from './BackupPanel.vue'
@@ -154,7 +156,7 @@ const targetStats = ref({ total: 0, enabled: 0 })
 const targetList = useServerPage<Target>('/targets', () => ({ q: search.value.trim(), tag: tagFilter.value }))
 const targets = computed(() => targetList.items)
 const targetScroll = ref<HTMLElement>(), globalScroll = ref<HTMLElement>()
-const tab = ref<'targets' | 'mappings' | 'users'>('targets')
+const tab = ref<'targets' | 'mappings' | 'users' | 'tokens'>('targets')
 const globalList = useServerPage<GlobalIP>('/global-ips')
 const globalIPs = computed(() => globalList.items)
 watchPageScroll(targetList, targetScroll)
@@ -317,6 +319,7 @@ function clearSession() {
   desktopDialog.value?.close()
   editor.value?.close()
   connectionDialog.value?.close()
+  tokenWorkspace.value?.close()
   deleteDialog.value?.close()
   sourcesDialog.value?.close()
   copyNotice.value = ''
@@ -457,6 +460,7 @@ watch([locale, terminal], () => { document.title = terminal.value ? machineWindo
       <button class="nav-item" :class="{ active: tab === 'targets' }" :aria-label="t('text.7f4405d07770')" :title="t('text.7f4405d07770')" @click="tab = 'targets'"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-text">{{ t('text.7f4405d07770') }}</span> <span class="nav-count">{{ display(targetStats.total) }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'mappings' }" :aria-label="t('text.c263674112e4')" :title="t('text.c263674112e4')" @click="tab = 'mappings'"><span class="nav-icon" aria-hidden="true">⇄</span><span class="nav-text">{{ t('text.c263674112e4') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'users' }" :aria-label="t('text.50112fbf8b9e')" :title="t('text.50112fbf8b9e')" @click="tab = 'users'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg></span><span class="nav-text">{{ t('text.50112fbf8b9e') }}</span></button>
+      <button class="nav-item" :class="{ active: tab === 'tokens' }" :aria-label="t('token.nav')" :title="t('token.nav')" @click="tab = 'tokens'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4"/><path d="M18 5l2 2"/><path d="M15 8l2 2"/></svg></span><span class="nav-text">{{ t('token.nav') }}</span></button>
       <div class="sidebar-bottom">
         <div :title="display(native ? t('text.76274cc3270b') : t('text.3b7c86631692'))"><span class="status-dot"></span> {{ t('text.d09ccaa70b42') }}
           <div class="muted">{{ t('text.f9e17bfdd423') }} {{ display(me.ssh_port) }}</div>
@@ -466,7 +470,7 @@ watch([locale, terminal], () => { document.title = terminal.value ? machineWindo
       </div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><button class="text-button sidebar-toggle-button" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" :aria-label="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" :title="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" @click="toggleSidebar"><span aria-hidden="true">☰</span></button><span>{{ t('text.6fed7e860168') }} <span class="separator">/</span> {{ display(tab === 'targets' ? t('text.7f4405d07770') : tab === 'mappings' ? t('text.c263674112e4') : t('text.44d36735fde5')) }}</span><div class="admin-menu"><div class="language-theme-controls"><button class="text-button theme-toggle" :aria-label="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" :title="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" @click="changeTheme"><span aria-hidden="true">{{ display(theme === 'light' ? '☾' : '☀') }}</span> {{ display(theme === 'light' ? t('text.ed7d2c54184b') : t('text.f56e7eff58bf')) }}</button><LanguageSwitcher v-if="!terminal" /></div><span v-if="!native" class="avatar">{{ display(me.is_admin ? t('text.0f9effe3a253') : t('text.04e45efb3be8')) }}</span><span v-if="!native">{{ display(me.is_admin ? t('text.e19796712f1c') : me.username) }}</span><div v-if="native || me.is_admin" class="settings-menu">
+      <header class="topbar"><button class="text-button sidebar-toggle-button" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" :aria-label="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" :title="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" @click="toggleSidebar"><span aria-hidden="true">☰</span></button><span>{{ t('text.6fed7e860168') }} <span class="separator">/</span> {{ display(tab === 'targets' ? t('text.7f4405d07770') : tab === 'mappings' ? t('text.c263674112e4') : tab === 'users' ? t('text.44d36735fde5') : t('token.nav')) }}</span><div class="admin-menu"><div class="language-theme-controls"><button class="text-button theme-toggle" :aria-label="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" :title="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" @click="changeTheme"><span aria-hidden="true">{{ display(theme === 'light' ? '☾' : '☀') }}</span> {{ display(theme === 'light' ? t('text.ed7d2c54184b') : t('text.f56e7eff58bf')) }}</button><LanguageSwitcher v-if="!terminal" /></div><span v-if="!native" class="avatar">{{ display(me.is_admin ? t('text.0f9effe3a253') : t('text.04e45efb3be8')) }}</span><span v-if="!native">{{ display(me.is_admin ? t('text.e19796712f1c') : me.username) }}</span><div v-if="native || me.is_admin" class="settings-menu">
 <button class="text-button menu-trigger" popovertarget="system-settings-menu" @click="positionSettings"><span>{{ native ? (me.is_admin ? t('text.e19796712f1c') : me.username) : t('settings.system') }}</span><svg class="menu-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
 <div id="system-settings-menu" ref="systemMenu" popover class="compact-menu" @click="systemMenu?.hidePopover()">
 <button v-if="me.is_admin" @click="importTargets?.show()">{{ t('feature.import') }}</button>
@@ -476,6 +480,7 @@ watch([locale, terminal], () => { document.title = terminal.value ? machineWindo
       <main class="content"><div v-if="desktopInfo?.error" class="notice notice-error" role="alert">{{ display(desktopInfo.error) }}<button v-if="me.is_admin" @click="openDesktopSettings">{{ t('text.06af026e91b8') }}</button></div>
         <div v-if="notice" class="notice" :class="{ 'notice-error': noticeError }" role="status"><span>{{ display(notice) }}</span><button :aria-label="t('text.d301bc125833')" @click="notice = ''">×</button></div>
         <AccountWorkspace v-if="me.is_admin" :active="tab === 'users'" :targets="targetOptions" />
+        <AccessTokenWorkspace ref="tokenWorkspace" :active="tab === 'tokens'" @copied="showCopyNotice" />
         <MappingWorkspace v-if="me.is_admin" ref="mappings" :theme="theme" :targets="targetOptions" :overview="tab === 'mappings' && !terminal" :summary-active="tab === 'targets' && !terminal" @change="mappingSummary = $event" />
         <div v-if="tab === 'targets'" class="page-heading"><div><h1>{{ t('text.7f4405d07770') }}</h1><p class="muted">{{ t('text.85dc6c6b1f86') }}</p></div><div v-if="me.is_admin" class="page-heading-actions"><button @click="shortcutManager?.manage()">{{ t('text.c813e695f267') }}</button><button class="primary" @click="openEditor()">{{ t('text.2715b6599085') }}</button></div></div>
 
