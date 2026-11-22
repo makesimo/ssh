@@ -401,8 +401,8 @@ func TestWebPWAAssets(t *testing.T) {
 	index := f.request(t, "GET", "/", nil, nil)
 	indexBody, err := io.ReadAll(index.Body)
 	index.Body.Close()
-	if err != nil || index.StatusCode != 200 || !strings.Contains(string(indexBody), `href="/manifest.webmanifest"`) {
-		t.Fatalf("首页缺少 manifest 声明：%d %v", index.StatusCode, err)
+	if err != nil || index.StatusCode != 200 || !strings.Contains(string(indexBody), `href="/manifest.webmanifest" crossorigin="use-credentials"`) {
+		t.Fatalf("首页缺少带凭证的 manifest 声明：%d %v", index.StatusCode, err)
 	}
 	res := f.request(t, "GET", "/manifest.webmanifest", nil, nil)
 	body, err := io.ReadAll(res.Body)

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 
 test('暴露有效 PWA manifest 并注册轻量 Service Worker', async ({ page }) => {
   await page.goto('/')
-  await expect(page.locator('link[rel="manifest"][href="/manifest.webmanifest"]')).toHaveCount(1)
+  await expect(page.locator('link[rel="manifest"][href="/manifest.webmanifest"][crossorigin="use-credentials"]')).toHaveCount(1)
 
   const manifestResponse = await page.request.get('/manifest.webmanifest')
   expect(manifestResponse.status()).toBe(200)
