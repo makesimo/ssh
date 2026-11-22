@@ -74,7 +74,7 @@ GATEWAY_TLS_KEY=/var/lib/ssh-gateway-server/server.key
 
 Use a certificate matching the service hostname. Keep the certificate and key in the service data directory with its existing owner; use `0600` for the private key. Restart, then open `https://gateway.example.com:8443`. Configure host/cloud firewall access and per-target source IP/CIDR restrictions.
 
-The service uses the TCP peer address and does not trust `X-Forwarded-For`. Reverse proxies change the observed source; use the built-in HTTPS listener when WebSSH source restrictions must see real client addresses.
+The service uses the TCP peer address and does not trust `X-Forwarded-For`. Reverse proxies change the observed source; use the built-in HTTPS listener when WebSSH source restrictions must see real client addresses. When running behind an HTTPS reverse proxy, set `GATEWAY_WEB_ORIGIN` in `/etc/ssh-gateway-server.conf` (or `-web-origin` on the command line) to the external gateway origin, such as `https://gateway.example.com:8443`, and forward the original `Host` header and WebSocket upgrade headers.
 
 ## Master password
 

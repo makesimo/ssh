@@ -23,6 +23,7 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/net/publicsuffix"
 )
 
 const cookieName = "ssh_gateway_session"
@@ -178,10 +179,6 @@ func (web *Web) Handler() http.Handler {
 }
 
 func (web *Web) frameAncestors(r *http.Request) string {
-	scheme := "http"
-	if web.secureRequest(r) {
-		scheme = "https"
-	}
 	host := ""
 	if web.publicOrigin != nil && r.Host == web.publicOrigin.Host {
 		host = web.publicOrigin.Hostname()
@@ -190,13 +187,39 @@ func (web *Web) frameAncestors(r *http.Request) string {
 			host = u.Hostname()
 		}
 	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if !validFrameHost(host) {
 		return "'self'"
 	}
-	if strings.Contains(host, ":") {
-		return "'self' " + scheme + "://[" + host + "]:*"
+	schemes := []string{"http", "https"}
+	if web.secureRequest(r) {
+		schemes = []string{"https"}
 	}
-	return "'self' " + scheme + "://" + host + ":*"
+	sources := []string{"'self'"}
+	if net.ParseIP(host) != nil {
+		formatted := host
+		if strings.Contains(host, ":") {
+			formatted = "[" + host + "]"
+		}
+		for _, scheme := range schemes {
+			sources = append(sources, scheme+"://"+formatted+":*")
+		}
+		return strings.Join(sources, " ")
+	}
+	if !strings.Contains(host, ".") {
+		for _, scheme := range schemes {
+			sources = append(sources, scheme+"://"+host+":*")
+		}
+		return strings.Join(sources, " ")
+	}
+	site, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil || !validFrameHost(site) {
+		site = host
+	}
+	for _, scheme := range schemes {
+		sources = append(sources, scheme+"://"+site+":*", scheme+"://*."+site+":*")
+	}
+	return strings.Join(sources, " ")
 }
 
 func validFrameHost(host string) bool {

@@ -362,20 +362,23 @@ func TestWebFaviconAssets(t *testing.T) {
 
 func TestWebFrameAncestors(t *testing.T) {
 	f := newWebFixture(t)
-	if err := f.web.SetPublicOrigin("https://ops.example.com:8443"); err != nil {
+	if err := f.web.SetPublicOrigin("https://ssh-dev.test3.example.com:28081"); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
 		name    string
 		host    string
-		tls     bool
 		wantCSP string
 	}{
-		{"HTTP 同主机任意端口", "127.0.0.1:8080", false, "frame-ancestors 'self' http://127.0.0.1:*;"},
-		{"HTTP 域名任意端口", "gateway.local:8080", false, "frame-ancestors 'self' http://gateway.local:*;"},
-		{"IPv6 同主机任意端口", "[::1]:8080", false, "frame-ancestors 'self' http://[::1]:*;"},
-		{"反代 HTTPS 来源", "ops.example.com:8443", false, "frame-ancestors 'self' https://ops.example.com:*;"},
-		{"畸形 Host 回退到 self", "evil.example; script-src *", false, "frame-ancestors 'self';"},
+		{"HTTP IPv4 同主机任意端口", "127.0.0.1:8080", "frame-ancestors 'self' http://127.0.0.1:* https://127.0.0.1:*;"},
+		{"HTTP 单段主机名", "localhost:8080", "frame-ancestors 'self' http://localhost:* https://localhost:*;"},
+		{"IPv6 同主机任意端口", "[::1]:8080", "frame-ancestors 'self' http://[::1]:* https://[::1]:*;"},
+		{"HTTP 多级子域放行同站子域", "ssh-dev.test3.example.com:8080", "frame-ancestors 'self' http://example.com:* http://*.example.com:* https://example.com:* https://*.example.com:*;"},
+		{"反代 HTTPS 多级子域仅放行 HTTPS 同站", "ssh-dev.test3.example.com:28081", "frame-ancestors 'self' https://example.com:* https://*.example.com:*;"},
+		{"二级公共后缀不向上通配", "ssh.com.cn:8080", "frame-ancestors 'self' http://ssh.com.cn:* http://*.ssh.com.cn:* https://ssh.com.cn:* https://*.ssh.com.cn:*;"},
+		{"二级公共后缀下的子域放行同站", "ssh.corp.com.cn:8080", "frame-ancestors 'self' http://corp.com.cn:* http://*.corp.com.cn:* https://corp.com.cn:* https://*.corp.com.cn:*;"},
+		{"共享托管后缀不放大到上级", "my-gw.github.io:8080", "frame-ancestors 'self' http://my-gw.github.io:* http://*.my-gw.github.io:* https://my-gw.github.io:* https://*.my-gw.github.io:*;"},
+		{"畸形 Host 回退到 self", "evil.example; script-src *", "frame-ancestors 'self';"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

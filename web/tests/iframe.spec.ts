@@ -52,7 +52,29 @@ test('支持同源及同域不同端口 iframe 嵌入，并保持弹窗打开终
       await popup.close()
     }
 
-    // 3. 跨主机 iframe（localhost:<端口> 嵌入 127.0.0.1:<网关端口>）必须被 frame-ancestors 拒绝
+    // 3. 同站多级子域名 iframe（debug.test3.localhost 嵌入 ssh-gateway-dev.test3.localhost）
+    const gatewayPort = new URL(gatewayURL).port
+    const subdomainHost = await startHostPage(`http://ssh-gateway-dev.test3.localhost:${gatewayPort}/`)
+    try {
+      await page.goto(`http://debug.test3.localhost:${subdomainHost.port}/`)
+      const subFrame = page.frameLocator('#gw')
+      await subFrame.getByLabel('管理员密码').fill(fixture.admin_password)
+      await subFrame.getByRole('button', { name: '进入中转台' }).click()
+      await expect(subFrame.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
+      const subPopupPromise = page.waitForEvent('popup')
+      await subFrame.getByRole('row').filter({ hasText: fixture.target.name }).getByRole('button', { name: '连接终端', exact: true }).click()
+      const subPopup = await subPopupPromise
+      try {
+        await expect(subPopup).toHaveTitle('SSH-' + fixture.target.name + ' — WebSSH')
+        await expect(subPopup.locator('.terminal-tab.active i.online')).toBeVisible()
+      } finally {
+        await subPopup.close()
+      }
+    } finally {
+      await subdomainHost.close()
+    }
+
+    // 4. 跨主机 iframe（localhost:<端口> 嵌入 127.0.0.1:<网关端口>）必须被 frame-ancestors 拒绝
     const consoleErrors: string[] = []
     page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()) })
     await page.goto(`http://localhost:${host.port}/`)
