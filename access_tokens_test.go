@@ -85,6 +85,44 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 		t.Fatal("tag filter ignored")
 	}
 
+	// Per-key AI note read/write via Bearer token API and validation.
+	initialNote := decodeBody[AccessTokenNote](t, f.request(t, "GET", "/api/v1/note", nil, bearer(token)).Body)
+	if initialNote.Content != "" || initialNote.UpdatedAt != nil {
+		t.Fatalf("new token note should be empty: %+v", initialNote)
+	}
+	if got := f.request(t, "PUT", "/api/v1/note", map[string]any{"unknown": "x"}, bearer(token)).StatusCode; got != 400 {
+		t.Fatalf("unknown field in note accepted: %d", got)
+	}
+	if got := f.request(t, "PUT", "/api/v1/note", map[string]any{"content": strings.Repeat("a", editLimit+1)}, bearer(token)).StatusCode; got != 413 {
+		t.Fatalf("oversized note accepted: %d", got)
+	}
+	escapedNote := strings.Repeat("<", editLimit)
+	response = f.request(t, "PUT", "/api/v1/note", map[string]any{"content": escapedNote}, bearer(token))
+	if response.StatusCode != 200 || decodeBody[AccessTokenNote](t, response.Body).Content != escapedNote {
+		t.Fatalf("escaped note at the content limit did not round-trip: %d", response.StatusCode)
+	}
+	aiStatus := "prod-1: openssl patched\nprod-2: pending"
+	savedNote := decodeBody[AccessTokenNote](t, f.request(t, "PUT", "/api/v1/note", map[string]any{"content": aiStatus}, bearer(token)).Body)
+	if savedNote.Content != aiStatus || savedNote.UpdatedAt == nil {
+		t.Fatalf("saved note mismatch: %+v", savedNote)
+	}
+	readBack := decodeBody[AccessTokenNote](t, f.request(t, "GET", "/api/v1/note", nil, bearer(token)).Body)
+	if readBack.Content != aiStatus || readBack.UpdatedAt == nil {
+		t.Fatalf("read note mismatch: %+v", readBack)
+	}
+
+	f.cookie = admin
+	if got := decodeBody[AccessTokenNote](t, f.request(t, "GET", "/api/access-tokens/"+created.Item.ID+"/note", nil, nil).Body); got.Content != aiStatus {
+		t.Fatalf("management note read mismatch: %+v", got)
+	}
+	updatedByAdmin := aiStatus + "\nnext: verify nginx"
+	if got := f.request(t, "PUT", "/api/access-tokens/"+created.Item.ID+"/note", map[string]any{"content": updatedByAdmin}, nil); got.StatusCode != 200 {
+		t.Fatalf("management note write: %d", got.StatusCode)
+	}
+	f.cookie = nil
+	if got := decodeBody[AccessTokenNote](t, f.request(t, "GET", "/api/v1/note", nil, bearer(token)).Body); got.Content != updatedByAdmin {
+		t.Fatalf("bearer note did not see admin update: %+v", got)
+	}
 	f.cookie = admin
 	if got := decodeBody[map[string]string](t, f.request(t, "POST", "/api/access-tokens/"+created.Item.ID+"/reveal", map[string]any{}, nil).Body); got["token"] != token {
 		t.Fatal("reveal returned a different token")
@@ -104,7 +142,7 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 		t.Fatalf("expired token accepted: %d", got)
 	}
 	items := decodeBody[struct{ Items []AccessToken }](t, f.request(t, "GET", "/api/access-tokens", nil, nil).Body).Items
-	if len(items) != 1 || items[0].Active || items[0].LastUsedAt == nil {
+	if len(items) != 1 || items[0].Active || items[0].LastUsedAt == nil || !items[0].HasNote || items[0].NoteUpdatedAt == nil {
 		t.Fatalf("token list: %+v", items)
 	}
 	if got := f.request(t, "POST", "/api/access-tokens/"+created.Item.ID+"/renew", map[string]any{"months": 1}, nil).StatusCode; got != 200 {
@@ -126,8 +164,14 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 	if got := f.request(t, "POST", "/api/access-tokens/"+created.Item.ID+"/reveal", map[string]any{}, nil).StatusCode; got != 404 {
 		t.Fatalf("user revealed another account's token: %d", got)
 	}
+	if got := f.request(t, "GET", "/api/access-tokens/"+created.Item.ID+"/note", nil, nil).StatusCode; got != 404 {
+		t.Fatalf("user read another account's token note: %d", got)
+	}
 	userToken := decodeBody[struct{ Token string }](t, f.request(t, "POST", "/api/access-tokens", map[string]any{"name": "user", "months": 1}, nil).Body).Token
 	f.cookie = nil
+	if got := decodeBody[AccessTokenNote](t, f.request(t, "GET", "/api/v1/note", nil, bearer(userToken)).Body); got.Content != "" {
+		t.Fatalf("another key's note leaked across keys: %+v", got)
+	}
 	if got := decodeBody[struct{ Total int }](t, f.request(t, "GET", "/api/v1/targets", nil, bearer(userToken)).Body); got.Total != 0 {
 		t.Fatal("user token sees unauthorized machines")
 	}
@@ -167,7 +211,43 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 		t.Fatalf("revoked token accepted or missing localization: %d %v", revokedResp.StatusCode, revokedBody)
 	}
 	data, _ = io.ReadAll(f.request(t, "GET", "/api/events", nil, nil).Body)
-	if strings.Contains(string(data), token) || strings.Contains(string(data), userToken) || !strings.Contains(string(data), "访问令牌读取中转列表") {
-		t.Fatal("events missing or leaking tokens")
+	if strings.Contains(string(data), token) || strings.Contains(string(data), userToken) || strings.Contains(string(data), "openssl patched") ||
+		!strings.Contains(string(data), "访问令牌读取中转列表") || !strings.Contains(string(data), "访问令牌更新 AI 笔记") {
+		t.Fatal("events missing or leaking tokens/notes")
+	}
+}
+
+func TestAccessTokenNoteMigration(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an older database whose access_tokens table lacks note columns.
+	if _, err := s.db.Exec(`DROP TABLE access_tokens; CREATE TABLE access_tokens (
+ id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL,
+ token_hash BLOB NOT NULL UNIQUE, secret TEXT NOT NULL, prefix TEXT NOT NULL,
+ created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL DEFAULT 0);`); err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item, _, err := s.createAccessToken(t.Context(), "", "legacy-key", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.writeAccessTokenNote(t.Context(), item.ID, nil, "migrated note"); err != nil {
+		t.Fatal(err)
+	}
+	note, err := s.readAccessTokenNote(t.Context(), item.ID, nil)
+	if err != nil || note.Content != "migrated note" {
+		t.Fatalf("migrated note mismatch: %+v %v", note, err)
 	}
 }

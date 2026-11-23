@@ -10,6 +10,7 @@ import {
   defaultApiBase,
   type AccessToken,
   type AccessTokenCreateResult,
+  type AccessTokenNote,
 } from './access-tokens'
 
 const props = defineProps<{ active: boolean }>()
@@ -32,6 +33,17 @@ const showToken = ref(false)
 const apiBase = ref(defaultApiBase())
 const dialogError = ref('')
 const dialogNotice = ref('')
+
+const noteDialog = ref<HTMLDialogElement>()
+const noteItem = ref<AccessToken | null>(null)
+const noteContent = ref('')
+const noteSaved = ref('')
+const noteUpdatedAt = ref('')
+const noteLoaded = ref(false)
+const noteBusy = ref(false)
+const noteError = ref('')
+const noteNotice = ref('')
+const noteDirty = computed(() => noteLoaded.value && noteContent.value !== noteSaved.value)
 
 const promptText = computed(() =>
   selectedItem.value && revealedToken.value
@@ -79,8 +91,8 @@ async function createToken() {
     })
     form.name = ''
     form.months = 1
-    pageNotice.value = msg('token.createdNotice', [result.item.name])
     await refresh()
+    pageNotice.value = msg('token.createdNotice', [result.item.name])
     await openDialogWithToken(result.item, result.token)
   } catch (error) {
     createError.value = errorText(error, 'text.6309a3bb5ba4')
@@ -156,9 +168,9 @@ async function renew(item: AccessToken) {
   pageNotice.value = ''
   try {
     const updated = await api<AccessToken>(`/access-tokens/${encodeURIComponent(item.id)}/renew`, 'POST', { months: 1 })
-    pageNotice.value = msg('token.renewedNotice', [updated.name])
     if (selectedItem.value?.id === updated.id) selectedItem.value = updated
     await refresh()
+    pageNotice.value = msg('token.renewedNotice', [updated.name])
   } catch (error) {
     pageError.value = errorText(error, 'text.ec99e5c45d64')
   } finally {
@@ -173,14 +185,82 @@ async function revoke(item: AccessToken) {
   pageNotice.value = ''
   try {
     await api(`/access-tokens/${encodeURIComponent(item.id)}`, 'DELETE')
-    if (selectedItem.value?.id === item.id) close()
-    pageNotice.value = msg('token.revokedNotice', [item.name])
+    if (selectedItem.value?.id === item.id) closePromptDialog()
+    if (noteItem.value?.id === item.id) closeNoteDialog(true)
     await refresh()
+    pageNotice.value = msg('token.revokedNotice', [item.name])
   } catch (error) {
     pageError.value = errorText(error, 'text.c228558cf257')
   } finally {
     busy.value = ''
   }
+}
+
+async function loadNote(confirmDiscard = false) {
+  if (!noteItem.value || noteBusy.value) return
+  if (confirmDiscard && noteDirty.value && !window.confirm(display(msg('token.noteUnsavedConfirm')))) return
+  noteBusy.value = true
+  noteError.value = ''
+  noteNotice.value = ''
+  try {
+    const data = await api<AccessTokenNote>(`/access-tokens/${encodeURIComponent(noteItem.value.id)}/note`)
+    noteContent.value = noteSaved.value = data.content || ''
+    noteUpdatedAt.value = data.updated_at || ''
+    noteLoaded.value = true
+  } catch (error) {
+    noteError.value = errorText(error, 'token.noteLoadFailed')
+  } finally {
+    noteBusy.value = false
+  }
+}
+
+async function openNoteDialog(item: AccessToken) {
+  noteItem.value = item
+  noteContent.value = noteSaved.value = ''
+  noteUpdatedAt.value = item.note_updated_at || ''
+  noteLoaded.value = false
+  noteError.value = ''
+  noteNotice.value = ''
+  await nextTick()
+  if (!noteDialog.value?.open) noteDialog.value?.showModal()
+  await loadNote(false)
+}
+
+async function saveNote() {
+  if (!noteItem.value || noteBusy.value || !noteLoaded.value) return
+  noteBusy.value = true
+  noteError.value = ''
+  noteNotice.value = ''
+  try {
+    const data = await api<AccessTokenNote>(`/access-tokens/${encodeURIComponent(noteItem.value.id)}/note`, 'PUT', {
+      content: noteContent.value,
+    })
+    noteContent.value = noteSaved.value = data.content || ''
+    noteUpdatedAt.value = data.updated_at || ''
+    await refresh()
+    noteNotice.value = msg('token.noteSavedNotice')
+  } catch (error) {
+    noteError.value = errorText(error, 'token.noteSaveFailed')
+  } finally {
+    noteBusy.value = false
+  }
+}
+
+function clearNoteDialog() {
+  noteItem.value = null
+  noteContent.value = ''
+  noteSaved.value = ''
+  noteUpdatedAt.value = ''
+  noteLoaded.value = false
+  noteError.value = ''
+  noteNotice.value = ''
+}
+
+function closeNoteDialog(force = false) {
+  if (!force && noteBusy.value) return
+  if (!force && noteDirty.value && !window.confirm(display(msg('token.noteUnsavedConfirm')))) return
+  noteDialog.value?.close()
+  clearNoteDialog()
 }
 
 function clearDialog() {
@@ -191,16 +271,24 @@ function clearDialog() {
   dialogNotice.value = ''
 }
 
-function close() {
+function closePromptDialog() {
   promptDialog.value?.close()
   clearDialog()
+}
+
+function close() {
+  closePromptDialog()
+  closeNoteDialog(true)
 }
 
 watch(() => props.active, active => {
   if (active) void refresh()
 }, { immediate: true })
 
-onBeforeUnmount(clearDialog)
+onBeforeUnmount(() => {
+  clearDialog()
+  clearNoteDialog()
+})
 defineExpose({ close })
 </script>
 
@@ -274,7 +362,10 @@ defineExpose({ close })
             <tr v-for="item in items" :key="item.id">
               <td>
                 <div class="token-name-cell">
-                  <strong>{{ display(item.name) }}</strong>
+                  <div class="token-name-line">
+                    <strong>{{ display(item.name) }}</strong>
+                    <span v-if="item.has_note" class="badge">{{ t('token.noteSavedBadge') }}</span>
+                  </div>
                   <code class="token-prefix">{{ display(item.prefix) }}…</code>
                 </div>
               </td>
@@ -289,6 +380,7 @@ defineExpose({ close })
                 <div class="row-actions">
                   <button class="primary" :disabled="!!busy" @click="copyPromptFor(item)">{{ t('token.copyPrompt') }}</button>
                   <button :disabled="!!busy" @click="viewPrompt(item)">{{ t('token.viewPrompt') }}</button>
+                  <button :disabled="!!busy" @click="openNoteDialog(item)">{{ t('token.noteButton') }}</button>
                   <button :disabled="!!busy" @click="renew(item)">{{ t('token.renewMonth') }}</button>
                   <button class="danger-text" :disabled="!!busy" @click="revoke(item)">{{ t('token.revoke') }}</button>
                 </div>
@@ -348,10 +440,55 @@ defineExpose({ close })
         <p v-if="dialogNotice" class="notice" role="status">{{ display(dialogNotice) }}</p>
       </div>
       <div class="dialog-footer">
-        <button type="button" @click="close">{{ t('text.3fd47edce45b') }}</button>
+        <button type="button" @click="closePromptDialog">{{ t('text.3fd47edce45b') }}</button>
         <button type="button" :disabled="!revealedToken" @click="copyDialogToken">{{ t('token.copyToken') }}</button>
         <button type="button" class="primary" :disabled="!promptText" @click="copyDialogPrompt">
           {{ t('token.copyPrompt') }}
+        </button>
+      </div>
+    </dialog>
+
+    <dialog
+      ref="noteDialog"
+      class="token-note-dialog"
+      aria-labelledby="token-note-heading"
+      :data-theme="theme"
+      @cancel.prevent="closeNoteDialog()"
+      @keydown.ctrl.s.prevent="saveNote"
+      @keydown.meta.s.prevent="saveNote"
+    >
+      <div class="dialog-heading">
+        <div>
+          <h2 id="token-note-heading">{{ display(noteItem ? t('token.noteDialogTitle', [noteItem.name]) : t('token.noteButton')) }}</h2>
+          <p class="hint token-dialog-meta">
+            {{ display(noteUpdatedAt ? t('token.noteUpdatedAt', [formatDate(noteUpdatedAt)]) : t('token.noteEmptyMeta')) }}
+          </p>
+        </div>
+        <button class="close-button" :aria-label="t('token.noteClose')" :disabled="noteBusy" @click="closeNoteDialog()">×</button>
+      </div>
+      <div class="dialog-content">
+        <p class="hint">{{ t('token.noteHint') }}</p>
+        <label>
+          {{ t('token.noteFieldLabel') }}
+          <textarea
+            v-model="noteContent"
+            class="token-note-text"
+            :disabled="noteBusy || !noteLoaded"
+            :placeholder="t('token.notePlaceholder')"
+            spellcheck="false"
+            rows="14"
+            @input="noteNotice = ''"
+          />
+        </label>
+        <p v-if="noteBusy" role="status">{{ t('text.574ec7517de1') }}</p>
+        <p v-if="noteError" class="error" role="alert">{{ display(noteError) }}</p>
+        <p v-if="noteNotice" class="notice" role="status">{{ display(noteNotice) }}</p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" :disabled="noteBusy" @click="loadNote(true)">{{ t('token.noteRefresh') }}</button>
+        <button type="button" :disabled="noteBusy" @click="closeNoteDialog()">{{ t('text.3fd47edce45b') }}</button>
+        <button type="button" class="primary" :disabled="noteBusy || !noteLoaded || !noteDirty" @click="saveNote">
+          {{ t('token.noteSave') }}
         </button>
       </div>
     </dialog>
@@ -384,8 +521,10 @@ defineExpose({ close })
 .token-create-action button { white-space: nowrap; height: 40px; }
 .token-inline-error { margin: 0 20px 16px; }
 .token-name-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.token-name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .token-prefix { font-size: 12px; color: #607a71; }
-.token-prompt-dialog {
+.token-prompt-dialog,
+.token-note-dialog {
   width: min(720px, calc(100vw - 28px));
   max-height: 90vh;
   max-height: 90dvh;
@@ -393,20 +532,28 @@ defineExpose({ close })
   overflow: hidden;
   border: 1px solid #d6e3df;
 }
-.token-prompt-dialog[open] { display: flex; flex-direction: column; }
-.token-prompt-dialog > .dialog-content { overflow: auto; min-height: 0; }
+.token-prompt-dialog[open],
+.token-note-dialog[open] { display: flex; flex-direction: column; }
+.token-prompt-dialog > .dialog-content,
+.token-note-dialog > .dialog-content { overflow: auto; min-height: 0; }
 .token-prompt-dialog > .dialog-heading,
-.token-prompt-dialog > .dialog-footer { flex-shrink: 0; }
+.token-prompt-dialog > .dialog-footer,
+.token-note-dialog > .dialog-heading,
+.token-note-dialog > .dialog-footer { flex-shrink: 0; }
 .token-dialog-meta { margin: 4px 0 0; }
-.token-prompt-dialog label { margin-bottom: 12px; }
-.token-prompt-text { font-family: monospace; font-size: 12px; line-height: 1.55; }
+.token-prompt-dialog label,
+.token-note-dialog label { margin-bottom: 12px; }
+.token-prompt-text,
+.token-note-text { font-family: monospace; font-size: 12px; line-height: 1.55; }
+.token-note-text { min-height: 220px; }
 :global(:root[data-theme='dark']) .token-create-form select {
   background: #1d2b2e;
   border-color: #3e5356;
   color: #dce7e5;
 }
 :global(:root[data-theme='dark']) .token-prefix { color: #a8bbba; }
-:global(:root[data-theme='dark']) .token-prompt-dialog { border-color: #3e5356; }
+:global(:root[data-theme='dark']) .token-prompt-dialog,
+:global(:root[data-theme='dark']) .token-note-dialog { border-color: #3e5356; }
 @media (max-width: 760px) {
   .token-create-form { grid-template-columns: 1fr; padding: 14px 16px; }
   .token-create-action button { width: 100%; }

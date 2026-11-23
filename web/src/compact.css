@@ -24,7 +24,6 @@
 #app .stat-card .badge { padding: 0 3px; font-size: 10px; }
 #app .list-toolbar { padding: 8px 12px; gap: 8px; }
 #app .connection-filters { gap: 7px; }
-#app .connection-filters .search { width: 200px; }
 #app .polished-select select { min-height: 30px; padding: 5px 26px 5px 8px; font-size: 11px; }
 #app .polished-select::after { right: 10px; }
 #app .pagination { padding: 8px 12px; gap: 5px; font-size: 11px; }
@@ -151,10 +150,10 @@
 #app .connection-list .connection-access-cell .account-select select { height: 25px; min-height: 25px; padding: 2px 22px 2px 6px; font-size: 11px; }
 @media(min-width:761px) {
  #app .connection-list th:nth-child(1) { width: 21%; }
- #app .connection-list th:nth-child(2) { width: 13%; }
+ #app .connection-list th:nth-child(2) { width: 11%; }
  #app .connection-list th:nth-child(3) { width: 12%; }
- #app .connection-list th:nth-child(4) { width: 27%; }
- #app .connection-list th:nth-child(5) { width: 27%; }
+ #app .connection-list th:nth-child(4) { width: 28%; }
+ #app .connection-list th:nth-child(5) { width: 28%; }
 }
 #app .mapping-table { min-width: 0; table-layout: fixed; }
 #app .mapping-table :is(th,td) { overflow-wrap: anywhere; white-space: normal; padding: 7px 6px; }

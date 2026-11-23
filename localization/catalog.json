@@ -1815,11 +1815,5 @@
     "zh-CN": "访问令牌有效期最长 12 个月",
     "en": "Access token validity cannot exceed 12 months",
     "prefix": false
-  },
-  "target.errGroup": {
-    "source": "分组必须是 100 字节以内的单行文本",
-    "zh-CN": "分组必须是 100 字节以内的单行文本",
-    "en": "Group must be single-line text of at most 100 bytes",
-    "prefix": false
   }
 }

@@ -30,6 +30,7 @@ test('访问令牌：随时生成、按月续期、复制 AI 提示词、调用 
   const initialPrompt = await promptArea.inputValue()
   expect(initialPrompt.includes(token), "Expected content in initialPrompt").toBe(true)
   expect(initialPrompt.includes('/api/v1/targets'), "Expected content in initialPrompt").toBe(true)
+  expect(initialPrompt.includes('/api/v1/note'), "Expected content in initialPrompt").toBe(true)
   expect(initialPrompt.includes('Authorization: Bearer'), "Expected content in initialPrompt").toBe(true)
   expect(initialPrompt.includes('sshpass'), "Expected content in initialPrompt").toBe(true)
 
@@ -77,8 +78,45 @@ test('访问令牌：随时生成、按月续期、复制 AI 提示词、调用 
     expect(targetItem.relays[0].password === fixture.target.relay_password, "Relay password matches fixture").toBe(true)
     expect(targetItem.relays[0].host).toBeTruthy()
     expect(targetItem.relays[0].port).toBeTruthy()
+
+    // AI reads and writes per-key AI note via /api/v1/note.
+    const emptyNote = await apiContext.request.get('/api/v1/note', { headers })
+    expect(emptyNote.status()).toBe(200)
+    expect((await emptyNote.json()).content).toBe('')
+
+    const aiStatusText = 'CVE-2026-0001: test patched OK'
+    const putNote = await apiContext.request.put('/api/v1/note', {
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      data: { content: aiStatusText },
+    })
+    expect(putNote.status()).toBe(200)
+    expect((await putNote.json()).content).toBe(aiStatusText)
   } finally {
     await apiContext.close()
+  }
+
+  // Human inspects and updates the AI note from the Access tokens table.
+  await row.getByRole('button', { name: 'AI 笔记', exact: true }).click()
+  const noteDialog = page.locator('dialog.token-note-dialog[open]')
+  await expect(noteDialog).toBeVisible()
+  const noteArea = noteDialog.getByLabel('AI 笔记内容', { exact: true })
+  await expect(noteArea).toHaveValue('CVE-2026-0001: test patched OK')
+  await noteArea.fill('CVE-2026-0001: test patched OK\n下一步：检查重启状态')
+  await noteDialog.getByRole('button', { name: '保存笔记', exact: true }).click()
+  await expect(noteDialog.locator('.notice')).toContainText('AI 笔记已保存')
+  await noteDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(noteDialog).not.toBeVisible()
+  await expect(row).toContainText('有笔记')
+
+  const verifyNoteContext = await browser.newContext()
+  try {
+    const updatedNoteResp = await verifyNoteContext.request.get('/api/v1/note', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(updatedNoteResp.status()).toBe(200)
+    expect((await updatedNoteResp.json()).content).toBe('CVE-2026-0001: test patched OK\n下一步：检查重启状态')
+  } finally {
+    await verifyNoteContext.close()
   }
 
   // Renew by 1 month and verify expiry advances.
@@ -97,8 +135,10 @@ test('访问令牌：随时生成、按月续期、复制 AI 提示词、调用 
   const enPrompt = await enDialog.locator('textarea.token-prompt-text').inputValue()
   expect(enPrompt.includes(token), "Expected content in enPrompt").toBe(true)
   expect(enPrompt.includes('How to call the API'), "Expected content in enPrompt").toBe(true)
-  expect(enPrompt.includes('How to connect via SSH relay'), "Expected content in enPrompt").toBe(true)
+  expect(enPrompt.includes('How to connect and record status'), "Expected content in enPrompt").toBe(true)
+  expect(enPrompt.includes('/api/v1/note'), "Expected content in enPrompt").toBe(true)
   await enDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(row.getByRole('button', { name: 'AI note', exact: true })).toBeVisible()
 
   // Dark theme & narrow viewport check.
   await page.locator('.theme-toggle').click()

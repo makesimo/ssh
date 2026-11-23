@@ -9,6 +9,13 @@ export interface AccessToken {
   expires_at: string
   last_used_at?: string
   active: boolean
+  has_note?: boolean
+  note_updated_at?: string
+}
+
+export interface AccessTokenNote {
+  content: string
+  updated_at?: string
 }
 
 export interface AccessTokenCreateResult {

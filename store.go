@@ -27,7 +27,6 @@ type Target struct {
 	Logins          []TargetLogin `json:"logins,omitempty"`
 	Relays          []TargetRelay `json:"relays,omitempty"`
 	DefaultLoginID  string        `json:"default_login_id,omitempty"`
-	Group           string        `json:"group,omitempty"`
 	Tags            []string      `json:"tags"`
 	ID              string        `json:"id"`
 	Name            string        `json:"name"`
@@ -285,10 +284,6 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 		in.ID = newTargetID()
 	}
 	result.ID = in.ID
-	in.Group, err = cleanGroup(in.Group)
-	if err != nil {
-		return result, err
-	}
 	in.Tags, err = cleanTags(in.Tags)
 	if err != nil {
 		return result, err

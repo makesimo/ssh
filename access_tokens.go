@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -33,13 +35,21 @@ var (
 
 // AccessToken is the management view; the token value is only returned by create and reveal.
 type AccessToken struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix"`
-	CreatedAt  time.Time  `json:"created_at"`
-	ExpiresAt  time.Time  `json:"expires_at"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	Active     bool       `json:"active"`
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Prefix        string     `json:"prefix"`
+	CreatedAt     time.Time  `json:"created_at"`
+	ExpiresAt     time.Time  `json:"expires_at"`
+	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
+	Active        bool       `json:"active"`
+	HasNote       bool       `json:"has_note"`
+	NoteUpdatedAt *time.Time `json:"note_updated_at,omitempty"`
+}
+
+// AccessTokenNote is the per-key AI note read and written by AI agents or the key owner.
+type AccessTokenNote struct {
+	Content   string     `json:"content"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
 type accessTokenSession struct {
@@ -50,14 +60,53 @@ type accessTokenSession struct {
 }
 
 func (s *Store) migrateAccessTokens() error {
-	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS access_tokens (
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`CREATE TABLE IF NOT EXISTS access_tokens (
  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL,
  token_hash BLOB NOT NULL UNIQUE, secret TEXT NOT NULL, prefix TEXT NOT NULL,
- created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL DEFAULT 0);
+ created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL DEFAULT 0,
+ note TEXT NOT NULL DEFAULT '', note_updated_at INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS access_tokens_user ON access_tokens(user_id,created_at);
 CREATE TRIGGER IF NOT EXISTS delete_user_access_tokens AFTER DELETE ON users BEGIN
  DELETE FROM access_tokens WHERE user_id=OLD.id; END;`)
-	return err
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`PRAGMA table_info(access_tokens)`)
+	if err != nil {
+		return err
+	}
+	columns := map[string]bool{}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, kind string
+		var def any
+		if err = rows.Scan(&cid, &name, &kind, &notnull, &def, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		columns[name] = true
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if !columns["note"] {
+		if _, err = tx.Exec(`ALTER TABLE access_tokens ADD COLUMN note TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !columns["note_updated_at"] {
+		if _, err = tx.Exec(`ALTER TABLE access_tokens ADD COLUMN note_updated_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func accessTokenHash(token string) []byte {
@@ -144,8 +193,8 @@ func (s *Store) createAccessToken(ctx context.Context, userID, name string, mont
 
 func scanAccessToken(row interface{ Scan(...any) error }) (AccessToken, error) {
 	var item AccessToken
-	var created, expires, used int64
-	if err := row.Scan(&item.ID, &item.Name, &item.Prefix, &created, &expires, &used); err != nil {
+	var created, expires, used, noteUpdated int64
+	if err := row.Scan(&item.ID, &item.Name, &item.Prefix, &created, &expires, &used, &item.HasNote, &noteUpdated); err != nil {
 		return item, err
 	}
 	item.CreatedAt, item.ExpiresAt = time.Unix(created, 0).UTC(), time.Unix(expires, 0).UTC()
@@ -153,11 +202,15 @@ func scanAccessToken(row interface{ Scan(...any) error }) (AccessToken, error) {
 		last := time.Unix(used, 0).UTC()
 		item.LastUsedAt = &last
 	}
+	if noteUpdated > 0 {
+		updated := time.Unix(noteUpdated, 0).UTC()
+		item.NoteUpdatedAt = &updated
+	}
 	item.Active = time.Now().Before(item.ExpiresAt)
 	return item, nil
 }
 
-const accessTokenColumns = `id,name,prefix,created_at,expires_at,last_used_at`
+const accessTokenColumns = `id,name,prefix,created_at,expires_at,last_used_at,note<>'',note_updated_at`
 
 func (s *Store) listAccessTokens(ctx context.Context, userID string) ([]AccessToken, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+accessTokenColumns+` FROM access_tokens WHERE user_id=? ORDER BY created_at DESC,id`, userID)
@@ -234,6 +287,46 @@ func (s *Store) deleteAccessToken(ctx context.Context, userID, id string) (strin
 	return name, err
 }
 
+func (s *Store) readAccessTokenNote(ctx context.Context, id string, userID *string) (AccessTokenNote, error) {
+	var note AccessTokenNote
+	var updated int64
+	var err error
+	if userID == nil {
+		err = s.db.QueryRowContext(ctx, `SELECT note,note_updated_at FROM access_tokens WHERE id=?`, id).Scan(&note.Content, &updated)
+	} else {
+		err = s.db.QueryRowContext(ctx, `SELECT note,note_updated_at FROM access_tokens WHERE id=? AND user_id=?`, id, *userID).Scan(&note.Content, &updated)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return note, errAccessTokenNotFound
+	}
+	if err != nil {
+		return note, err
+	}
+	if updated > 0 {
+		ts := time.Unix(updated, 0).UTC()
+		note.UpdatedAt = &ts
+	}
+	return note, nil
+}
+
+func (s *Store) writeAccessTokenNote(ctx context.Context, id string, userID *string, content string) (AccessTokenNote, string, error) {
+	now := time.Now().UTC().Truncate(time.Second)
+	var name string
+	var err error
+	if userID == nil {
+		err = s.db.QueryRowContext(ctx, `UPDATE access_tokens SET note=?,note_updated_at=? WHERE id=? RETURNING name`, content, now.Unix(), id).Scan(&name)
+	} else {
+		err = s.db.QueryRowContext(ctx, `UPDATE access_tokens SET note=?,note_updated_at=? WHERE id=? AND user_id=? RETURNING name`, content, now.Unix(), id, *userID).Scan(&name)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return AccessTokenNote{}, "", errAccessTokenNotFound
+	}
+	if err != nil {
+		return AccessTokenNote{}, "", err
+	}
+	return AccessTokenNote{Content: content, UpdatedAt: &now}, name, nil
+}
+
 func (s *Store) authenticateAccessToken(ctx context.Context, token string) (accessTokenSession, error) {
 	var session accessTokenSession
 	if !strings.HasPrefix(token, accessTokenPrefix) || len(token) > 128 {
@@ -265,8 +358,12 @@ func (web *Web) accessTokenRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/access-tokens", web.protected(web.accessTokenCreate))
 	mux.HandleFunc("POST /api/access-tokens/{id}/reveal", web.protected(web.accessTokenReveal))
 	mux.HandleFunc("POST /api/access-tokens/{id}/renew", web.protected(web.accessTokenRenew))
+	mux.HandleFunc("GET /api/access-tokens/{id}/note", web.protected(web.accessTokenNoteGet))
+	mux.HandleFunc("PUT /api/access-tokens/{id}/note", web.protected(web.accessTokenNotePut))
 	mux.HandleFunc("DELETE /api/access-tokens/{id}", web.protected(web.accessTokenDelete))
 	mux.HandleFunc("GET /api/v1/targets", web.tokenProtected(web.automationTargets))
+	mux.HandleFunc("GET /api/v1/note", web.tokenProtected(web.automationNoteGet))
+	mux.HandleFunc("PUT /api/v1/note", web.tokenProtected(web.automationNotePut))
 }
 
 func (web *Web) accessTokenList(w http.ResponseWriter, r *http.Request) {
@@ -332,6 +429,72 @@ func (web *Web) accessTokenDelete(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 
+func decodeAccessTokenNote(w http.ResponseWriter, r *http.Request) (string, error) {
+	var input struct {
+		Content string `json:"content"`
+	}
+	// JSON escapes can expand a single byte into six bytes.
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6*editLimit+1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&input); err != nil || dec.Decode(new(any)) != io.EOF {
+		return "", fail(400, "笔记请求无效")
+	}
+	if len(input.Content) > editLimit || !utf8.ValidString(input.Content) {
+		return "", fail(413, "笔记必须是 2 MiB 以内的 UTF-8 文本")
+	}
+	return input.Content, nil
+}
+
+func (web *Web) accessTokenNoteGet(w http.ResponseWriter, r *http.Request) {
+	uid := web.sessionID(r)
+	note, err := web.store.readAccessTokenNote(r.Context(), r.PathValue("id"), &uid)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	jsonResponse(w, 200, note)
+}
+
+func (web *Web) accessTokenNotePut(w http.ResponseWriter, r *http.Request) {
+	content, err := decodeAccessTokenNote(w, r)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	uid := web.sessionID(r)
+	note, name, err := web.store.writeAccessTokenNote(r.Context(), r.PathValue("id"), &uid, content)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.store.logEvent("", sourceIP(r), "访问令牌 AI 笔记已保存："+name)
+	jsonResponse(w, 200, note)
+}
+
+func (web *Web) automationNoteGet(w http.ResponseWriter, r *http.Request, session accessTokenSession) {
+	note, err := web.store.readAccessTokenNote(r.Context(), session.ID, nil)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	jsonResponse(w, 200, note)
+}
+
+func (web *Web) automationNotePut(w http.ResponseWriter, r *http.Request, session accessTokenSession) {
+	content, err := decodeAccessTokenNote(w, r)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	note, _, err := web.store.writeAccessTokenNote(r.Context(), session.ID, nil, content)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.store.logEvent("", sourceIP(r), "访问令牌更新 AI 笔记："+session.Name)
+	jsonResponse(w, 200, note)
+}
+
 // tokenProtected accepts only "Authorization: Bearer <token>"; browser cookies are ignored.
 func (web *Web) tokenProtected(next func(http.ResponseWriter, *http.Request, accessTokenSession)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -364,7 +527,6 @@ type automationTarget struct {
 	ID      string            `json:"id"`
 	Name    string            `json:"name"`
 	Slug    string            `json:"slug,omitempty"`
-	Group   string            `json:"group,omitempty"`
 	Tags    []string          `json:"tags,omitempty"`
 	Enabled bool              `json:"enabled"`
 	Relays  []automationRelay `json:"relays"`
@@ -423,7 +585,7 @@ func (web *Web) automationView(ctx context.Context, target Target, entry RelayEn
 		}
 		result = append(result, item)
 	}
-	return automationTarget{ID: target.ID, Name: target.Name, Slug: target.Slug, Group: target.Group, Tags: target.Tags, Enabled: target.Enabled, Relays: result}, nil
+	return automationTarget{ID: target.ID, Name: target.Name, Slug: target.Slug, Tags: target.Tags, Enabled: target.Enabled, Relays: result}, nil
 }
 
 func (web *Web) automationTargets(w http.ResponseWriter, r *http.Request, session accessTokenSession) {
@@ -454,17 +616,13 @@ func (web *Web) automationTargets(w http.ResponseWriter, r *http.Request, sessio
 		return
 	}
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	group := strings.TrimSpace(r.URL.Query().Get("group"))
 	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
 	items := []automationTarget{}
 	for _, target := range targets {
-		if group != "" && target.Group != group {
-			continue
-		}
 		if tag != "" && !slices.Contains(target.Tags, tag) {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(target.Name+"\x00"+target.Slug+"\x00"+target.Group+"\x00"+target.ID), query) {
+		if query != "" && !strings.Contains(strings.ToLower(target.Name+"\x00"+target.Slug+"\x00"+target.ID), query) {
 			continue
 		}
 		view, err := web.automationView(r.Context(), target, entry)

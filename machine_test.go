@@ -314,7 +314,7 @@ func TestMachineUploadCancelCleansTemporaryFile(t *testing.T) {
 		t.Fatal("上传未创建临时文件")
 	}
 	cancel()
-	writer.Close()
+	writer.CloseWithError(context.Canceled)
 	<-done
 	deadline = time.Now().Add(5 * time.Second)
 	for (hasTemp() || len(f.web.machineSlots) > 0) && time.Now().Before(deadline) {
