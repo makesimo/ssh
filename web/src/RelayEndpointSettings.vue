@@ -3,6 +3,7 @@ import { msg, t, display } from './i18n'
 import { ref } from 'vue'
 import { api } from './api'
 defineProps<{ sshPort: string }>()
+const emit = defineEmits<{ saved: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const lanHost = ref('')
 const host = ref(''), port = ref<number | ''>(''), error = ref(''), note = ref('')
@@ -19,6 +20,7 @@ async function save() {
   try {
     const value = await api<{host: string; port: number; lan_host?: string}>('/relay-endpoint', 'PUT', { lan_host: lanHost.value.trim(), host: host.value.trim(), port: port.value === '' ? 0 : Number(port.value) })
     host.value = value.host; port.value = value.port || ''; lanHost.value = value.lan_host || ''; note.value = msg('text.a47d9ba5ca9f')
+    emit('saved')
   } catch (e) { error.value = e instanceof Error ? e.message : msg('text.6309a3bb5ba4') }
   finally { busy.value = false }
 }

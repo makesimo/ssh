@@ -39,7 +39,8 @@ export interface Event {
 
 export interface Account { id: string; username: string; enabled: boolean; target_ids: string[]; tags: string[] }
 
-export interface Me { id: string; username: string; is_admin: boolean; source_ip: string; ssh_port: string; host_fingerprint: string }
+export interface RelayEntry { id: 'local' | 'external'; host: string; port: string }
+export interface Me { id: string; username: string; is_admin: boolean; source_ip: string; ssh_port: string; host_fingerprint: string; relay_entries?: RelayEntry[] }
 
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   if (native) {

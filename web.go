@@ -395,7 +395,12 @@ func (web *Web) me(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	jsonResponse(w, 200, map[string]any{"id": id, "username": username, "is_admin": id == "", "source_ip": sourceIP(r), "ssh_port": port, "host_fingerprint": ssh.FingerprintSHA256(web.signer.PublicKey())})
+	entries, err := web.relayEntries(r)
+	if err != nil {
+		apiError(w, 500, "读取中转访问设置失败")
+		return
+	}
+	jsonResponse(w, 200, map[string]any{"id": id, "username": username, "is_admin": id == "", "source_ip": sourceIP(r), "ssh_port": port, "host_fingerprint": ssh.FingerprintSHA256(web.signer.PublicKey()), "relay_entries": entries})
 }
 
 func (web *Web) put(w http.ResponseWriter, r *http.Request) {

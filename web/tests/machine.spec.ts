@@ -360,6 +360,7 @@ test('笔记默认打开、记录持久化、单行操作与刷新保护', async
   await page.screenshot({ path: 'test-results/machine-local-note.png' })
   await page.keyboard.press('Control+s')
   await expect(machine.locator('.editor-status')).toContainText('已保存')
+  await machine.getByRole('button', { name: '关闭文件 app.yaml', exact: true }).click()
   await leaveMachine(page)
   await page.goto('/?window=1&machine=' + encodeURIComponent(fixture.target.id))
   await expect(local).toHaveAttribute('aria-selected', 'true')
