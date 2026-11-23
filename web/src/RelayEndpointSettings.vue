@@ -46,9 +46,39 @@ defineExpose({ show })
 </template>
 
 <style>
-.relay-endpoint-dialog{max-height:90vh;max-height:90dvh;overflow:hidden}
-.relay-endpoint-dialog[open]{display:flex;flex-direction:column}
-.relay-endpoint-dialog>form{display:flex;flex-direction:column;min-height:0}
-.relay-endpoint-dialog .dialog-content{overflow:auto;min-height:0}
-.relay-endpoint-dialog .dialog-heading,.relay-endpoint-dialog .dialog-footer{flex-shrink:0}
+.relay-endpoint-dialog {
+  max-height: 90vh;
+  max-height: 90dvh;
+  overflow: hidden;
+}
+
+.relay-endpoint-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.relay-endpoint-dialog > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.relay-endpoint-dialog .dialog-content {
+  overflow: auto;
+  min-height: 0;
+}
+
+.relay-endpoint-dialog .dialog-content h3 {
+  margin: 16px 0 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.relay-endpoint-dialog .dialog-heading,
+.relay-endpoint-dialog .dialog-footer {
+  flex-shrink: 0;
+}
 </style>

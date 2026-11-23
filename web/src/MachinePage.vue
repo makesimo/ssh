@@ -257,21 +257,21 @@ defineExpose({ leave })
           :title="t('text.4bb57cf05bdc')"
           @click="showTree = !showTree"
         >
-          ▤</button
+          <svg class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8" /><path d="M6 2.5v11" /></svg></button
         ><button
           class="sidebar-toggle"
           :aria-pressed="showInfo"
           :title="t('text.d6cef07740ed')"
           @click="showInfo = !showInfo"
         >
-          ⓘ</button>
+          <svg class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 7.5v3.2" /><circle cx="8" cy="5.2" r="0.6" fill="currentColor" stroke="none" /></svg></button>
         <div class="language-theme-controls">
         <button
           :aria-label="t('text.7a1604323e8b')"
           :title="display(theme === 'light' ? t('text.e75058317e93') : t('text.1818ec7cb982'))"
           @click="changeTheme"
         >
-          {{ display(theme === 'light' ? '☾' : '☀') }}<span> {{ t('text.788db1cfec2a') }}</span>
+          <svg v-if="theme === 'light'" class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 9.7A5.4 5.4 0 0 1 6.3 3a5.4 5.4 0 1 0 6.7 6.7Z" /></svg><svg v-else class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3" /><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" /></svg><span> {{ t('text.788db1cfec2a') }}</span>
         </button>
         <LanguageSwitcher />
         <button

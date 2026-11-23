@@ -41,4 +41,22 @@ defineExpose({clear})
 ssh-gateway -data ./data backup-restore backup.sgb</pre>
  </section>
 </template>
-<style scoped>.backup-panel{min-width:0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}</style>
+<style scoped>
+.backup-panel {
+  min-width: 0;
+}
+
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.65;
+  padding: 10px 12px;
+  margin: 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+</style>

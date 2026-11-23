@@ -70,10 +70,157 @@ defineExpose({show})
   </div>
  </dialog>
 </template>
-<style scoped>.import-dialog{width:min(840px,calc(100vw - 24px));max-height:90dvh;overflow:auto}.import-row{margin:16px 0;padding:12px;min-width:0;border:1px solid var(--border,#dce7e2);border-radius:8px}.import-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:12px}input,textarea,select{max-width:100%;min-width:0}li,p{overflow-wrap:anywhere}.inline-checkbox{display:flex;flex-direction:row;align-items:center;gap:8px}.inline-checkbox input{width:auto}.actions{display:flex;gap:12px}</style>
-
 <style scoped>
-.import-dialog[open]{display:flex;flex-direction:column;overflow:hidden}.dialog-heading{flex-shrink:0}.dialog-content{overflow:auto;min-height:0}.dialog-content>form{display:grid;gap:18px}.dialog-content>p.hint{padding:12px 14px;background:#f0f6f3;border:1px solid #dce9e2;border-radius:9px;line-height:1.8}.import-row{display:grid;gap:16px;margin:0;padding:18px;background:#fbfdfc;border-radius:12px}.import-row legend{padding:0 8px;font-weight:600}.import-row p,.import-row ul{margin:0}.import-fields{gap:14px}.import-row .inline-checkbox{padding:10px 12px;background:#edf5f0;border-radius:8px;font-weight:400}.import-row legend .inline-checkbox{padding:4px 8px}.import-dialog textarea{min-height:88px;line-height:1.7}.import-dialog textarea[rows]{font-family:monospace;min-height:170px}.import-dialog input[type=file]{padding:8px;background:#f7faf9;border-style:dashed;font-size:12px}.import-dialog input[type=file]::file-selector-button{font:inherit;padding:6px 12px;margin-right:12px;border:1px solid #c9ddd3;border-radius:6px;background:#edf5f0;color:#24634f;cursor:pointer}.actions{justify-content:flex-end;flex-wrap:wrap;padding-top:8px}.import-row>button{justify-self:start}.import-dialog form>.primary{justify-self:end}
-:root[data-theme=dark] .import-row{background:#1a2927;border-color:#3c514b}:root[data-theme=dark] .dialog-content>p.hint,:root[data-theme=dark] .import-row .inline-checkbox,:root[data-theme=dark] .import-dialog input[type=file]{background:#223831;color:#bdd4ca;border-color:#3c514b}:root[data-theme=dark] .import-dialog input[type=file]::file-selector-button{background:#2e4d41;color:#d5e9df;border-color:#567364}
-@media(max-width:480px){.import-row{padding:12px}.import-fields{grid-template-columns:1fr}.dialog-content{padding:16px}.actions>button{flex:1}}
+.import-dialog {
+  width: min(840px, calc(100vw - 24px));
+  max-height: 90dvh;
+  overflow: auto;
+}
+
+.import-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dialog-heading {
+  flex-shrink: 0;
+}
+
+.dialog-content {
+  overflow: auto;
+  min-height: 0;
+}
+
+.dialog-content > form {
+  display: grid;
+  gap: 16px;
+}
+
+.dialog-content > p.hint {
+  padding: 11px 14px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  line-height: 1.75;
+}
+
+.import-row {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 16px;
+  min-width: 0;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.import-row legend {
+  padding: 0 8px;
+  font-weight: 650;
+}
+
+.import-row p,
+.import-row ul {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.import-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 12px;
+}
+
+input,
+textarea,
+select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.inline-checkbox {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-checkbox input {
+  width: auto;
+}
+
+.import-row .inline-checkbox {
+  padding: 9px 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  font-weight: 450;
+}
+
+.import-row legend .inline-checkbox {
+  padding: 4px 10px;
+}
+
+.import-dialog textarea {
+  min-height: 88px;
+  line-height: 1.65;
+}
+
+.import-dialog textarea[rows] {
+  font-family: var(--font-mono);
+  min-height: 168px;
+}
+
+.import-dialog input[type='file'] {
+  padding: 8px;
+  background: var(--bg-input-subtle);
+  border-style: dashed;
+  font-size: 12px;
+}
+
+.import-dialog input[type='file']::file-selector-button {
+  font: inherit;
+  padding: 5px 12px;
+  margin-right: 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding-top: 8px;
+}
+
+.import-row > button {
+  justify-self: start;
+}
+
+.import-dialog form > .primary {
+  justify-self: end;
+}
+
+@media (max-width: 480px) {
+  .import-row {
+    padding: 12px;
+  }
+  .import-fields {
+    grid-template-columns: 1fr;
+  }
+  .dialog-content {
+    padding: 16px;
+  }
+  .actions > button {
+    flex: 1;
+  }
+}
 </style>

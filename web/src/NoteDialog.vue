@@ -62,6 +62,17 @@ defineExpose({ show })
 </template>
 
 <style scoped>
-.note-dialog{width:min(800px,calc(100vw - 28px))}
-textarea{height:45vh;min-height:160px;resize:vertical;font-family:monospace;line-height:1.6}
+.note-dialog {
+  width: min(800px, calc(100vw - 28px));
+}
+
+textarea {
+  height: 45vh;
+  min-height: 160px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  padding: 12px 14px;
+}
 </style>

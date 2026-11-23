@@ -138,9 +138,162 @@ defineExpose({ show, close, copyTarget })
   </dialog>
 </template>
 <style>
-.relay-access-card,.relay-access-dialog{--relay-bg:#fff;--relay-text:#20312f;--relay-border:#d6e3df;--relay-muted:#607a71;color:var(--relay-text);background:var(--relay-bg);color-scheme:light}
-.relay-access-card[data-theme=dark],.relay-access-dialog[data-theme=dark]{--relay-bg:#192a30;--relay-text:#deebe6;--relay-border:#3c585b;--relay-muted:#b1c7bf;color-scheme:dark}
-.relay-access-card{padding:16px;border:1px solid #399a82;border-radius:10px;display:flex;flex-direction:column;gap:12px;flex-shrink:0}.relay-access-card>strong{font-size:14px}.relay-access-card label,.relay-access-dialog label{display:flex;flex-direction:column;gap:6px;font-size:12px}.relay-access-card small{color:var(--relay-muted);line-height:1.7}.relay-access-card p{margin:0;overflow-wrap:anywhere;font-size:12px}.relay-access-card .relay-detail-button{color:var(--relay-muted)}
-.relay-access-card select,.relay-access-dialog select,.relay-access-dialog input,.relay-access-dialog textarea{width:100%;min-width:0;padding:8px;border:1px solid var(--relay-border);border-radius:6px;background:var(--relay-bg);color:var(--relay-text);font:inherit}.relay-access-dialog textarea{font-family:monospace;resize:vertical}.relay-access-card .relay-copy-button,.relay-access-dialog .relay-copy-button{background:#087864!important;color:#fff!important;border:1px solid #299c85!important;font-weight:650;padding:11px 12px}.relay-access-card .relay-copy-button{width:100%;white-space:normal}
-.relay-access-dialog{width:min(640px,calc(100vw - 28px));max-height:90vh;max-height:90dvh;padding:0;overflow:hidden;border:1px solid var(--relay-border)}.relay-access-dialog[open]{display:flex;flex-direction:column}.relay-access-dialog>.dialog-content{overflow:auto;min-height:0}.relay-access-dialog>.dialog-heading,.relay-access-dialog>.dialog-footer{flex-shrink:0;border-color:var(--relay-border);background:var(--relay-bg);gap:10px}.relay-access-dialog .hint{color:var(--relay-muted)}.relay-access-dialog label{margin-bottom:12px}.relay-access-dialog ul{padding-left:20px;overflow-wrap:anywhere}.relay-access-dialog .error button{display:block;margin-top:8px}.relay-access-dialog h2{font-size:18px}.relay-access-dialog .dialog-footer{flex-wrap:wrap}
+.relay-access-card,
+.relay-access-dialog {
+  --relay-bg: var(--bg-surface, #ffffff);
+  --relay-subtle: var(--bg-subtle, #f7faf9);
+  --relay-text: var(--text-primary, #162422);
+  --relay-border: var(--border-default, #d5e0dc);
+  --relay-muted: var(--text-muted, #6c807b);
+  color: var(--relay-text);
+  background: var(--relay-bg);
+  color-scheme: light;
+}
+
+.relay-access-card[data-theme='dark'],
+.relay-access-dialog[data-theme='dark'] {
+  --relay-bg: #141f22;
+  --relay-subtle: #182529;
+  --relay-text: #e4eeec;
+  --relay-border: #2d4247;
+  --relay-muted: #849c97;
+  color-scheme: dark;
+}
+
+.relay-access-card {
+  padding: 16px;
+  border: 1px solid var(--accent-border, #9bd0c2);
+  border-radius: var(--radius-md, 10px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-xs);
+}
+
+.relay-access-card > strong {
+  font-size: 14px;
+}
+
+.relay-access-card label,
+.relay-access-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.relay-access-card small {
+  color: var(--relay-muted);
+  line-height: 1.65;
+}
+
+.relay-access-card p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.relay-access-card .relay-detail-button {
+  color: var(--relay-muted);
+}
+
+.relay-access-card select,
+.relay-access-dialog select,
+.relay-access-dialog input,
+.relay-access-dialog textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--relay-border);
+  border-radius: var(--radius-sm, 7px);
+  background: var(--relay-subtle);
+  color: var(--relay-text);
+  font: inherit;
+}
+
+.relay-access-dialog textarea {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  resize: vertical;
+}
+
+.relay-access-card .relay-copy-button,
+.relay-access-dialog .relay-copy-button {
+  background: var(--accent, #0c796d) !important;
+  color: #ffffff !important;
+  border: 1px solid var(--accent, #0c796d) !important;
+  font-weight: 600;
+  padding: 8px 14px;
+}
+
+.relay-access-card .relay-copy-button:hover:not(:disabled),
+.relay-access-dialog .relay-copy-button:hover:not(:disabled) {
+  background: var(--accent-hover, #096359) !important;
+  border-color: var(--accent-hover, #096359) !important;
+}
+
+.relay-access-card .relay-copy-button {
+  width: 100%;
+  white-space: normal;
+}
+
+.relay-access-dialog {
+  width: min(640px, calc(100vw - 28px));
+  max-height: 90vh;
+  max-height: 90dvh;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--relay-border);
+}
+
+.relay-access-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.relay-access-dialog > .dialog-content {
+  overflow: auto;
+  min-height: 0;
+}
+
+.relay-access-dialog > .dialog-heading {
+  flex-shrink: 0;
+  border-color: var(--relay-border);
+  background: var(--relay-bg);
+  gap: 10px;
+}
+
+.relay-access-dialog > .dialog-footer {
+  flex-shrink: 0;
+  border-color: var(--relay-border);
+  background: var(--relay-subtle);
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.relay-access-dialog .hint {
+  color: var(--relay-muted);
+}
+
+.relay-access-dialog label {
+  margin-bottom: 12px;
+}
+
+.relay-access-dialog ul {
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.relay-access-dialog .error button {
+  display: block;
+  margin-top: 8px;
+}
+
+.relay-access-dialog h2 {
+  font-size: 17.5px;
+}
 </style>

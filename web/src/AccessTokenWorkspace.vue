@@ -496,33 +496,84 @@ defineExpose({ close })
 </template>
 
 <style scoped>
-.token-create-card { margin-bottom: 18px; }
+.token-create-card {
+  margin-bottom: 16px;
+}
+
 .token-create-form {
   display: grid;
   grid-template-columns: minmax(0, 1.8fr) minmax(140px, 0.8fr) auto;
   gap: 14px;
   align-items: end;
-  padding: 16px 20px;
+  padding: 14px 18px;
 }
+
 .token-months-field,
-.token-field-group { display: flex; flex-direction: column; gap: 7px; }
-.token-field-group { margin-bottom: 12px; }
-.token-field-group > label { margin-bottom: 0; }
+.token-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.token-field-group {
+  margin-bottom: 12px;
+}
+
+.token-field-group > label {
+  margin-bottom: 0;
+}
+
 .token-create-form select {
   width: 100%;
   min-width: 0;
-  border: 1px solid #d8e1df;
-  border-radius: 7px;
-  padding: 9px 12px;
-  background: #fff;
-  color: inherit;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
+  background: var(--bg-input);
+  color: var(--text-primary);
   font: inherit;
+  cursor: pointer;
 }
-.token-create-action button { white-space: nowrap; height: 40px; }
-.token-inline-error { margin: 0 20px 16px; }
-.token-name-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.token-name-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.token-prefix { font-size: 12px; color: #607a71; }
+
+.token-create-form select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.token-create-action button {
+  white-space: nowrap;
+  height: 36px;
+}
+
+.token-inline-error {
+  margin: 0 18px 14px;
+}
+
+.token-name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.token-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.token-prefix {
+  display: inline-block;
+  width: fit-content;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-muted);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+}
+
 .token-prompt-dialog,
 .token-note-dialog {
   width: min(720px, calc(100vw - 28px));
@@ -530,32 +581,56 @@ defineExpose({ close })
   max-height: 90dvh;
   padding: 0;
   overflow: hidden;
-  border: 1px solid #d6e3df;
+  border: 1px solid var(--border-default);
 }
+
 .token-prompt-dialog[open],
-.token-note-dialog[open] { display: flex; flex-direction: column; }
+.token-note-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
 .token-prompt-dialog > .dialog-content,
-.token-note-dialog > .dialog-content { overflow: auto; min-height: 0; }
+.token-note-dialog > .dialog-content {
+  overflow: auto;
+  min-height: 0;
+}
+
 .token-prompt-dialog > .dialog-heading,
 .token-prompt-dialog > .dialog-footer,
 .token-note-dialog > .dialog-heading,
-.token-note-dialog > .dialog-footer { flex-shrink: 0; }
-.token-dialog-meta { margin: 4px 0 0; }
-.token-prompt-dialog label,
-.token-note-dialog label { margin-bottom: 12px; }
-.token-prompt-text,
-.token-note-text { font-family: monospace; font-size: 12px; line-height: 1.55; }
-.token-note-text { min-height: 220px; }
-:global(:root[data-theme='dark']) .token-create-form select {
-  background: #1d2b2e;
-  border-color: #3e5356;
-  color: #dce7e5;
+.token-note-dialog > .dialog-footer {
+  flex-shrink: 0;
 }
-:global(:root[data-theme='dark']) .token-prefix { color: #a8bbba; }
-:global(:root[data-theme='dark']) .token-prompt-dialog,
-:global(:root[data-theme='dark']) .token-note-dialog { border-color: #3e5356; }
+
+.token-dialog-meta {
+  margin: 3px 0 0;
+}
+
+.token-prompt-dialog label,
+.token-note-dialog label {
+  margin-bottom: 12px;
+}
+
+.token-prompt-text,
+.token-note-text {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  background: var(--bg-input-subtle);
+}
+
+.token-note-text {
+  min-height: 220px;
+}
+
 @media (max-width: 760px) {
-  .token-create-form { grid-template-columns: 1fr; padding: 14px 16px; }
-  .token-create-action button { width: 100%; }
+  .token-create-form {
+    grid-template-columns: 1fr;
+    padding: 14px;
+  }
+  .token-create-action button {
+    width: 100%;
+  }
 }
 </style>

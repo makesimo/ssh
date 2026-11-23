@@ -47,8 +47,8 @@ function theme() {
   if (terminal)
     terminal.options.theme =
       props.theme === 'light'
-        ? { background: '#f8fafc', foreground: '#243247', cursor: '#3674ef', selectionBackground: '#3674ef55', selectionInactiveBackground: '#3674ef33' }
-        : { background: '#0d0d0d', foreground: '#d6deeb', cursor: '#72d6bb', selectionBackground: '#73a0ff66', selectionInactiveBackground: '#73a0ff44' }
+        ? { background: '#f8fafc', foreground: '#1e2c2a', cursor: '#0c796d', selectionBackground: '#0c796d44', selectionInactiveBackground: '#0c796d26' }
+        : { background: '#0d0d0d', foreground: '#d6deeb', cursor: '#2dd4bf', selectionBackground: '#2dd4bf55', selectionInactiveBackground: '#2dd4bf33' }
 }
 function selectTerminalText(event: MouseEvent) {
   if (event.button !== 0 || event.ctrlKey || event.metaKey || terminal.modes.mouseTrackingMode === 'none') return

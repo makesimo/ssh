@@ -49,11 +49,11 @@ watch(() => props.active, active => { if (active) void refresh() }, { immediate:
     <div class="page-heading"><div><h1>{{ t('text.44d36735fde5') }}</h1><p class="muted">{{ t('text.0b7beb93f661') }}</p></div><button class="primary" @click="edit(null)">{{ t('text.3e7eecaeba23') }}</button></div>
     <p v-if="pageError" class="error" role="alert">{{ display(pageError) }}</p>
     <div class="connection-list"><p v-if="list.error" class="error" role="alert">{{ display(list.error) }} <button @click="list.retry">{{ t('text.b8784c8dd563') }}</button></p><div ref="tableScroll" class="table-scroll"><table><thead><tr><th>{{ t('text.1a3f0617d6de') }}</th><th>{{ t('text.6320b4a8722a') }}</th><th>{{ t('text.38295990e2ba') }}</th><th>{{ t('text.0267279d0704') }}</th><th>{{ t('text.ed31fbb483ee') }}</th></tr></thead><tbody>
-      <tr v-for="user in users" :key="user.id"><td>{{ display(user.username) }}</td><td>{{ display(user.enabled ? t('text.dfb802238b38') : t('text.bc5a87a757a5')) }}</td><td>{{ display(user.target_ids.map(targetName).join('、') || t('text.484d55613910')) }}</td><td>{{ display(user.tags.join('、') || t('text.484d55613910')) }}</td><td><div class="row-actions"><button :disabled="busy" @click="edit(user)">{{ t('text.e85e8aa6e889') }}</button><button :disabled="busy" @click="toggle(user)">{{ display(user.enabled ? t('text.7df5c456c765') : t('text.f4f0ead1116b')) }}</button><button :disabled="busy" class="danger-text" @click="remove(user)">{{ t('text.2f9daa828907') }}</button></div></td></tr>
+      <tr v-for="user in users" :key="user.id"><td><strong>{{ display(user.username) }}</strong></td><td><span class="status-pill" :class="{ disabled: !user.enabled }"><i></i>{{ display(user.enabled ? t('text.dfb802238b38') : t('text.bc5a87a757a5')) }}</span></td><td>{{ display(user.target_ids.map(targetName).join('、') || t('text.484d55613910')) }}</td><td>{{ display(user.tags.join('、') || t('text.484d55613910')) }}</td><td><div class="row-actions"><button :disabled="busy" @click="edit(user)">{{ t('text.e85e8aa6e889') }}</button><button :disabled="busy" @click="toggle(user)">{{ display(user.enabled ? t('text.7df5c456c765') : t('text.f4f0ead1116b')) }}</button><button :disabled="busy" class="danger-text" @click="remove(user)">{{ t('text.2f9daa828907') }}</button></div></td></tr>
     </tbody></table><p v-if="!users.length" class="empty-state">{{ t('text.8c8ac5e34c7d') }}</p></div><Pagination :label="t('text.2a054d53ac37')" v-bind="list" @change="list.change($event, tableScroll)" /></div>
     <dialog ref="dialog" class="editor-dialog" @close="form.password = ''">
       <form @submit.prevent="save">
-        <div class="dialog-heading"><h2>{{ display(selected ? t('text.02a033b76e9f') : t('text.390b7b32fa39')) }}</h2><button type="button" :aria-label="t('text.885ced9590b3')" @click="dialog?.close()">×</button></div>
+        <div class="dialog-heading"><h2>{{ display(selected ? t('text.02a033b76e9f') : t('text.390b7b32fa39')) }}</h2><button type="button" class="close-button" :aria-label="t('text.885ced9590b3')" @click="dialog?.close()">×</button></div>
         <div class="dialog-content">
           <label>{{ t('text.1a3f0617d6de') }}<input v-model="form.username" :disabled="!!selected" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,63}" autocomplete="off" /></label>
           <label>{{ display(selected ? t('text.d70928debc2e') : t('text.df387080f986')) }}<input v-model="form.password" type="password" autocomplete="new-password" :required="!selected" minlength="12" maxlength="72" :placeholder="display(selected ? t('text.046e993ec43e') : t('text.e50d90e33cb8'))" /></label>
@@ -69,5 +69,29 @@ watch(() => props.active, active => { if (active) void refresh() }, { immediate:
   </section>
 </template>
 <style scoped>
-.grant-options { display:flex; flex-wrap:wrap; gap:12px 24px; max-height:240px; overflow:auto }
+.grant-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+.grant-options .checkbox-label {
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  font-size: 12px;
+  transition: border-color var(--duration-fast) var(--ease), background-color var(--duration-fast) var(--ease);
+}
+.grant-options .checkbox-label:has(input:checked) {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
 </style>

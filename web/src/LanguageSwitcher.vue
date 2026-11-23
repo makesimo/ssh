@@ -20,5 +20,18 @@ function choose(value: 'zh-CN' | 'en') { setLocale(value); menu.value?.hidePopov
   </div>
 </template>
 <style scoped>
-.language-switcher{flex:0 0 auto}.language-trigger{font:inherit;font-size:12px;white-space:nowrap;min-height:32px}.language-menu{width:150px}
+.language-switcher {
+  flex: 0 0 auto;
+}
+
+.language-trigger {
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  min-height: 30px;
+}
+
+.language-menu {
+  width: 150px;
+}
 </style>

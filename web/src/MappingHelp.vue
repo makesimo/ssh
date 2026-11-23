@@ -18,7 +18,7 @@ defineProps<{ localSide: string; localDesktop: boolean; inline?: boolean }>()
     <dialog ref="dialog" class="mapping-help-dialog" :aria-labelledby="headingID" @cancel.stop.prevent="close" @close.stop="trigger?.focus()">
       <header class="mapping-help-heading">
         <h2 :id="headingID">{{ t('text.cb4ba40bf823') }}</h2>
-        <button type="button" :aria-label="t('text.a8c6c1c56c3d')" @click="close">×</button>
+        <button type="button" class="close-button" :aria-label="t('text.a8c6c1c56c3d')" @click="close">×</button>
       </header>
       <div class="mapping-help-content">
         <p v-if="inline">{{ t('text.4ce8108704d5') }}{{ display(localSide) }}</p>
@@ -33,18 +33,112 @@ defineProps<{ localSide: string; localDesktop: boolean; inline?: boolean }>()
 </template>
 
 <style scoped>
-.mapping-help{display:flex;flex-wrap:wrap;align-items:center;gap:6px 20px;margin:0 0 16px;color:var(--mp-muted);font-size:12px}
-.mapping-help .mapping-help-trigger{padding:0;border:0;background:transparent;color:var(--mp-text);font-size:12px}
-.mapping-help.mapping-help-inline{display:inline-flex;margin:0;vertical-align:baseline}.mapping-help-inline .mapping-help-trigger{color:#0c8b79;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
-.mapping-help-dialog{position:fixed;inset:0;margin:auto;padding:0;width:560px;max-width:calc(100vw - 32px);max-height:90vh;max-height:90dvh;border:1px solid var(--mp-border);border-radius:14px;background:var(--mp-card);color:var(--mp-text);font-size:13px;overflow:hidden}
-.mapping-help-dialog[open]{display:flex;flex-direction:column}
-.mapping-help-dialog::backdrop{background:#152e2855}
-.mapping-help-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-shrink:0;padding:18px 22px;border-bottom:1px solid var(--mp-border)}
-.mapping-help-heading h2{margin:0;font-size:18px}
-.mapping-help-heading button{padding:0 8px;border:0;background:transparent;font-size:23px}
-.mapping-help-content{padding:18px 22px;min-height:0;overflow:auto;line-height:1.7;overflow-wrap:anywhere;color:var(--mp-muted)}
-.mapping-help-content p{margin:0 0 12px}
-.mapping-help-content p:last-child{margin-bottom:0}
-.mapping-help-content strong{font-weight:500;color:var(--mp-text)}
-@media(max-width:600px){.mapping-help-heading,.mapping-help-content{padding:16px}}
+.mapping-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 0 0 14px;
+  color: var(--mp-muted, var(--text-muted));
+  font-size: 12px;
+}
+
+.mapping-help .mapping-help-trigger {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mp-text, var(--text-primary));
+  font-size: 12px;
+}
+
+.mapping-help.mapping-help-inline {
+  display: inline-flex;
+  margin: 0;
+  vertical-align: baseline;
+}
+
+.mapping-help-inline .mapping-help-trigger {
+  color: var(--accent-text, #0c796d);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.mapping-help-inline .mapping-help-trigger:hover {
+  color: var(--accent-hover, #096359);
+}
+
+.mapping-help-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  width: 560px;
+  max-width: calc(100vw - 32px);
+  max-height: 90vh;
+  max-height: 90dvh;
+  border: 1px solid var(--mp-border, var(--border-default));
+  border-radius: var(--radius-xl, 14px);
+  background: var(--mp-card, var(--bg-elevated));
+  color: var(--mp-text, var(--text-primary));
+  font-size: 13px;
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+
+.mapping-help-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.mapping-help-dialog::backdrop {
+  background: var(--backdrop, rgba(14, 28, 25, 0.45));
+  backdrop-filter: blur(4px);
+}
+
+.mapping-help-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--mp-border, var(--border-subtle));
+}
+
+.mapping-help-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mapping-help-content {
+  padding: 18px 20px;
+  min-height: 0;
+  overflow: auto;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  color: var(--mp-muted, var(--text-secondary));
+}
+
+.mapping-help-content p {
+  margin: 0 0 12px;
+}
+
+.mapping-help-content p:last-child {
+  margin-bottom: 0;
+}
+
+.mapping-help-content strong {
+  font-weight: 600;
+  color: var(--mp-text, var(--text-primary));
+}
+
+@media (max-width: 600px) {
+  .mapping-help-heading,
+  .mapping-help-content {
+    padding: 14px 16px;
+  }
+}
 </style>

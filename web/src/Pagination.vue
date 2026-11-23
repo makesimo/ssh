@@ -41,7 +41,113 @@ function submit() { const n = Number(jump.value); if (String(jump.value).trim() 
   </nav>
 </template>
 <style scoped>
-.pagination{flex-shrink:0;display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 16px;color:inherit;border-top:1px solid var(--mp-border,var(--border,#dce5e2));font-size:12px;line-height:1.5}
-.pagination-total{margin-right:auto}.pagination label,.pagination-jump,.pagination-pages{display:flex;flex-direction:row;align-items:center;gap:6px;margin:0;white-space:nowrap}.pagination button,.pagination input,.pagination select{font:inherit;color:inherit;background:transparent;border:1px solid var(--mp-border,var(--border,#a2afa980));border-radius:6px;padding:6px 9px;min-height:32px;width:auto;margin:0}.pagination input{width:64px;min-width:0}.pagination button{cursor:pointer}.pagination button[aria-current=page]{background:#0c796d;border-color:#0c796d;color:white}.pagination button:disabled,.pagination input:disabled{opacity:.45;cursor:default}.pagination :focus-visible{outline:2px solid #0c9e8e;outline-offset:2px}.pagination select option{color:#20312f;background:#fff}
-@media(max-width:600px){.pagination{gap:10px;padding:12px}.pagination-total{flex-basis:100%}.pagination-pages{flex-wrap:wrap}.pagination button{padding:6px 8px}}
+.pagination {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  color: var(--text-secondary, inherit);
+  border-top: 1px solid var(--border-subtle, var(--mp-border, #dce5e2));
+  background: var(--bg-subtle, transparent);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pagination-total {
+  margin-right: auto;
+  color: var(--text-muted, inherit);
+  font-variant-numeric: tabular-nums;
+}
+
+.pagination label,
+.pagination-jump,
+.pagination-pages {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--text-muted, inherit);
+}
+
+.pagination button,
+.pagination input,
+.pagination select {
+  font: inherit;
+  color: var(--text-primary, inherit);
+  background: var(--bg-surface, transparent);
+  border: 1px solid var(--border-default, var(--mp-border, #a2afa980));
+  border-radius: var(--radius-sm, 6px);
+  padding: 5px 9px;
+  min-height: 30px;
+  width: auto;
+  margin: 0;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.pagination input {
+  width: 60px;
+  min-width: 0;
+  text-align: center;
+}
+
+.pagination button {
+  cursor: pointer;
+  min-width: 30px;
+  justify-content: center;
+}
+
+.pagination button:hover:not(:disabled):not([aria-current="page"]) {
+  background: var(--bg-hover, transparent);
+  border-color: var(--border-strong, var(--accent, #0c796d));
+}
+
+.pagination button[aria-current="page"] {
+  background: var(--accent, #0c796d);
+  border-color: var(--accent, #0c796d);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.pagination button:disabled,
+.pagination input:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pagination :focus-visible {
+  outline: 2px solid var(--accent, #0c796d);
+  outline-offset: 2px;
+}
+
+.pagination select option {
+  color: var(--text-primary, #20312f);
+  background: var(--bg-elevated, #ffffff);
+}
+
+@media (max-width: 600px) {
+  .pagination {
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .pagination-total {
+    flex-basis: 100%;
+  }
+
+  .pagination-pages {
+    flex-wrap: wrap;
+  }
+
+  .pagination button {
+    padding: 5px 8px;
+  }
+}
 </style>

@@ -70,18 +70,123 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer) })
 </template>
 
 <style scoped>
-.version-status { position: fixed; left: 16px; bottom: 12px; z-index: 500; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-start; max-width: calc(100vw - 32px); }
-.version-status button { font-size: 12px; padding: 6px 10px; box-shadow: 0 2px 8px #0001; }
-.version-status button:disabled { opacity: 1; cursor: default; }
-.sidebar-version { position: static; margin-top: 16px; padding-top: 12px; border-top: 1px solid #82958c40; max-width: 100%; flex-direction: column; align-items: flex-start; gap: 9px; }
-.sidebar-version button { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: inherit; font-size: 11px; text-align: left; }
-.sidebar-version .current-version { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; width: 100%; min-width: 0; }
-.version-label { font-size: 11px; opacity: .8; white-space: nowrap; flex-shrink: 0; }
-.version-number { display: block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 7px; border: 1px solid #82958c30; border-radius: 5px; background: #82958c14; font-family: ui-monospace, monospace; font-size: 11px; font-weight: 600; }
-.current-version:hover .version-number { border-color: #82958c80; background: #82958c25; }
-.sidebar-version .new-version { color: var(--accent, #16887a); }
-.sidebar-version .new-version:hover { text-decoration: underline; text-underline-offset: 3px; }
-.new-version { color: var(--accent, #16887a); }
-.release-notes { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 240px; overflow-y: auto; }
-.dialog-footer a { align-self: center; }
+.version-status {
+  position: fixed;
+  left: 16px;
+  bottom: 12px;
+  z-index: 500;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  max-width: calc(100vw - 32px);
+}
+
+.version-status button {
+  font-size: 12px;
+  padding: 5px 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+.version-status button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.sidebar-version {
+  position: static;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  max-width: 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.sidebar-version button {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: 11px;
+  text-align: left;
+}
+
+.sidebar-version .current-version {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.version-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.version-number {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs, 5px);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.current-version:hover .version-number {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.sidebar-version .new-version,
+.new-version {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sidebar-version .new-version:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.release-notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  margin: 10px 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.dialog-footer a {
+  align-self: center;
+  font-weight: 600;
+}
 </style>
