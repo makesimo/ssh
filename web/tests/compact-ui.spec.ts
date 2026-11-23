@@ -53,7 +53,7 @@ for (const language of ['en','zh-CN']) {
   await expect(table.locator('thead th')).toHaveCount(6)
   await expect(table.getByRole('columnheader',{name:language==='en'?'Status / forwarding':'状态 / 映射',exact:true})).toBeVisible()
   await expect(table.getByRole('columnheader',{name:language==='en'?'Relay channel':'中转渠道',exact:true})).toBeVisible()
-  await expect(table.locator('tbody tr').first().locator('.relay-channel-list code').first()).toBeVisible()
+  await expect(table.locator('tbody tr').first().locator('.connection-channel-select')).toHaveValue('local')
   const ipSize = await table.locator('tbody tr').first().locator('.target-address').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
   const nameSize = await table.locator('tbody tr').first().locator('.target-name').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
   expect(ipSize).toBeGreaterThan(nameSize)

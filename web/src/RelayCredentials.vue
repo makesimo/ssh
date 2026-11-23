@@ -25,7 +25,7 @@ function changeEntry() { error.value = ''; note.value = ''; fallbackText.value =
 const instructions = computed(() => isServer.value ? (serverData.value ? serverInstructions(serverData.value) : '') : data.value?.credential.password && selectedEntry.value ? relayInstructions(data.value, selectedEntry.value.host, selectedEntry.value.port) : '')
 function chooseTarget(target: Target, username?: string) {
   generation++; data.value = undefined; serverData.value = undefined; error.value = ''; note.value = ''; fallbackText.value = ''
-  current.value = target; entry.value = 'local'
+  current.value = target; entry.value = 'local'; visiblePassword.value = false
   selected.value = relayOptions(target).find(item => username ? item.username === username : relayActive(item) && item.login_id === target.default_login_id)?.id
     || relayOptions(target).find(item => relayActive(item))?.id || relayOptions(target)[0]?.id || ''
 }
@@ -54,7 +54,6 @@ async function load() {
 async function show(target: Target, username?: string, selection?: string) {
   chooseTarget(target, username)
   if (selection) selected.value = selection
-  visiblePassword.value = false
   await nextTick(); dialog.value?.showModal()
   await load()
 }
@@ -67,32 +66,37 @@ async function changeSelection() {
 }
 async function copySelected(direct = false) {
   if (!direct && isServer.value && !window.confirm(display(msg('text.69ef337cc454')))) return
-  if (!await load()) {
-    if (direct) { await nextTick(); dialog.value?.showModal() }
-    return
-  }
-  if (!instructions.value) {
-    await nextTick(); dialog.value?.showModal()
+  const pending = load()
+  const token = generation
+  const loaded = await pending
+  if (token !== generation) return
+  if (!loaded || !instructions.value) {
+    if (direct || loaded) {
+      await nextTick()
+      if (token === generation) dialog.value?.showModal()
+    }
     return
   }
   const text = instructions.value
   try {
     await copyText(text, dialog.value?.open ? dialog.value : document.body)
+    if (token !== generation) return
     note.value = isServer.value ? msg('text.21f4d2db8ee2') : msg('text.10a45fceac70')
     data.value = undefined; serverData.value = undefined
     if (direct || !props.card) { emit('copied', note.value); close() }
   } catch (e) {
+    if (token !== generation) return
     error.value = e instanceof Error ? e.message : msg('text.753d8bb0da99')
     fallbackText.value = text
-    await nextTick(); dialog.value?.showModal()
+    await nextTick()
+    if (token === generation) dialog.value?.showModal()
   }
 }
-async function copyTarget(target: Target, selection?: string) {
-  if (selection?.startsWith('server:')) {
-    chooseTarget(target); selected.value = selection
-    await copySelected(true); return
-  }
-  await show(target, undefined, selection)
+async function copyTarget(target: Target, selection?: string, preferredEntry: 'local' | 'external' = 'local') {
+  chooseTarget(target)
+  if (selection) selected.value = selection
+  entry.value = preferredEntry
+  await copySelected(true)
 }
 function edit() { const target = current.value; close(); if (target) emit('edit', target) }
 onBeforeUnmount(clear)

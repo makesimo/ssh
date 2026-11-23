@@ -17,7 +17,8 @@ test('连接列表精简操作，编辑详情内确认删除，取消保留编�
     for (const name of ['连接参数', '禁用', '测试', '删除']) {
       await expect(row.getByRole('button', { name, exact: true })).toHaveCount(0)
     }
-    await expect(row.getByRole('combobox')).toBeVisible()
+    await expect(row.locator('.connection-account-select')).toBeVisible()
+    await expect(row.locator('.connection-channel-select')).toBeVisible()
     await page.screenshot({ path: 'test-results/compact-list-light.png' })
     await page.getByRole('button', { name: /切换黑色主题/ }).click()
     await page.screenshot({ path: 'test-results/compact-list-dark.png' })

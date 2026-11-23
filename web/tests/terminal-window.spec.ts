@@ -85,7 +85,7 @@ test('所选中转与服务器账号使用对应密码和私钥连接', async ({
   await page.reload()
   const row=page.getByRole('row').filter({hasText:'选定账号终端验收'})
   for(const [selection,user] of [['ubuntu-relay','ubuntu'],['root-relay','root'],['server:root-login','root']]) {
-   await row.getByRole('combobox').selectOption(selection)
+   await row.locator('.connection-account-select').selectOption(selection)
    const opened=page.waitForEvent('popup')
    await row.getByRole('button',{name:'连接终端',exact:true}).click()
    const popup=await opened

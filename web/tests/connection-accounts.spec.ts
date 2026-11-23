@@ -8,8 +8,10 @@ test('列表选择账号与入口后复制，来源位于账号上方，右侧�
  await page.getByLabel('管理员密码').fill(fixture.admin_password)
  await page.getByRole('button', { name: '进入中转台' }).click()
  const row = page.getByRole('row').filter({ hasText: fixture.target.name })
- const choose = row.getByRole('combobox')
+ const choose = row.locator('.connection-account-select')
+ const channel = row.locator('.connection-channel-select')
  await expect(choose.locator('optgroup')).toHaveCount(0)
+ await expect(channel).toHaveValue('local')
  await expect(row.locator('.target-address')).not.toContainText('@')
  const source = (await row.locator('.source-preview').boundingBox())!
  const account = (await choose.boundingBox())!
@@ -20,20 +22,15 @@ test('列表选择账号与入口后复制，来源位于账号上方，右侧�
  ]) {
    await choose.selectOption(selection)
    await row.getByRole('button', { name: label, exact: true }).click()
-   if (selection === 'default') {
-     const dialog = page.getByRole('dialog', { name: '中转连接参数', exact: true })
-     await expect(dialog.getByLabel('访问入口')).toHaveValue('local')
-     await dialog.getByRole('button', { name: '复制连接信息', exact: true }).click()
-   }
-   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain(password)
-   expect(await page.evaluate(() => navigator.clipboard.readText())).not.toContain(other)
+   await expect.poll(async () => (await page.evaluate(() => navigator.clipboard.readText())).includes(password)).toBe(true)
+   expect((await page.evaluate(() => navigator.clipboard.readText())).includes(other), 'Clipboard excludes the other password').toBe(false)
    await expect(page.locator('dialog[open]')).toHaveCount(0)
    await expect(page.locator('.copy-toast')).toBeVisible()
    await expect(page.locator('.notice').filter({ hasText: '已复制' })).toHaveCount(0)
    if (selection === 'default') {
      const copied = await page.evaluate(() => navigator.clipboard.readText())
      const access = await (await page.request.post(`/api/targets/${fixture.target.id}/relays/default/credentials`, {data:{}})).json()
-     expect(copied).toBe(`目标：${fixture.target.name}（${fixture.target.user}@${fixture.target.host}:${fixture.target.port}）\n连接：ssh -p ${access.ssh_port} ${access.credential.username}@${access.ssh_host || '127.0.0.1'}\n密码：${password}\n凭证有效期：永久有效`)
+     expect(copied === `目标：${fixture.target.name}（${fixture.target.user}@${fixture.target.host}:${fixture.target.port}）\n连接：ssh -p ${access.ssh_port} ${access.credential.username}@${access.ssh_host || '127.0.0.1'}\n密码：${password}\n凭证有效期：永久有效`, 'Clipboard matches the connection information').toBe(true)
    }
  }
  await row.getByRole('button', { name: '笔记', exact: true }).click()

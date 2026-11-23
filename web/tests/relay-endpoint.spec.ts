@@ -109,28 +109,49 @@ test('本机与内网共用入口，复制前选择入口并使用各自地址�
     await settings.getByRole('button', { name: '保存', exact: true }).click()
     await expect(settings.getByRole('status')).toContainText('已保存')
     await settings.getByRole('button', { name: '关闭', exact: true }).click()
-    await expect(row.locator('.relay-channel-cell')).toContainText(`10.20.30.40:${sshPort}`)
-    await expect(row.locator('.relay-channel-cell')).toContainText('ssh.example.com:443')
+    const channel = row.locator('.connection-channel-select')
+    await expect(channel.locator('option[value=local]')).toContainText(`10.20.30.40:${sshPort}`)
+    await expect(channel.locator('option[value=external]')).toContainText('ssh.example.com:443')
     await page.reload()
-    await expect(row.locator('.relay-channel-cell')).toContainText(`10.20.30.40:${sshPort}`)
-    await expect(row.locator('.relay-channel-cell')).toContainText('ssh.example.com:443')
+    await expect(channel.locator('option[value=local]')).toContainText(`10.20.30.40:${sshPort}`)
+    await expect(channel.locator('option[value=external]')).toContainText('ssh.example.com:443')
     await page.getByRole('button', { name: '中转访问设置', exact: true }).click()
     await expect(settings.getByLabel('本机 / 内网地址', { exact: true })).toHaveValue('10.20.30.40')
     await settings.getByRole('button', { name: '关闭', exact: true }).click()
     await page.evaluate(() => navigator.clipboard.writeText('entry-selection-pending'))
+    const commandLine = () => page.evaluate(async () => (await navigator.clipboard.readText()).split('\n')[1] || '')
     for (const entry of ['local', 'external']) {
+      await channel.selectOption(entry)
       await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
-      await expect(details.getByLabel('访问入口')).toHaveValue('local')
-      await details.getByLabel('访问入口').selectOption(entry)
+      await expect(details).not.toBeVisible()
       const destination = entry === 'local' ? '10.20.30.40' : 'ssh.example.com'
       const port = entry === 'local' ? sshPort : '443'
-      await expect(details.getByLabel('SSH 命令')).toHaveValue(`ssh -p ${port} ${fixture.target.relay_user}@${destination}`)
-      if (entry === 'local') expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('entry-selection-pending')
-      await details.getByRole('button', { name: '复制连接信息', exact: true }).click()
-      await expect(details).not.toBeVisible()
-      expect((await page.evaluate(() => navigator.clipboard.readText())).split('\n')[1]).toBe(`连接：ssh -p ${port} ${fixture.target.relay_user}@${destination}`)
+      await expect.poll(commandLine).toBe(`连接：ssh -p ${port} ${fixture.target.relay_user}@${destination}`)
     }
-    // Both languages, both themes, and narrow screens keep the entry and copy action usable.
+    const credentials = '**/api/targets/*/relays/*/credentials'
+    let releaseFirst = () => {}
+    const holdFirst = new Promise<void>(resolve => { releaseFirst = resolve })
+    await page.route(credentials, async route => {
+      const response = await route.fetch()
+      await holdFirst
+      await route.fulfill({ response })
+    }, { times: 1 })
+    try {
+      await page.evaluate(() => navigator.clipboard.writeText('copy-pending'))
+      await channel.selectOption('local')
+      const first = page.waitForRequest(credentials)
+      await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
+      const request = await first
+      await channel.selectOption('external')
+      await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
+      await expect.poll(commandLine).toBe(`连接：ssh -p 443 ${fixture.target.relay_user}@ssh.example.com`)
+      releaseFirst()
+      await (await request.response())?.finished()
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+      await expect(details).not.toBeVisible()
+      await expect.poll(commandLine).toBe(`连接：ssh -p 443 ${fixture.target.relay_user}@ssh.example.com`)
+    } finally { releaseFirst() }
+    // Both languages, both themes, and narrow screens keep the channel selector and direct copy usable.
     for (const language of ['zh-CN', 'en']) {
       for (const theme of ['light', 'dark']) {
         await page.setViewportSize({ width: 1440, height: 1000 })
@@ -141,50 +162,47 @@ test('本机与内网共用入口，复制前选择入口并使用各自地址�
         await page.goto('/?lang=' + language)
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
         const copyLabel = language === 'en' ? 'Copy connection info' : '复制连接信息'
-        const entryLabel = language === 'en' ? 'Access entry' : '访问入口'
-        await row.getByRole('button', { name: copyLabel, exact: true }).focus()
-        await page.keyboard.press('Enter')
-        const dialog = page.locator('.relay-access-dialog')
-        await expect(dialog.getByLabel(entryLabel)).toBeEnabled()
-        await dialog.getByLabel(entryLabel).focus()
-        await page.keyboard.press('ArrowDown')
-        await page.keyboard.press('Enter')
-        await expect(dialog.getByLabel(entryLabel)).toHaveValue('external')
+        await expect(channel).toBeEnabled()
+        await channel.selectOption('external')
+        await expect(channel).toHaveValue('external')
+        if (language === 'en') {
+          await expect(channel.locator('option[value=local]')).toContainText('LAN · 10.20.30.40:' + sshPort)
+          await expect(channel.locator('option[value=external]')).toContainText('Ext · ssh.example.com:443')
+        }
+        await row.getByRole('button', { name: copyLabel, exact: true }).click()
+        await expect(page.locator('.copy-toast')).toBeVisible()
+        await expect(details).not.toBeVisible()
+        await page.screenshot({ path: testInfo.outputPath(`relay-entry-${language}-${theme}.png`) })
         for (const width of [390, 320]) {
           await page.setViewportSize({ width, height: 844 })
-          await expect(dialog.getByLabel(entryLabel)).toBeInViewport()
-          await expect(dialog.getByRole('button', { name: copyLabel, exact: true })).toBeInViewport()
-          const box = (await dialog.boundingBox())!
-          expect(box.x).toBeGreaterThanOrEqual(0)
-          expect(box.x + box.width).toBeLessThanOrEqual(width)
-          if (language === 'en') {
-            await expect(dialog.getByLabel(entryLabel)).toHaveText('Local / LANExternal')
-            await expect(dialog.locator('.hint').first()).not.toContainText(/[\u4e00-\u9fff]/)
-          }
-          await page.screenshot({ path: testInfo.outputPath(`relay-entry-${language}-${theme}-${width}.png`) })
+          await channel.scrollIntoViewIfNeeded()
+          await channel.focus()
+          await expect(channel).toBeFocused()
+          await expect(channel).toBeInViewport()
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
         }
-        await page.keyboard.press('Escape')
       }
     }
     await page.goto('/?lang=zh-CN')
     await page.setViewportSize({ width: 1440, height: 1000 })
-    await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
-    await details.getByLabel('访问入口').selectOption('external')
+    await channel.selectOption('external')
     await page.evaluate(() => navigator.clipboard.writeText('entry-removed-pending'))
     const cleared = await page.request.put('/api/relay-endpoint', { data: { host: '', port: 0 } })
     expect(cleared.ok()).toBe(true)
-    await details.getByRole('button', { name: '复制连接信息', exact: true }).click()
+    await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
     await expect(details.getByRole('alert')).toContainText('所选入口未配置或已被移除')
     await expect(details.getByRole('button', { name: '复制连接信息', exact: true })).toBeDisabled()
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('entry-removed-pending')
+    expect(await page.evaluate(async () => (await navigator.clipboard.readText()) === 'entry-removed-pending')).toBe(true)
     await details.getByLabel('访问入口').selectOption('local')
     await expect(details.getByRole('button', { name: '复制连接信息', exact: true })).toBeEnabled()
     await page.goto('/?lang=zh-CN')
     await page.setViewportSize({ width: 1440, height: 1000 })
+    await expect(channel).toHaveValue('local')
+    await expect(channel.locator('option[value=external]')).toHaveAttribute('disabled', '')
+    await expect(row.getByRole('button', { name: '外网需配置中转访问', exact: true })).toBeVisible()
     await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
-    await expect(details.getByLabel('访问入口').locator('option')).toHaveCount(2)
-    await expect(details.getByLabel('访问入口').locator('option[value=external]')).toBeDisabled()
-    await expect(details.getByLabel('SSH 命令')).toHaveValue(`ssh -p ${sshPort} ${fixture.target.relay_user}@127.0.0.1`)
+    await expect.poll(commandLine).toBe(`连接：ssh -p ${sshPort} ${fixture.target.relay_user}@127.0.0.1`)
+    await expect(details).not.toBeVisible()
   } finally {
     await page.request.put('/api/relay-endpoint', { data: original })
   }

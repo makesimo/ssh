@@ -1201,6 +1201,8 @@
   "relayEntry.shortLocal": "LAN",
   "relayEntry.shortExternal": "Ext",
   "relayEntry.unconfigured": "Not set",
+  "relayEntry.configureExternal": "Configure external relay",
+  "relayEntry.selectChannel": " relay channel",
   "relayEntry.localHost": "Local / LAN address",
   "relayEntry.localPlaceholder": "Leave blank to use the current hostname or IP",
   "relayEntry.localHint": "Local and LAN access share this entry and use the actual SSH listener port. To share it with LAN devices, enter the LAN IP of the computer running SSH Gateway. When blank, desktop mode uses its connection address and web mode uses the current hostname.",

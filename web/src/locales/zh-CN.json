@@ -1201,6 +1201,8 @@
   "relayEntry.shortLocal": "内网",
   "relayEntry.shortExternal": "外网",
   "relayEntry.unconfigured": "未配置",
+  "relayEntry.configureExternal": "外网需配置中转访问",
+  "relayEntry.selectChannel": " 中转渠道",
   "relayEntry.localHost": "本机 / 内网地址",
   "relayEntry.localPlaceholder": "留空使用当前访问的主机名或 IP",
   "relayEntry.localHint": "本机与内网共用此入口，端口使用实际 SSH 监听端口。需要给内网设备使用时，填写运行 SSH Gateway 的电脑的内网 IP；留空时，桌面端使用连接地址，网页端使用当前主机名。",
