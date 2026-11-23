@@ -140,26 +140,26 @@ defineExpose({ show, refresh, counts })
 </template>
 <style>
 .mapping-ui {
-  --mp-bg: var(--bg-subtle, #f7faf9);
+  --mp-bg: var(--bg-subtle, #f8f9fc);
   --mp-card: var(--bg-surface, #ffffff);
-  --mp-text: var(--text-primary, #162422);
-  --mp-muted: var(--text-muted, #6c807b);
-  --mp-border: var(--border-subtle, #e6eeea);
-  --mp-border-strong: var(--border-default, #d5e0dc);
-  --mp-tint: var(--accent-soft, #e6f5f1);
+  --mp-text: var(--text-primary, #0f172a);
+  --mp-muted: var(--text-muted, #64748b);
+  --mp-border: var(--border-subtle, #e6e9f2);
+  --mp-border-strong: var(--border-default, #d5dbe8);
+  --mp-tint: var(--accent-soft, #eef2ff);
   color: var(--mp-text);
   font-size: 13px;
   line-height: 1.55;
 }
 
 .mapping-ui[data-theme='dark'] {
-  --mp-bg: #182529;
-  --mp-card: #141f22;
-  --mp-text: #e4eeec;
-  --mp-muted: #849c97;
-  --mp-border: #203034;
-  --mp-border-strong: #2d4247;
-  --mp-tint: #173733;
+  --mp-bg: #151a27;
+  --mp-card: #111520;
+  --mp-text: #f1f5f9;
+  --mp-muted: #76859f;
+  --mp-border: #1e2536;
+  --mp-border-strong: #293247;
+  --mp-tint: #1a2448;
 }
 
 .mapping-ui button,
@@ -169,7 +169,7 @@ defineExpose({ show, refresh, counts })
   color: var(--mp-text);
   background: var(--mp-card);
   border: 1px solid var(--mp-border-strong);
-  border-radius: var(--radius-sm, 7px);
+  border-radius: var(--radius-sm, 8px);
   padding: 7px 11px;
   transition:
     background-color 140ms cubic-bezier(0.2, 0, 0, 1),
@@ -178,20 +178,20 @@ defineExpose({ show, refresh, counts })
 }
 
 .mapping-ui button:hover:not(:disabled) {
-  background: var(--bg-hover, #edf4f1);
-  border-color: var(--border-strong, #b6c9c2);
+  background: var(--bg-hover, #eef1fa);
+  border-color: var(--border-strong, #b6c0d4);
 }
 
 .mapping-ui button.primary {
   color: #ffffff;
-  background: var(--accent, #0c796d);
-  border-color: var(--accent, #0c796d);
+  background: var(--accent, #3b5bfd);
+  border-color: var(--accent, #3b5bfd);
   font-weight: 600;
 }
 
 .mapping-ui button.primary:hover:not(:disabled) {
-  background: var(--accent-hover, #096359);
-  border-color: var(--accent-hover, #096359);
+  background: var(--accent-hover, #2d4be8);
+  border-color: var(--accent-hover, #2d4be8);
 }
 
 .mapping-ui button:disabled {

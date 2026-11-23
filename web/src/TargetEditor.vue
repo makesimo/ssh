@@ -241,16 +241,16 @@ defineExpose({ show, close })
 
 <style scoped>
 .target-editor {
-  --editor-surface: var(--bg-subtle, #f7faf9);
+  --editor-surface: var(--bg-subtle, #f8f9fc);
   --editor-panel: var(--bg-surface, #ffffff);
-  --editor-line: var(--border-subtle, #e6eeea);
-  --editor-line-strong: var(--border-default, #d5e0dc);
-  --editor-accent: var(--accent, #0c796d);
-  --editor-accent-soft: var(--accent-soft, #e6f5f1);
-  --editor-accent-line: var(--accent-border, #9bd0c2);
-  --editor-strong: var(--accent-text, #0a685e);
-  width: min(960px, calc(100vw - 32px));
-  max-height: min(820px, calc(100dvh - 40px));
+  --editor-line: var(--border-subtle, #e6e9f2);
+  --editor-line-strong: var(--border-default, #d5dbe8);
+  --editor-accent: var(--accent, #3b5bfd);
+  --editor-accent-soft: var(--accent-soft, #eef2ff);
+  --editor-accent-line: var(--accent-border, #c0cdfd);
+  --editor-strong: var(--accent-text, #2e4be0);
+  width: min(980px, calc(100vw - 32px));
+  max-height: min(840px, calc(100dvh - 40px));
   overflow: hidden;
 }
 
@@ -758,7 +758,7 @@ defineExpose({ show, close })
   padding: 12px 22px;
   background: var(--editor-panel);
   border-top: 1px solid var(--editor-line);
-  box-shadow: 0 -4px 16px rgba(15, 36, 32, 0.04);
+  box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.04);
 }
 
 .target-editor-footer .error {

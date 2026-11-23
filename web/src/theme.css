@@ -27,9 +27,9 @@
 
 :root[data-theme='dark'] .login-page {
   background-image:
-    radial-gradient(ellipse 80% 55% at 22% 14%, rgba(19, 148, 133, 0.16), transparent 65%),
-    radial-gradient(ellipse 60% 45% at 85% 85%, rgba(19, 148, 133, 0.11), transparent 60%),
-    radial-gradient(rgba(132, 156, 151, 0.14) 1px, transparent 1px);
+    radial-gradient(ellipse 75% 50% at 18% 12%, rgba(99, 102, 241, 0.20), transparent 65%),
+    radial-gradient(ellipse 65% 48% at 86% 84%, rgba(37, 99, 235, 0.14), transparent 60%),
+    radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
 }
 
 :root[data-theme='dark'] dialog {
@@ -37,5 +37,5 @@
 }
 
 :root[data-theme='dark'] .login-card {
-  box-shadow: var(--shadow-md), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  box-shadow: var(--shadow-md), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }

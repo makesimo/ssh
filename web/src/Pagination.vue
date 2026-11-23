@@ -106,12 +106,12 @@ function submit() { const n = Number(jump.value); if (String(jump.value).trim() 
 
 .pagination button:hover:not(:disabled):not([aria-current="page"]) {
   background: var(--bg-hover, transparent);
-  border-color: var(--border-strong, var(--accent, #0c796d));
+  border-color: var(--border-strong, var(--accent, #3b5bfd));
 }
 
 .pagination button[aria-current="page"] {
-  background: var(--accent, #0c796d);
-  border-color: var(--accent, #0c796d);
+  background: var(--accent, #3b5bfd);
+  border-color: var(--accent, #3b5bfd);
   color: #ffffff;
   font-weight: 600;
 }
@@ -123,7 +123,7 @@ function submit() { const n = Number(jump.value); if (String(jump.value).trim() 
 }
 
 .pagination :focus-visible {
-  outline: 2px solid var(--accent, #0c796d);
+  outline: 2px solid var(--accent, #3b5bfd);
   outline-offset: 2px;
 }
 

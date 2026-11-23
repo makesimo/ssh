@@ -378,32 +378,32 @@ label {
   align-items: center;
   flex-direction: column;
   justify-content: center;
-  padding: 72px 24px 32px;
+  padding: 72px 28px 36px;
   background-color: var(--bg-canvas);
   background-image:
-    radial-gradient(ellipse 80% 55% at 22% 14%, rgba(12, 121, 109, 0.11), transparent 65%),
-    radial-gradient(ellipse 60% 45% at 85% 85%, rgba(14, 138, 124, 0.08), transparent 60%),
+    radial-gradient(ellipse 75% 50% at 18% 12%, rgba(79, 70, 229, 0.11), transparent 65%),
+    radial-gradient(ellipse 60% 45% at 86% 84%, rgba(37, 99, 235, 0.08), transparent 60%),
     radial-gradient(var(--border-subtle) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 24px 24px;
 }
 
 .login-brand {
-  width: min(1100px, 100%);
+  width: min(1140px, 100%);
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--text-primary);
-  margin-bottom: 34px;
+  margin-bottom: 36px;
 }
 
 .login-layout {
-  width: min(1100px, 100%);
+  width: min(1140px, 100%);
   display: grid;
-  grid-template-columns: minmax(0, 1.38fr) minmax(330px, 1fr);
-  gap: 56px;
+  grid-template-columns: minmax(0, 1.32fr) minmax(360px, 1fr);
+  gap: 64px;
   align-items: center;
 }
 
@@ -412,16 +412,19 @@ label {
 }
 
 .login-intro h1 {
-  font-size: clamp(30px, 3.2vw, 44px);
+  font-size: clamp(32px, 3.4vw, 46px);
   font-weight: 750;
-  line-height: 1.24;
-  margin-bottom: 18px;
-  letter-spacing: -0.03em;
+  line-height: 1.22;
+  margin-bottom: 20px;
+  letter-spacing: -0.035em;
 }
 
 .login-intro em {
   font-style: normal;
-  color: var(--accent-text);
+  background: var(--accent-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .intro-lead {
@@ -519,10 +522,11 @@ label {
 }
 
 .login-card {
-  width: min(440px, calc(100vw - 40px));
-  padding: 32px;
+  width: min(448px, calc(100vw - 40px));
+  padding: 36px;
   background: var(--bg-surface);
   border: 1px solid var(--border-default);
+  border-top: 3px solid var(--accent);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
 }
@@ -670,7 +674,7 @@ label {
   border-color: var(--accent-border);
   color: var(--accent-text);
   font-weight: 650;
-  box-shadow: var(--shadow-xs);
+  box-shadow: inset 3px 0 0 var(--accent), var(--shadow-xs);
 }
 
 .nav-count {
@@ -728,10 +732,10 @@ label {
   display: inline-block;
   width: 7px;
   height: 7px;
-  background: #17a373;
+  background: #0ea5e9;
   border-radius: 50%;
   margin-right: 7px;
-  box-shadow: 0 0 0 3px rgba(23, 163, 115, 0.18);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.20);
 }
 
 /* Workspace & Topbar */

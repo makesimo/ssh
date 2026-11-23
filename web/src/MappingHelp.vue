@@ -58,7 +58,7 @@ defineProps<{ localSide: string; localDesktop: boolean; inline?: boolean }>()
 }
 
 .mapping-help-inline .mapping-help-trigger {
-  color: var(--accent-text, #0c796d);
+  color: var(--accent-text, #2e4be0);
   font-weight: 500;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -66,7 +66,7 @@ defineProps<{ localSide: string; localDesktop: boolean; inline?: boolean }>()
 }
 
 .mapping-help-inline .mapping-help-trigger:hover {
-  color: var(--accent-hover, #096359);
+  color: var(--accent-hover, #2d4be8);
 }
 
 .mapping-help-dialog {
@@ -93,7 +93,7 @@ defineProps<{ localSide: string; localDesktop: boolean; inline?: boolean }>()
 }
 
 .mapping-help-dialog::backdrop {
-  background: var(--backdrop, rgba(14, 28, 25, 0.45));
+  background: var(--bg-backdrop, rgba(15, 23, 42, 0.48));
   backdrop-filter: blur(4px);
 }
 

@@ -81,13 +81,13 @@ defineExpose({show})
 }
 
 .diagnostic-steps li.passed {
-  border-color: rgba(20, 120, 82, 0.28);
-  background: rgba(20, 120, 82, 0.06);
+  border-color: rgba(2, 132, 199, 0.28);
+  background: rgba(2, 132, 199, 0.06);
 }
 
 .diagnostic-steps li.failed {
-  border-color: rgba(189, 53, 53, 0.35);
-  background: rgba(189, 53, 53, 0.08);
+  border-color: rgba(225, 29, 72, 0.32);
+  background: rgba(225, 29, 72, 0.07);
 }
 
 .diagnostic-badge {
@@ -97,17 +97,17 @@ defineExpose({show})
   border-radius: 9999px;
   font-size: 11px;
   font-weight: 600;
-  background: rgba(108, 128, 123, 0.14);
+  background: rgba(100, 116, 139, 0.14);
 }
 
 .diagnostic-steps li.passed .diagnostic-badge {
-  color: #147852;
-  background: rgba(20, 120, 82, 0.14);
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.14);
 }
 
 .diagnostic-steps li.failed .diagnostic-badge {
-  color: #bd3535;
-  background: rgba(189, 53, 53, 0.16);
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.14);
 }
 
 .diagnostic-steps small {
@@ -144,13 +144,13 @@ defineExpose({show})
 }
 
 :global(.machine-page[data-theme='dark'] .diagnostic-dialog .diagnostic-steps li.passed .diagnostic-badge) {
-  color: #7de4ba;
-  background: rgba(34, 184, 166, 0.22);
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.20);
 }
 
 :global(.machine-page[data-theme='dark'] .diagnostic-dialog .diagnostic-steps li.failed .diagnostic-badge) {
-  color: #ffa29a;
-  background: rgba(212, 75, 90, 0.26);
+  color: #fda4af;
+  background: rgba(225, 29, 72, 0.24);
 }
 
 :global(.machine-page[data-theme='dark'] .diagnostic-dialog :is(.hint, .diagnostic-steps small)) {

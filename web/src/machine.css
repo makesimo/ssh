@@ -1,40 +1,41 @@
 /* ==========================================================================
-   Machine Workspace & Shortcut Manager Styles (Unified Emerald-Teal IDE Theme)
+   Machine Workspace & Shortcut Manager Styles (Obsidian Slate & Cobalt-Indigo)
    ========================================================================== */
 
 .shortcut-manager-host {
   --surface: var(--bg-surface, #ffffff);
-  --subtle: var(--bg-subtle, #f7faf9);
-  --text: var(--text-primary, #162422);
-  --muted: var(--text-muted, #6c807b);
-  --border: var(--border-default, #d5e0dc);
-  --accent: #0c796d;
-  --accent-hover: #096359;
-  --selected: var(--accent-soft, #e6f5f1);
+  --subtle: var(--bg-subtle, #f8f9fc);
+  --text: var(--text-primary, #0f172a);
+  --muted: var(--text-muted, #64748b);
+  --border: var(--border-default, #d5dbe8);
+  --accent: #3b5bfd;
+  --accent-hover: #2d4be8;
+  --selected: var(--accent-soft, #eef2ff);
 }
 
 :root[data-theme='dark'] .shortcut-manager-host {
-  --surface: #141f22;
-  --subtle: #182529;
-  --text: #e4eeec;
-  --muted: #849c97;
-  --border: #2d4247;
-  --accent: #139485;
-  --selected: #173733;
+  --surface: #111520;
+  --subtle: #151a27;
+  --text: #f1f5f9;
+  --muted: #76859f;
+  --border: #293247;
+  --accent: #4c6ef5;
+  --accent-hover: #5c7cfa;
+  --selected: #1a2448;
 }
 
 .machine-page {
-  --page: #edf2f1;
+  --page: #f0f2f8;
   --surface: #ffffff;
-  --subtle: #f6faf8;
-  --tabs: #e9f0ee;
-  --text: #182725;
-  --muted: #687d78;
-  --border: #d7e2de;
-  --accent: #0c796d;
-  --accent-hover: #096359;
-  --selected: #e2f2ec;
-  --tree-hover: #e7f1ee;
+  --subtle: #f7f8fc;
+  --tabs: #eceff7;
+  --text: #0f172a;
+  --muted: #64748b;
+  --border: #d5dbe8;
+  --accent: #3b5bfd;
+  --accent-hover: #2d4be8;
+  --selected: #e8eeff;
+  --tree-hover: #edf1fa;
   position: fixed;
   inset: 0;
   z-index: 40;
@@ -47,17 +48,17 @@
 }
 
 .machine-page[data-theme='dark'] {
-  --page: #0b1214;
-  --surface: #131d20;
-  --subtle: #10181b;
-  --tabs: #172428;
-  --text: #e2ecea;
-  --muted: #859d98;
-  --border: #25373c;
-  --accent: #22b8a6;
-  --accent-hover: #2dd4bf;
-  --selected: #173834;
-  --tree-hover: #1b2c30;
+  --page: #090b10;
+  --surface: #111520;
+  --subtle: #0e121c;
+  --tabs: #151b2a;
+  --text: #f1f5f9;
+  --muted: #76859f;
+  --border: #252e42;
+  --accent: #6c87ff;
+  --accent-hover: #839bff;
+  --selected: #1b2750;
+  --tree-hover: #192136;
   color-scheme: dark;
 }
 
@@ -109,14 +110,14 @@
 }
 
 .machine-page[data-theme='dark'] .primary {
-  background: #139485;
-  border-color: #139485;
+  background: #4c6ef5;
+  border-color: #4c6ef5;
   color: #ffffff;
 }
 
 .machine-page[data-theme='dark'] .primary:hover:not(:disabled) {
-  background: #17aa99;
-  border-color: #17aa99;
+  background: #5c7cfa;
+  border-color: #5c7cfa;
 }
 
 .machine-page .danger-text {
@@ -216,15 +217,15 @@
 }
 
 .machine-page .online {
-  color: #158864;
-  background: rgba(21, 136, 100, 0.1);
-  border-color: rgba(21, 136, 100, 0.25);
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.10);
+  border-color: rgba(2, 132, 199, 0.24);
 }
 
 .machine-page[data-theme='dark'] .online {
-  color: #6ee7b7;
-  background: rgba(34, 184, 166, 0.14);
-  border-color: rgba(34, 184, 166, 0.32);
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.32);
 }
 
 .machine-header nav {
@@ -657,7 +658,7 @@
 
 .file-tab:not(.active):hover,
 .terminal-tab:not(.active):hover {
-  background: rgba(12, 121, 109, 0.08);
+  background: rgba(59, 91, 253, 0.08);
 }
 
 .file-tab.active,
@@ -842,8 +843,8 @@
 }
 
 .terminal-tab i.online {
-  background: #17a373;
-  box-shadow: 0 0 0 2px rgba(23, 163, 115, 0.22);
+  background: #0ea5e9;
+  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.24);
 }
 
 /* Preserve exact terminal background colors verified by tests */
@@ -1074,8 +1075,8 @@
 .enabled-badge {
   font-size: 11px;
   font-weight: 600;
-  color: #158864;
-  background: rgba(21, 136, 100, 0.12);
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.12);
   border-radius: 9999px;
   padding: 2px 8px;
 }
@@ -1313,8 +1314,8 @@
 }
 
 .shortcut-name-col { width: 150px; }
-.shortcut-scope-col { width: 210px; }
-.shortcut-actions-col { width: 100px; }
+.shortcut-scope-col { width: 200px; }
+.shortcut-actions-col { width: 126px; }
 
 .shortcut-table th {
   position: sticky;
@@ -1347,11 +1348,18 @@
 }
 
 .shortcut-table .shortcut-row-actions {
-  padding: 2px 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  overflow: visible;
 }
 
+#app .shortcut-table .shortcut-row-actions button,
 .shortcut-row-actions button {
-  padding: 3px 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  min-height: 26px;
 }
 
 .shortcut-table .shortcut-no-results {

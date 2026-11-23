@@ -152,18 +152,18 @@ defineExpose({ show, close, copyTarget })
 
 .relay-access-card[data-theme='dark'],
 .relay-access-dialog[data-theme='dark'] {
-  --relay-bg: #141f22;
-  --relay-subtle: #182529;
-  --relay-text: #e4eeec;
-  --relay-border: #2d4247;
-  --relay-muted: #849c97;
+  --relay-bg: #111520;
+  --relay-subtle: #151a27;
+  --relay-text: #f1f5f9;
+  --relay-border: #293247;
+  --relay-muted: #76859f;
   color-scheme: dark;
 }
 
 .relay-access-card {
   padding: 16px;
-  border: 1px solid var(--accent-border, #9bd0c2);
-  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--accent-border, #c0cdfd);
+  border-radius: var(--radius-md, 12px);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -221,17 +221,17 @@ defineExpose({ show, close, copyTarget })
 
 .relay-access-card .relay-copy-button,
 .relay-access-dialog .relay-copy-button {
-  background: var(--accent, #0c796d) !important;
+  background: var(--accent, #3b5bfd) !important;
   color: #ffffff !important;
-  border: 1px solid var(--accent, #0c796d) !important;
+  border: 1px solid var(--accent, #3b5bfd) !important;
   font-weight: 600;
   padding: 8px 14px;
 }
 
 .relay-access-card .relay-copy-button:hover:not(:disabled),
 .relay-access-dialog .relay-copy-button:hover:not(:disabled) {
-  background: var(--accent-hover, #096359) !important;
-  border-color: var(--accent-hover, #096359) !important;
+  background: var(--accent-hover, #2d4be8) !important;
+  border-color: var(--accent-hover, #2d4be8) !important;
 }
 
 .relay-access-card .relay-copy-button {

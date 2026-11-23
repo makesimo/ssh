@@ -1,36 +1,38 @@
-/* Compact Density & Responsive Layout Guarantees */
+/* Layout Proportions, Sizing & Responsive Guarantees */
 #app {
-  font-size: 13px;
+  font-size: 13.5px;
 }
 
 #app :is(.app-layout, .login-page) :is(button, input, select) {
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 #app :is(.app-layout, .login-page) button {
-  padding: 5px 10px;
+  padding: 6px 12px;
 }
 
 #app :is(.app-layout, .login-page) :is(input:not([type=checkbox]):not([type=radio]), select) {
-  padding: 6px 9px;
-  min-height: 30px;
+  padding: 7px 11px;
+  min-height: 32px;
 }
 
 #app :is(.app-layout, .login-page) textarea {
-  padding: 7px 10px;
-  font-size: 12px;
+  padding: 8px 11px;
+  font-size: 12.5px;
 }
 
 #app .content {
-  padding: 14px 18px 18px;
+  max-width: 1520px;
+  padding: 18px 26px 24px;
 }
 
+/* Seamless 48px Topbar (aligns pixel-exact with sidebar brand header) */
 #app .topbar {
   height: auto;
-  min-height: 44px;
-  padding: 5px 16px;
-  gap: 8px;
-  font-size: 12px;
+  min-height: 48px;
+  padding: 6px 22px;
+  gap: 10px;
+  font-size: 12.5px;
 }
 
 #app .topbar > span {
@@ -41,7 +43,7 @@
 
 #app .admin-menu {
   flex: 0 1 auto;
-  gap: 6px;
+  gap: 8px;
 }
 
 #app .admin-menu .language-theme-controls {
@@ -50,35 +52,40 @@
 }
 
 #app .avatar {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   font-size: 11px;
 }
 
 #app .page-heading {
-  gap: 10px;
-  margin-bottom: 11px;
+  gap: 12px;
+  margin-bottom: 14px;
 }
 
 #app .page-heading h1 {
-  font-size: 20px;
-  line-height: 1.3;
-  margin-bottom: 2px;
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  margin-bottom: 3px;
 }
 
 #app .page-heading .muted {
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 12.5px;
+  line-height: 1.45;
 }
 
 #app .page-heading-actions {
-  gap: 7px;
+  gap: 8px;
 }
 
-/* Compact Stats Strip (keeps cards <= 55px on desktop, <= 65px across viewports) */
+#app .page-heading-actions button {
+  padding: 7px 14px;
+}
+
+/* KPI Stats Strip (sleek left-accent cards, <= 55px desktop, <= 65px narrow) */
 #app .stats {
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 12px;
   align-items: stretch;
 }
 
@@ -86,27 +93,38 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px 8px;
-  padding: 6px 12px;
-  border-radius: var(--radius-sm);
+  justify-content: space-between;
+  gap: 2px 10px;
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  box-shadow: inset 3px 0 0 var(--accent), var(--shadow-xs);
   min-width: 0;
 }
 
+#app .stats .stat-card:nth-child(2) {
+  box-shadow: inset 3px 0 0 #0ea5e9, var(--shadow-xs);
+}
+
+#app .stats .global-summary-card {
+  justify-content: flex-start;
+  box-shadow: inset 3px 0 0 #6366f1, var(--shadow-xs);
+}
+
 #app .stat-card > span {
-  font-size: 11.5px;
+  font-size: 12px;
   margin: 0;
   line-height: 1.3;
 }
 
 #app .stat-card strong {
-  font-size: 15.5px;
-  line-height: 1.3;
+  font-size: 17px;
+  line-height: 1.25;
 }
 
 #app .stat-card strong small {
   display: inline;
-  margin: 0 0 0 4px;
-  font-size: 10.5px;
+  margin: 0 0 0 5px;
+  font-size: 11px;
   font-weight: 400;
 }
 
@@ -117,94 +135,98 @@
 }
 
 #app .global-summary-card > small {
-  font-size: 10.5px;
-  margin: 0;
+  font-size: 11px;
+  margin: 0 0 0 auto;
 }
 
 #app .stat-card .badge {
-  padding: 0 5px;
-  font-size: 10px;
+  padding: 1px 6px;
+  font-size: 10.5px;
 }
 
 #app .list-toolbar {
-  padding: 9px 14px;
-  gap: 8px;
+  padding: 11px 16px;
+  gap: 10px;
 }
 
 #app .connection-filters {
-  gap: 7px;
+  gap: 8px;
+}
+
+#app .search {
+  width: 268px;
 }
 
 #app .polished-select select {
-  min-height: 30px;
-  padding: 5px 26px 5px 9px;
-  font-size: 11.5px;
+  min-height: 32px;
+  padding: 5px 28px 5px 10px;
+  font-size: 12px;
 }
 
 #app .polished-select::after {
-  right: 10px;
+  right: 11px;
 }
 
 #app .pagination {
-  padding: 8px 14px;
-  gap: 6px;
-  font-size: 11.5px;
+  padding: 10px 16px;
+  gap: 8px;
+  font-size: 12px;
 }
 
 #app .pagination :is(button, input, select) {
   min-height: 28px;
-  padding: 3px 7px;
-  font-size: 11.5px;
+  padding: 3px 8px;
+  font-size: 12px;
 }
 
 #app .workspace-footer {
-  padding: 12px 0 0;
-  font-size: 10.5px;
+  padding: 14px 0 0;
+  font-size: 11px;
 }
 
 #app .empty-state {
-  padding: 30px 16px;
+  padding: 36px 20px;
 }
 
 #app .empty-state h2 {
-  font-size: 16px;
-  margin: 10px 0 6px;
+  font-size: 17px;
+  margin: 12px 0 6px;
 }
 
 #app .empty-icon {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   font-size: 20px;
 }
 
 #app :is(.dialog-heading, .dialog-content, .target-editor-header, .target-editor-body) {
-  padding: 14px 18px;
+  padding: 16px 22px;
 }
 
 #app :is(.dialog-footer, .target-editor-footer) {
-  padding: 10px 18px;
+  padding: 12px 22px;
 }
 
 #app :is(.dialog-heading, .target-editor-header) h2 {
-  font-size: 16.5px;
+  font-size: 17.5px;
 }
 
 #app .form-grid {
-  gap: 11px;
+  gap: 12px;
 }
 
 #app .editor-block {
-  padding: 12px;
+  padding: 14px;
 }
 
 #app .compact-menu {
-  padding: 4px;
+  padding: 5px;
 }
 
 #app .compact-menu button {
-  min-height: 30px;
-  padding: 5px 10px;
-  font-size: 12px;
+  min-height: 32px;
+  padding: 6px 11px;
+  font-size: 12.5px;
 }
 
 #app .compact-menu .desktop-session-action {
@@ -219,29 +241,43 @@
   margin-bottom: 10px;
 }
 
-/* Mappings Compact Overrides */
+/* Mappings Layout & Sizing */
 #app .mapping-heading {
-  margin-bottom: 12px;
-  gap: 8px;
+  margin-bottom: 14px;
+  gap: 10px;
 }
 
 #app .mapping-stats {
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 
 #app .mapping-stats > div {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 4px 8px;
-  padding: 7px 11px;
-  border-radius: var(--radius-sm);
+  gap: 4px 10px;
+  padding: 7px 14px;
+  border-radius: var(--radius-md);
+  box-shadow: inset 3px 0 0 var(--accent), var(--shadow-xs);
+}
+
+#app .mapping-stats > div:nth-child(2) {
+  box-shadow: inset 3px 0 0 #0ea5e9, var(--shadow-xs);
+}
+
+#app .mapping-stats > div:nth-child(3) {
+  box-shadow: inset 3px 0 0 var(--border-strong), var(--shadow-xs);
+}
+
+#app .mapping-stats > div:nth-child(4) {
+  box-shadow: inset 3px 0 0 #e11d48, var(--shadow-xs);
 }
 
 #app .mapping-stats strong {
-  font-size: 15.5px;
-  line-height: 1.3;
+  font-size: 16.5px;
+  line-height: 1.25;
 }
 
 #app .mapping-stats strong small {
@@ -250,8 +286,8 @@
 }
 
 #app .mapping-filters {
-  padding: 9px 14px;
-  gap: 7px;
+  padding: 11px 16px;
+  gap: 8px;
 }
 
 #app .mapping-table {
@@ -262,8 +298,8 @@
 #app .mapping-table :is(th, td) {
   overflow-wrap: anywhere;
   white-space: normal;
-  padding: 8px 8px;
-  font-size: 11.5px;
+  padding: 10px 10px;
+  font-size: 12px;
 }
 
 #app .mapping-table th:nth-child(1) { width: 14%; }
@@ -280,45 +316,45 @@
 
 #app .mapping-table .mapping-status {
   white-space: normal;
-  padding: 2px 6px;
+  padding: 2px 7px;
 }
 
 #app .mapping-table .mapping-actions {
-  gap: 4px;
+  gap: 5px;
 }
 
 #app .mapping-table .mapping-actions :is(button, a) {
-  padding: 3px 6px;
+  padding: 4px 8px;
 }
 
 #app :is(.mapping-dialog-heading, .mapping-dialog-body, .mapping-editor) {
-  padding: 14px 18px;
+  padding: 16px 22px;
 }
 
 #app .mapping-dialog-heading h2 {
-  font-size: 16.5px;
+  font-size: 17.5px;
 }
 
 #app :is(.mapping-dialog-footer, .mapping-dialog-actions) {
-  padding: 10px 18px;
+  padding: 12px 22px;
 }
 
 #app .mapping-endpoints {
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 12px;
+  margin-bottom: 14px;
 }
 
 #app .mapping-endpoint {
-  padding: 12px;
+  padding: 14px;
 }
 
 #app .mapping-editor .mapping-endpoint h4 {
   margin-bottom: 10px;
 }
 
-/* Machine Workspace Compact Overrides */
+/* Machine Workspace Sizing */
 #app .resource-card {
-  padding: 8px 12px;
+  padding: 9px 14px;
 }
 
 #app .resource-metrics {
@@ -336,24 +372,24 @@
 }
 
 #app .resource-card > small {
-  font-size: 10px;
+  font-size: 10.5px;
 }
 
 #app .machine-header {
-  min-height: 40px;
-  height: 40px;
-  gap: 8px;
-  padding: 0 12px;
+  min-height: 44px;
+  height: 44px;
+  gap: 10px;
+  padding: 0 14px;
 }
 
 #app .machine-header nav {
-  gap: 4px;
+  gap: 5px;
 }
 
 #app .machine-header button {
-  padding: 3px 7px;
-  font-size: 11.5px;
-  min-height: 27px;
+  padding: 4px 8px;
+  font-size: 12px;
+  min-height: 28px;
 }
 
 #app .machine-page .section-heading {
@@ -365,63 +401,74 @@
 }
 
 #app .machine-dialog {
-  padding: 18px;
+  padding: 20px;
 }
 
 #app .machine-dialog :is(input:not([type=radio]):not([type=checkbox]), select) {
-  padding: 5px 8px;
-  min-height: 29px;
+  padding: 6px 10px;
+  min-height: 31px;
 }
 
-/* Login Compact Refinements */
+/* Login Proportions */
 #app .login-page {
-  padding: 28px 20px;
+  padding: 36px 24px;
 }
 
 #app .login-brand {
-  margin-bottom: 24px;
+  margin-bottom: 28px;
 }
 
 #app .login-layout {
-  gap: 40px;
+  gap: 52px;
 }
 
 #app .login-intro h1 {
-  font-size: clamp(26px, 2.8vw, 38px);
-  margin-bottom: 14px;
+  font-size: clamp(28px, 3vw, 42px);
+  margin-bottom: 16px;
 }
 
 #app .intro-lead {
-  font-size: 13.5px;
-  line-height: 1.7;
+  font-size: 14px;
+  line-height: 1.75;
 }
 
 #app .intro-benefits {
-  margin: 14px 0;
-  gap: 6px 8px;
+  margin: 16px 0;
+  gap: 8px 10px;
 }
 
 #app .isolation-route {
-  margin: 18px 0 14px;
+  margin: 20px 0 16px;
 }
 
 #app .isolation-route > span {
-  padding: 10px 6px;
+  padding: 12px 8px;
 }
 
 #app .login-card {
-  padding: 26px;
+  padding: 32px;
 }
 
-/* Collapsible Sidebar & Desktop Alignment */
+#app .login-card :is(input:not([type=checkbox]):not([type=radio])) {
+  min-height: 38px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+#app .login-button {
+  min-height: 40px;
+  font-size: 13.5px;
+}
+
+/* Collapsible Sidebar & Desktop Brand-Topbar Alignment */
 #app .app-layout .sidebar-toggle-button {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 4px;
+  width: 32px;
+  height: 32px;
+  padding: 5px;
   font-size: 16px;
 }
 
@@ -451,10 +498,10 @@
 }
 
 #app .sidebar-collapsed .sidebar .brand {
-  flex: 0 0 44px;
-  height: 44px;
+  flex: 0 0 48px;
+  height: 48px;
   padding: 0;
-  margin: 0 -6px 6px;
+  margin: 0 -6px 8px;
   justify-content: center;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -473,6 +520,7 @@
   padding: 8px;
   justify-content: center;
   margin: 0;
+  box-shadow: none;
 }
 
 #app .sidebar-collapsed .sidebar .nav-icon {
@@ -495,7 +543,7 @@
 
 #app .connection-list .inline-link {
   padding: 0;
-  font-size: 10.5px;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -507,7 +555,7 @@
 }
 
 #app .target-status-mappings .inline-link {
-  font-size: 10.5px;
+  font-size: 11px;
   white-space: normal;
   max-width: 100%;
   text-align: left;
@@ -524,105 +572,122 @@
 #app .connection-list .connection-access-cell .account-select select {
   height: 25px;
   min-height: 25px;
-  padding: 2px 22px 2px 7px;
+  padding: 2px 22px 2px 8px;
   font-size: 11px;
   border-radius: 6px;
 }
 
 @media (min-width: 761px) {
   #app .sidebar {
-    width: 164px;
-    padding: 14px 10px;
-    gap: 6px;
+    width: 212px;
+    padding: 0 12px 16px;
+    gap: 4px;
   }
   #app .workspace {
-    margin-left: 164px;
-    width: calc(100% - 164px);
+    margin-left: 212px;
+    width: calc(100% - 212px);
   }
   #app .sidebar .brand {
-    gap: 8px;
-    padding: 0 4px;
+    flex: 0 0 48px;
+    height: 48px;
+    gap: 10px;
+    padding: 0 14px;
+    margin: 0 -12px 10px;
+    border-bottom: 1px solid var(--border-subtle);
   }
   #app .sidebar .brand strong {
-    font-size: 13.5px;
+    font-size: 14.5px;
   }
   #app .sidebar .brand small {
     display: none;
   }
   #app .sidebar .brand-symbol {
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
     font-size: 15px;
   }
   #app .sidebar .nav-label {
-    margin: 12px 7px 4px;
-    font-size: 10px;
+    margin: 8px 10px 4px;
+    font-size: 10.5px;
   }
   #app .sidebar .nav-item {
-    padding: 7px 9px;
-    gap: 8px;
+    padding: 8px 11px;
+    gap: 10px;
     margin-bottom: 2px;
-    min-height: 33px;
-    font-size: 12px;
+    min-height: 36px;
+    font-size: 13px;
   }
   #app .sidebar-bottom {
-    padding: 10px 5px 0;
-    font-size: 11px;
+    padding: 12px 10px;
+    margin-top: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-subtle);
+    font-size: 11.5px;
   }
-  #app .connection-list th:nth-child(1) { width: 21%; }
+  #app .connection-list :is(th, td) {
+    padding: 11px 12px;
+  }
+  #app .connection-list th:nth-child(1) { width: 22%; }
   #app .connection-list th:nth-child(2) { width: 11%; }
   #app .connection-list th:nth-child(3) { width: 12%; }
-  #app .connection-list th:nth-child(4) { width: 28%; }
+  #app .connection-list th:nth-child(4) { width: 27%; }
   #app .connection-list th:nth-child(5) { width: 28%; }
 }
 
-@media (min-width: 761px) and (max-width: 1050px) {
+@media (min-width: 761px) and (max-width: 1100px) {
   #app .sidebar {
-    width: 144px;
+    width: 172px;
+    padding: 0 10px 14px;
+  }
+  #app .sidebar .brand {
+    padding: 0 10px;
+    margin: 0 -10px 8px;
   }
   #app .workspace {
-    margin-left: 144px;
-    width: calc(100% - 144px);
+    margin-left: 172px;
+    width: calc(100% - 172px);
   }
   #app .topbar {
-    padding: 4px 12px;
+    padding: 5px 14px;
   }
   #app .topbar > span {
-    font-size: 11px;
+    font-size: 11.5px;
   }
   #app .admin-menu {
-    gap: 4px;
+    gap: 5px;
   }
   #app .admin-menu > .avatar,
   #app .admin-menu > .avatar + span {
     display: none;
   }
   #app .content {
-    padding: 12px;
+    padding: 14px 16px;
   }
   #app .page-heading h1 {
-    font-size: 18px;
+    font-size: 19px;
   }
-}
-
-@media (min-width: 761px) and (max-width: 1100px) {
+  #app .connection-list :is(th, td) {
+    padding: 9px 7px;
+  }
   #app .ssh-connections-table .row-actions button {
     min-width: 0;
-    padding: 4px 3px;
-    font-size: 10px;
+    padding: 4px 4px;
+    font-size: 10.5px;
     white-space: normal;
   }
 }
 
 @media (max-width: 760px) {
   #app .content {
-    padding: 12px;
+    padding: 14px;
   }
   #app .sidebar {
     padding: 10px 12px;
   }
   #app .topbar {
+    min-height: 46px;
     padding: 6px 12px;
   }
   #app .topbar > span {
@@ -641,29 +706,29 @@
     padding-right: 156px;
   }
   #app .stats {
-    gap: 7px;
+    gap: 8px;
   }
-  #app .stat-card {
-    padding: 6px 9px;
+  #app .stats .stat-card {
+    padding: 7px 11px;
   }
   #app .stat-card strong {
-    font-size: 15px;
+    font-size: 15.5px;
   }
   #app .global-summary-card strong {
     font-size: 12px;
   }
   #app .login-layout {
-    gap: 20px;
+    gap: 24px;
   }
   #app .login-card {
-    padding: 20px;
+    padding: 22px;
   }
   #app :is(.app-layout, .login-page) :is(button, input:not([type=checkbox]):not([type=radio]), select) {
     min-height: 32px;
   }
   #app .machine-header {
     height: auto;
-    min-height: 40px;
+    min-height: 42px;
     padding-right: 178px;
   }
 }
