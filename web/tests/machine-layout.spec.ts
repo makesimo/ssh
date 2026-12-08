@@ -1,12 +1,14 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
-test('Editor and terminal heights persist locally after dragging, keyboard resizing and reopening', async ({ page, context }) => {
+test('Editor defaults to collapsed (0), allows resizing down to 0, and persists adjusted heights', async ({ page, context }) => {
   const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
   await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
   const url = `/?lang=en&window=1&machine=${fixture.target.id}`
   await page.goto(url)
   const divider = page.getByRole('separator', { name: 'Adjust editor and terminal height' })
+  await expect(divider).toHaveAttribute('aria-valuenow', '0')
+
   const grid = page.locator('.machine-grid')
   const rect = (await grid.boundingBox())!
   const handle = (await divider.boundingBox())!
@@ -40,12 +42,12 @@ test('Editor and terminal heights persist locally after dragging, keyboard resiz
   await page.reload()
   await expect(divider).toHaveAttribute('aria-valuenow', String(saved + 5))
   await divider.focus()
-  for (let step = 0; step < 15; step++) await page.keyboard.press('ArrowDown')
-  await expect(divider).toHaveAttribute('aria-valuenow', '75')
-  for (let step = 0; step < 15; step++) await page.keyboard.press('ArrowUp')
-  await expect(divider).toHaveAttribute('aria-valuenow', '25')
+  for (let step = 0; step < 16; step++) await page.keyboard.press('ArrowDown')
+  await expect(divider).toHaveAttribute('aria-valuenow', '80')
+  for (let step = 0; step < 20; step++) await page.keyboard.press('ArrowUp')
+  await expect(divider).toHaveAttribute('aria-valuenow', '0')
   await page.reload()
-  await expect(divider).toHaveAttribute('aria-valuenow', '25')
+  await expect(divider).toHaveAttribute('aria-valuenow', '0')
 })
 
 test('Invalid saved layout and unavailable storage do not prevent resizing', async ({ page, context }) => {
@@ -60,12 +62,68 @@ test('Invalid saved layout and unavailable storage do not prevent resizing', asy
     }
   })
   await page.goto(`/?lang=en&window=1&machine=${fixture.target.id}`)
+  await expect(page.locator('.terminal-tab.active i.online')).toBeVisible()
   const divider = page.locator('.machine-divider')
-  await expect(divider).toHaveAttribute('aria-valuenow', '49')
+  await expect(divider).toHaveAttribute('aria-valuenow', '0')
   await divider.focus()
-  await page.keyboard.press('ArrowUp')
-  await expect(divider).toHaveAttribute('aria-valuenow', '44')
+  await page.keyboard.press('ArrowDown')
+  await expect(divider).toHaveAttribute('aria-valuenow', '5')
   page.on('dialog', dialog => dialog.accept())
   await page.reload()
-  await expect(divider).toHaveAttribute('aria-valuenow', '44')
+  await expect(divider).toHaveAttribute('aria-valuenow', '5')
+})
+
+test('Right drawer width, tab, and open state are cached per machine with 400px default', async ({ page }) => {
+  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+  await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
+
+  // Create a second target to verify per-machine isolation.
+  const peer = { ...fixture.mapping_target, id: 'layout-peer-target', name: 'layout-peer-target' }
+  const createRes = await page.request.post('/api/targets', { data: peer })
+  expect(createRes.ok(), await createRes.text()).toBe(true)
+
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`/?lang=en&window=1&machine=${encodeURIComponent(fixture.target.id)}`)
+    const handleA = page.getByRole('separator', { name: 'Resize AI panel width', exact: true })
+    await expect(handleA).toHaveAttribute('aria-valuenow', '400')
+    await expect(handleA).toHaveAttribute('aria-valuemax', '960')
+    const themeBtn = page.getByRole('button', { name: 'Switch theme', exact: true })
+    await expect(themeBtn).toContainText('Dark')
+    await themeBtn.click()
+    await expect(themeBtn).toContainText('Light')
+    await themeBtn.click()
+    await expect(themeBtn).toContainText('Dark')
+
+    // Resize Machine A right drawer wider and switch to AI tab.
+    await page.locator('.ai-toggle-button').click()
+    await expect(page.locator('.machine-ai-panel')).toBeVisible()
+    await handleA.focus()
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('ArrowLeft')
+    await expect(handleA).toHaveAttribute('aria-valuenow', '440')
+
+    // Reload Machine A -> restores 440px and AI tab.
+    page.on('dialog', dialog => dialog.accept())
+    await page.reload()
+    await expect(handleA).toHaveAttribute('aria-valuenow', '440')
+    await expect(page.locator('.machine-ai-panel')).toBeVisible()
+
+    // Open Machine B -> keeps its own default 400px and Info tab (does not inherit Machine A's 440px / AI tab).
+    await page.goto(`/?lang=en&window=1&machine=${encodeURIComponent(peer.id)}`)
+    const handleB = page.getByRole('separator', { name: 'Resize AI panel width', exact: true })
+    await expect(handleB).toHaveAttribute('aria-valuenow', '400')
+    await expect(page.locator('.machine-ai-panel')).not.toBeVisible()
+
+    // Adjust Machine B to 360px and verify Machine A still retains 440px & open AI tab.
+    await handleB.press('ArrowRight')
+    await handleB.press('ArrowRight')
+    await expect(handleB).toHaveAttribute('aria-valuenow', '360')
+
+    await page.goto(`/?lang=en&window=1&machine=${encodeURIComponent(fixture.target.id)}`)
+    await expect(page.getByRole('separator', { name: 'Resize AI panel width', exact: true })).toHaveAttribute('aria-valuenow', '440')
+    await expect(page.locator('.machine-ai-panel')).toBeVisible()
+  } finally {
+    await page.request.delete(`/api/targets/${encodeURIComponent(peer.id)}`, { data: {} })
+  }
 })

@@ -434,12 +434,12 @@ func decodeAccessTokenNote(w http.ResponseWriter, r *http.Request) (string, erro
 		Content string `json:"content"`
 	}
 	// JSON escapes can expand a single byte into six bytes.
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6*editLimit+1024))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6*noteLimit+1024))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&input); err != nil || dec.Decode(new(any)) != io.EOF {
 		return "", fail(400, "笔记请求无效")
 	}
-	if len(input.Content) > editLimit || !utf8.ValidString(input.Content) {
+	if len(input.Content) > noteLimit || !utf8.ValidString(input.Content) {
 		return "", fail(413, "笔记必须是 2 MiB 以内的 UTF-8 文本")
 	}
 	return input.Content, nil

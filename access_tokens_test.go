@@ -93,10 +93,10 @@ func TestAccessTokenAutomationAPI(t *testing.T) {
 	if got := f.request(t, "PUT", "/api/v1/note", map[string]any{"unknown": "x"}, bearer(token)).StatusCode; got != 400 {
 		t.Fatalf("unknown field in note accepted: %d", got)
 	}
-	if got := f.request(t, "PUT", "/api/v1/note", map[string]any{"content": strings.Repeat("a", editLimit+1)}, bearer(token)).StatusCode; got != 413 {
+	if got := f.request(t, "PUT", "/api/v1/note", map[string]any{"content": strings.Repeat("a", noteLimit+1)}, bearer(token)).StatusCode; got != 413 {
 		t.Fatalf("oversized note accepted: %d", got)
 	}
-	escapedNote := strings.Repeat("<", editLimit)
+	escapedNote := strings.Repeat("<", noteLimit)
 	response = f.request(t, "PUT", "/api/v1/note", map[string]any{"content": escapedNote}, bearer(token))
 	if response.StatusCode != 200 || decodeBody[AccessTokenNote](t, response.Body).Content != escapedNote {
 		t.Fatalf("escaped note at the content limit did not round-trip: %d", response.StatusCode)

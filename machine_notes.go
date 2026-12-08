@@ -37,7 +37,7 @@ func (web *Web) notes(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "未知笔记操作")
 		return
 	}
-	if len(in.Content) > editLimit || !utf8.ValidString(in.Content) {
+	if len(in.Content) > noteLimit || !utf8.ValidString(in.Content) {
 		apiError(w, 413, "笔记必须是 2 MiB 以内的 UTF-8 文本")
 		return
 	}

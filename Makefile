@@ -1,7 +1,12 @@
-.PHONY: build web test browser-test install desktop-linux desktop-windows server-linux
+.PHONY: build tunnel-agents web test browser-test install desktop-linux desktop-windows server-linux
 
-build: web
+build: web tunnel-agents
 	CGO_ENABLED=0 go build -trimpath -o bin/ssh-gateway ./cmd/ssh-gateway
+
+tunnel-agents:
+	mkdir -p bin/agents
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o bin/agents/ssh-gateway-tunnel-linux-amd64 ./cmd/ssh-gateway-tunnel
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o bin/agents/ssh-gateway-tunnel-linux-arm64 ./cmd/ssh-gateway-tunnel
 
 web:
 	cd web && npm ci && npm run build

@@ -15,6 +15,9 @@ export interface Target {
   id: string
   name: string
   slug?: string
+  remark?: string
+  jump_target_id?: string
+  tunnel_id?: string
   host: string
   port: number
   user: string
@@ -27,7 +30,7 @@ export interface Target {
   revision: number
 }
 
-export type TargetOption = Pick<Target, 'id' | 'name' | 'host' | 'tags'>
+export type TargetOption = Pick<Target, 'id' | 'name' | 'host' | 'tags' | 'enabled' | 'jump_target_id' | 'tunnel_id'>
 
 export interface Event {
   id: number

@@ -272,8 +272,12 @@ func TestShortcutDatabasePersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts").Scan(&count); err != nil || count != 5 {
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE kind='command'").Scan(&count); err != nil || count != 5 {
 		t.Fatalf("默认命令数量错误 %d %v", count, err)
+	}
+	var aiCount int
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE kind='ai_prompt'").Scan(&aiCount); err != nil || aiCount != len(defaultAIShortcuts) {
+		t.Fatalf("默认 AI 提示词数量错误 %d %v", aiCount, err)
 	}
 	if _, err = s.db.Exec("INSERT INTO shortcuts(id,name,command,target_id) VALUES('saved','持久命令','pwd','*')"); err != nil {
 		t.Fatal(err)

@@ -14,6 +14,12 @@ fi
 mkdir -p -- "$gateway_bin_dir" "$gateway_unit_dir"
 install -d -m 700 -- "$gateway_data_dir"
 install -m 755 -- "$gateway_project_dir/bin/ssh-gateway" "$gateway_bin_dir/ssh-gateway"
+if [[ -d "$gateway_project_dir/bin/agents" ]]; then
+  install -d -m 755 -- "$gateway_bin_dir/agents"
+  for agent_bin in "$gateway_project_dir"/bin/agents/ssh-gateway-tunnel-*; do
+    [[ -f "$agent_bin" ]] && install -m 755 -- "$agent_bin" "$gateway_bin_dir/agents/"
+  done
+fi
 
 # systemd 的引号与百分号转义，支持路径含空格。
 gateway_quote() {

@@ -157,8 +157,11 @@ func (s *Server) watch(ctx context.Context, cancel context.CancelFunc, selected 
 }
 
 func (s *Server) unchanged(ctx context.Context, selected record, source net.Addr) bool {
-	current, err := s.store.get(ctx, "id", selected.ID)
-	if err == nil && selected.relayID != "" {
+	current, err := s.store.getRaw(ctx, "id", selected.ID)
+	if err != nil {
+		return false
+	}
+	if selected.relayID != "" {
 		secrets, e := s.store.savedSecrets(current)
 		if e != nil {
 			return false
@@ -175,7 +178,120 @@ func (s *Server) unchanged(ctx context.Context, selected record, source net.Addr
 		}
 	}
 	// 哈希还用于区分删除后用同一 ID 重建的目标，避免修订号重新从 1 开始。
-	return err == nil && (!selected.isRelay || selected.relayID != "" || current.RelayExpiresAt == nil || time.Now().Before(*current.RelayExpiresAt)) && current.Enabled && current.Revision == selected.Revision && bytes.Equal(current.hash, selected.hash) && s.store.sourceAllowed(ctx, current.Target, source)
+	if !((!selected.isRelay || selected.relayID != "" || current.RelayExpiresAt == nil || time.Now().Before(*current.RelayExpiresAt)) && current.Enabled && current.Revision == selected.Revision && bytes.Equal(current.hash, selected.hash) && s.store.sourceAllowed(ctx, current.Target, source)) {
+		return false
+	}
+	if current.TunnelID != selected.TunnelID {
+		return false
+	}
+	if current.TunnelID != "" {
+		enabled, rev, tErr := s.store.tunnelState(ctx, current.TunnelID)
+		if tErr != nil || !enabled || rev != selected.tunnelRevision {
+			return false
+		}
+	}
+	if current.JumpTargetID == "" {
+		return len(selected.jumpChain) == 0
+	}
+	if len(selected.jumpChain) == 0 {
+		return false
+	}
+	nextID := current.JumpTargetID
+	for _, expected := range selected.jumpChain {
+		if nextID != expected.id {
+			return false
+		}
+		hop, hopErr := s.store.getRaw(ctx, "id", expected.id)
+		if hopErr != nil || !hop.Enabled || hop.Revision != expected.revision || !bytes.Equal(hop.hash, expected.hash) || hop.TunnelID != expected.tunnelID {
+			return false
+		}
+		if hop.TunnelID != "" {
+			enabled, rev, tErr := s.store.tunnelState(ctx, hop.TunnelID)
+			if tErr != nil || !enabled || rev != expected.tunnelRevision {
+				return false
+			}
+		}
+		nextID = hop.JumpTargetID
+	}
+	return nextID == ""
+}
+
+func dialOverSSH(ctx context.Context, client *ssh.Client, address string) (net.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	return client.DialContext(dialCtx, "tcp", address)
+}
+
+func (s *Store) dialJumpChain(ctx context.Context, selfID, jumpTargetID string) (*ssh.Client, func(), error) {
+	visited := map[string]bool{}
+	if selfID != "" {
+		visited[selfID] = true
+	}
+	var hops []record
+	nextID := jumpTargetID
+	for depth := 0; nextID != ""; depth++ {
+		if depth >= maxJumpDepth {
+			return nil, nil, fail(400, "中转连接层级过多（最多 8 层）")
+		}
+		if visited[nextID] {
+			return nil, nil, fail(400, "中转连接不能形成循环")
+		}
+		visited[nextID] = true
+		hop, err := s.getRaw(ctx, "id", nextID)
+		if err != nil || !hop.Enabled {
+			return nil, nil, fail(400, "中转连接已禁用或不存在")
+		}
+		hops = append(hops, hop)
+		nextID = hop.JumpTargetID
+	}
+	if len(hops) == 0 {
+		return nil, nil, fail(400, "中转连接已禁用或不存在")
+	}
+	// 先连接最外层中转连接，再逐跳建立隧道。
+	var opened []*ssh.Client
+	var closeOnce sync.Once
+	closeAll := func() {
+		closeOnce.Do(func() {
+			for i := len(opened) - 1; i >= 0; i-- {
+				opened[i].Close()
+			}
+		})
+	}
+	var current *ssh.Client
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop := hops[i]
+		auth, err := s.targetAuth(hop)
+		if err != nil {
+			closeAll()
+			return nil, nil, err
+		}
+		addr := net.JoinHostPort(hop.Host, strconv.Itoa(hop.Port))
+		var client *ssh.Client
+		if current == nil {
+			if hop.TunnelID != "" {
+				var conn net.Conn
+				conn, err = s.dialTunnelTCP(ctx, hop.TunnelID, addr)
+				if err == nil {
+					client, err = dialSSHConn(ctx, conn, addr, hop.User, auth, hop.HostFingerprint, nil)
+				}
+			} else {
+				client, err = dialSSH(ctx, addr, hop.User, auth, hop.HostFingerprint)
+			}
+		} else {
+			var conn net.Conn
+			conn, err = dialOverSSH(ctx, current, addr)
+			if err == nil {
+				client, err = dialSSHConn(ctx, conn, addr, hop.User, auth, hop.HostFingerprint, nil)
+			}
+		}
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("中转连接失败：%w", err)
+		}
+		opened = append(opened, client)
+		current = client
+	}
+	return current, closeAll, nil
 }
 
 func (s *Store) dial(ctx context.Context, r record) (*ssh.Client, error) {
@@ -183,7 +299,27 @@ func (s *Store) dial(ctx context.Context, r record) (*ssh.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dialSSH(ctx, net.JoinHostPort(r.Host, strconv.Itoa(r.Port)), r.User, auth, r.HostFingerprint)
+	address := net.JoinHostPort(r.Host, strconv.Itoa(r.Port))
+	if r.TunnelID != "" {
+		conn, err := s.dialTunnelTCP(ctx, r.TunnelID, address)
+		if err != nil {
+			return nil, err
+		}
+		return dialSSHConn(ctx, conn, address, r.User, auth, r.HostFingerprint, nil)
+	}
+	if r.JumpTargetID == "" {
+		return dialSSH(ctx, address, r.User, auth, r.HostFingerprint)
+	}
+	jumpClient, closeJump, err := s.dialJumpChain(ctx, r.ID, r.JumpTargetID)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dialOverSSH(ctx, jumpClient, address)
+	if err != nil {
+		closeJump()
+		return nil, err
+	}
+	return dialSSHConn(ctx, conn, address, r.User, auth, r.HostFingerprint, closeJump)
 }
 
 func dialSSH(ctx context.Context, address, user string, auth ssh.AuthMethod, fingerprint string) (*ssh.Client, error) {
@@ -192,6 +328,10 @@ func dialSSH(ctx context.Context, address, user string, auth ssh.AuthMethod, fin
 	if err != nil {
 		return nil, err
 	}
+	return dialSSHConn(ctx, conn, address, user, auth, fingerprint, nil)
+}
+
+func dialSSHConn(ctx context.Context, conn net.Conn, address, user string, auth ssh.AuthMethod, fingerprint string, cleanup func()) (*ssh.Client, error) {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	config := &ssh.ClientConfig{
@@ -208,11 +348,20 @@ func dialSSH(ctx context.Context, address, user string, auth ssh.AuthMethod, fin
 	if err != nil {
 		stop()
 		conn.Close()
+		if cleanup != nil {
+			cleanup()
+		}
 		return nil, err
 	}
 	conn.SetDeadline(time.Time{})
 	client := ssh.NewClient(clientConn, channels, requests)
-	go func() { client.Wait(); stop() }()
+	go func() {
+		client.Wait()
+		stop()
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
 	return client, nil
 }
 
@@ -306,13 +455,47 @@ func ProbeFingerprint(ctx context.Context, address string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return probeFingerprintConn(ctx, conn, address)
+}
+
+func (s *Store) ProbeFingerprintVia(ctx context.Context, jumpTargetID, address string) (string, error) {
+	return s.ProbeFingerprintRoute(ctx, jumpTargetID, "", address)
+}
+
+func (s *Store) ProbeFingerprintRoute(ctx context.Context, jumpTargetID, tunnelID, address string) (string, error) {
+	if tunnelID != "" && jumpTargetID != "" {
+		return "", fail(400, "反连通道和中转连接不能同时指定")
+	}
+	if tunnelID != "" {
+		conn, err := s.dialTunnelTCP(ctx, tunnelID, address)
+		if err != nil {
+			return "", err
+		}
+		return probeFingerprintConn(ctx, conn, address)
+	}
+	if jumpTargetID == "" {
+		return ProbeFingerprint(ctx, address)
+	}
+	jumpClient, closeJump, err := s.dialJumpChain(ctx, "", jumpTargetID)
+	if err != nil {
+		return "", err
+	}
+	defer closeJump()
+	conn, err := dialOverSSH(ctx, jumpClient, address)
+	if err != nil {
+		return "", err
+	}
+	return probeFingerprintConn(ctx, conn, address)
+}
+
+func probeFingerprintConn(ctx context.Context, conn net.Conn, address string) (string, error) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	var fingerprint string
 	observed := errors.New("已读取主机指纹")
-	_, _, _, err = ssh.NewClientConn(conn, address, &ssh.ClientConfig{
+	_, _, _, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
 		User: "fingerprint-probe",
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			fingerprint = ssh.FingerprintSHA256(key)

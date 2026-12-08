@@ -64,6 +64,7 @@ test('机器页：收藏树、Monaco 多文档、传输、多终端、主题与�
   await tree.getByText('app.yaml', { exact: true }).dblclick()
   await expect(machine.getByRole('tab', { name: /app.yaml/ })).toBeVisible()
   const editor = machine.locator('.monaco-editor textarea').first()
+  await expect(editor).toBeVisible()
   await editor.focus()
   await page.keyboard.press('Control+Home')
   await page.keyboard.type('# local draft\n')
@@ -132,7 +133,7 @@ test('机器页：收藏树、Monaco 多文档、传输、多终端、主题与�
   await expect(tree.getByText('新建.txt', { exact: true })).toBeVisible()
   await tree.getByText('新建.txt', { exact: true }).click({ button: 'right' })
   await machine.getByRole('menuitem', { name: '上传文件到此目录' }).click()
-  await machine.locator('input[type=file]').setInputFiles({
+  await machine.locator('.files-left input[type=file]').setInputFiles({
     name: '传输.txt',
     mimeType: 'text/plain',
     buffer: Buffer.from('中文文件传输\n'),
@@ -287,7 +288,9 @@ test('笔记默认打开、记录持久化、单行操作与刷新保护', async
   await expect(
     machine.getByRole('button', { name: '关闭文件 笔记' }),
   ).toHaveCount(0)
+  await local.click()
   const editor = machine.locator('.monaco-editor textarea').first()
+  await expect(editor).toBeVisible()
   await editor.focus()
   await page.keyboard.press('Control+A')
   await page.keyboard.type('# Local note persistence')
@@ -421,15 +424,27 @@ test('终端快捷操作：当前标签、命令管理与关闭状态', async ({
   await expect.poll(() => inputs[1]).toContain('ls -lah')
   expect(inputs[1]).not.toContain('ls -lah\r')
   expect(inputs[0]).not.toContain('ls -lah')
-  const count = inputs[1].length
-  await quick.getByRole('button', { name: '清屏', exact: true }).click()
-  expect(inputs[1]).toHaveLength(count)
+  await expect(quick.getByRole('button', { name: '清屏', exact: true })).toHaveCount(0)
+  const tabActions = machine.locator('.terminal-tabs-actions')
+  const clearBtn = tabActions.getByRole('button', { name: '清屏', exact: true })
+  const mappingBtn = tabActions.getByRole('button', { name: '端口映射' })
+  await expect(clearBtn).toBeEnabled()
+  const clearBox = (await clearBtn.boundingBox())!
+  const mappingBox = (await mappingBtn.boundingBox())!
+  expect(clearBox.x).toBeLessThan(mappingBox.x)
+  await clearBtn.click()
+  await expect.poll(() => inputs[1]).toContain('clear\r')
   await quick.getByRole('button', { name: '管理命令', exact: true }).click()
   const manager = machine.getByRole('dialog', { name: '管理快捷命令' })
   const commandEditor = machine.getByRole('dialog', { name: /^(新增|编辑)快捷命令$/ })
   await manager.getByRole('button', { name: '新增命令' }).click()
   await commandEditor.getByLabel('命令名称', { exact: true }).fill('测试命令')
   await commandEditor.getByLabel('命令内容', { exact: true }).fill('echo quick-test')
+  await commandEditor.getByRole('button', { name: '添加命令', exact: true }).click()
+  await manager.getByRole('button', { name: '新增命令' }).click()
+  await commandEditor.getByLabel('命令名称', { exact: true }).fill('自动执行命令')
+  await commandEditor.getByLabel('命令内容', { exact: true }).fill('echo quick-auto')
+  await commandEditor.getByLabel('自动回车执行（点击后自动发送回车）', { exact: true }).check()
   await commandEditor.getByRole('button', { name: '添加命令', exact: true }).click()
   await manager
     .getByRole('button', { name: '编辑快捷命令 测试命令', exact: true })
@@ -442,6 +457,8 @@ test('终端快捷操作：当前标签、命令管理与关闭状态', async ({
     .getByRole('button', { name: '删除快捷命令 磁盘空间', exact: true })
     .click()
   await manager.getByRole('button', { name: '关闭快捷命令管理' }).click()
+  await quick.getByRole('button', { name: '自动执行命令', exact: true }).click()
+  await expect.poll(() => inputs[1]).toContain('echo quick-auto\r')
   await quick.getByRole('button', { name: '测试命令', exact: true }).click()
   await expect.poll(() => inputs[1]).toContain('echo quick-edited')
   expect(inputs[1]).not.toContain('echo quick-edited\r')
@@ -723,7 +740,9 @@ test('独立窗口：登录复用、会话隔离和退出保护', async ({ page 
   await expect(machine.locator('.xterm-screen')).not.toContainText(
     'popup-only-session',
   )
+  await detached.getByRole('tab', { name: /笔记/ }).click()
   const editor = detached.locator('.monaco-editor textarea').first()
+  await expect(editor).toBeVisible()
   await editor.focus()
   await popup.keyboard.press('Control+End')
   await popup.keyboard.type(' unsaved-popup-note')
@@ -905,7 +924,8 @@ test('终端快捷命令全部载入、单行横向滚动且无分页', async ({
   await expect(right).toBeInViewport()
   await expect(quick.getByRole('button', { name: '中断', exact: true })).toHaveCount(0)
   await expect(quick.getByRole('button', { name: /快捷操作/ })).toHaveCount(0)
-  await expect(quick.getByRole('button', { name: '清屏', exact: true })).toBeInViewport()
+  await expect(quick.getByRole('button', { name: '清屏', exact: true })).toHaveCount(0)
+  await expect(page.locator('.terminal-tabs-actions').getByRole('button', { name: '清屏', exact: true })).toBeInViewport()
   await page.screenshot({ path: 'test-results/shortcut-horizontal.png' })
 })
 

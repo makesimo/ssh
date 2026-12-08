@@ -181,8 +181,16 @@ func (web *Web) runDiagnostic(ctx context.Context, j *diagnosticJob, id, selecti
 		j.step("configuration", "failed", "credentials", start)
 		return
 	}
+	if rec.TunnelID != "" && rec.tunnelRevision == 0 {
+		j.step("configuration", "failed", "unavailable", start)
+		return
+	}
+	if rec.JumpTargetID != "" && len(rec.jumpChain) == 0 {
+		j.step("configuration", "failed", "unavailable", start)
+		return
+	}
 	j.step("configuration", "passed", "ok", start)
-	if !diagnoseSSH(ctx, j, rec.Host, rec.Port, rec.User, auth, rec.HostFingerprint) {
+	if !diagnoseTarget(ctx, web.store, j, rec, auth) {
 		return
 	}
 	if relay {
@@ -219,26 +227,71 @@ func (web *Web) runDiagnostic(ctx context.Context, j *diagnosticJob, id, selecti
 		j.step("relay", "passed", "ok", start)
 	}
 }
-func diagnoseSSH(ctx context.Context, j *diagnosticJob, host string, port int, user string, auth ssh.AuthMethod, fingerprint string) bool {
-	start := time.Now()
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil || len(ips) == 0 {
-		j.step("dns", "failed", diagnosticCode(err), start)
-		return false
+func diagnoseTarget(ctx context.Context, store *Store, j *diagnosticJob, rec record, auth ssh.AuthMethod) bool {
+	if rec.TunnelID != "" {
+		address := net.JoinHostPort(rec.Host, strconv.Itoa(rec.Port))
+		start := time.Now()
+		// 目标主机地址由反连通道在目标内网解析。
+		j.step("dns", "passed", "ok", start)
+		start = time.Now()
+		conn, err := store.dialTunnelTCP(ctx, rec.TunnelID, address)
+		if err != nil {
+			j.step("tcp", "failed", diagnosticCode(err), start)
+			return false
+		}
+		defer conn.Close()
+		j.step("tcp", "passed", "ok", start)
+		return diagnoseSSHConn(ctx, j, conn, address, rec.User, auth, rec.HostFingerprint)
 	}
+	if rec.JumpTargetID == "" {
+		return diagnoseSSH(ctx, j, rec.Host, rec.Port, rec.User, auth, rec.HostFingerprint)
+	}
+	address := net.JoinHostPort(rec.Host, strconv.Itoa(rec.Port))
+	start := time.Now()
+	// 目标主机地址由中转连接解析，本地不直接发起 DNS 查询。
 	j.step("dns", "passed", "ok", start)
 	start = time.Now()
-	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	jumpClient, closeJump, jumpErr := store.dialJumpChain(ctx, rec.ID, rec.JumpTargetID)
+	if jumpErr != nil {
+		j.step("tcp", "failed", diagnosticCode(jumpErr), start)
+		return false
+	}
+	defer closeJump()
+	conn, err := dialOverSSH(ctx, jumpClient, address)
 	if err != nil {
 		j.step("tcp", "failed", diagnosticCode(err), start)
 		return false
 	}
 	defer conn.Close()
 	j.step("tcp", "passed", "ok", start)
+	return diagnoseSSHConn(ctx, j, conn, address, rec.User, auth, rec.HostFingerprint)
+}
+
+func diagnoseSSH(ctx context.Context, j *diagnosticJob, host string, port int, user string, auth ssh.AuthMethod, fingerprint string) bool {
+	start := time.Now()
+	ips, lookupErr := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if lookupErr != nil || len(ips) == 0 {
+		j.step("dns", "failed", diagnosticCode(lookupErr), start)
+		return false
+	}
+	j.step("dns", "passed", "ok", start)
+	start = time.Now()
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		j.step("tcp", "failed", diagnosticCode(err), start)
+		return false
+	}
+	defer conn.Close()
+	j.step("tcp", "passed", "ok", start)
+	return diagnoseSSHConn(ctx, j, conn, address, user, auth, fingerprint)
+}
+
+func diagnoseSSHConn(ctx context.Context, j *diagnosticJob, conn net.Conn, address, user string, auth ssh.AuthMethod, fingerprint string) bool {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	start = time.Now()
+	start := time.Now()
 	hostSeen := false
 	matched := false
 	config := &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
@@ -252,7 +305,7 @@ func diagnoseSSH(ctx context.Context, j *diagnosticJob, host string, port int, u
 		j.step("fingerprint", "passed", "ok", start)
 		return nil
 	}}
-	client, _, _, err := ssh.NewClientConn(conn, net.JoinHostPort(host, strconv.Itoa(port)), config)
+	client, _, _, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()

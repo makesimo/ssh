@@ -7,6 +7,8 @@ test('系统设置子菜单、中转入口、语言菜单和导入窄屏布局',
  await expect(page.getByRole('row').filter({hasText:f.target.name})).toBeVisible()
  const relay=page.locator('.sidebar-bottom').getByRole('button',{name:'中转访问设置'})
  await expect(relay).toBeVisible();expect(await page.locator('.topbar').getByRole('button',{name:'中转访问设置'}).count()).toBe(0)
+ expect(await page.locator('.topbar').getByRole('button',{name:'系统设置'}).count()).toBe(0)
+ await expect(page.locator('#workspace-sidebar .nav-item .nav-text')).toHaveText(['SSH 连接','端口映射','帐号管理','反连通道','访问令牌','系统设置'])
  const port=await page.locator('.sidebar-bottom .muted').first().boundingBox();const entry=await relay.boundingBox();expect(entry!.y).toBeGreaterThanOrEqual(port!.y+port!.height)
  await relay.click();await expect(page.getByRole('dialog').getByText('建议不要将中转服务发布到公网',{exact:false})).toBeVisible();await page.keyboard.press('Escape')
  const theme=await page.locator('.theme-toggle').boundingBox(),language=await page.locator('.language-trigger').boundingBox();expect(language!.x).toBeGreaterThan(theme!.x)
@@ -14,7 +16,7 @@ test('系统设置子菜单、中转入口、语言菜单和导入窄屏布局',
  for(const width of [1440,390,320]){
   await page.setViewportSize({width,height:900})
   await page.getByRole('button',{name:'系统设置'}).click()
-  const menu=page.locator('#system-settings-menu');await expect(menu.getByRole('button')).toHaveCount(2)
+  const menu=page.locator('#system-settings-menu');await expect(menu.getByRole('button')).toHaveCount(3)
   const box=await menu.boundingBox();expect(box!.x).toBeGreaterThanOrEqual(0);expect(box!.x+box!.width).toBeLessThanOrEqual(width)
   await menu.getByRole('button',{name:'批量导入机器'}).click()
   const d=page.getByRole('dialog',{name:'批量导入机器'});await expect(d).toBeVisible();await expect(menu).not.toBeVisible()
@@ -41,7 +43,7 @@ test('菜单箭头垂直居中，新增设置提供完整英文',async({page})=>
   }
  }
  await page.setViewportSize({width:1440,height:900})
- for(const title of ['Import machines','Backup and restore']){
+ for(const title of ['Import machines','Backup and restore','AI settings']){
   await page.getByRole('button',{name:'System settings'}).click()
   const menu=page.locator('#system-settings-menu');await expect(menu).not.toContainText(/[\u4e00-\u9fff]/)
   await menu.getByRole('button',{name:title,exact:true}).click()

@@ -24,7 +24,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const editLimit = 2 << 20
+const noteLimit = 2 << 20
+const editLimit = 20 << 20
+const fileRequestLimit = 6*editLimit + (64 << 10) // Allow JSON escaping and request metadata.
 const transferLimit = 1 << 30
 
 type machineTargetKey struct{}
@@ -165,6 +167,59 @@ func cleanRemote(p string) (string, error) {
 	}
 	return path.Clean(p), nil
 }
+func cleanLocatePath(p string) (string, bool, error) {
+	if strings.ContainsRune(p, 0) || len(p) > 4096 || !utf8.ValidString(p) {
+		return "", false, fail(400, "文件路径无效")
+	}
+	if p == "" || p == "~" {
+		return "", true, nil
+	}
+	if strings.HasPrefix(p, "~/") {
+		return strings.TrimPrefix(p, "~/"), true, nil
+	}
+	if !path.IsAbs(p) {
+		return "", false, fail(400, "请使用绝对路径")
+	}
+	return path.Clean(p), false, nil
+}
+func locateError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case os.IsNotExist(err):
+		return fail(404, "路径不存在")
+	case os.IsPermission(err):
+		return fail(403, "没有权限访问此路径")
+	default:
+		return err
+	}
+}
+func listRemoteDirectory(ctx context.Context, c *sftp.Client, p string) ([]fileEntry, error) {
+	entries, err := c.ReadDirContext(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]fileEntry, 0, len(entries))
+	for _, st := range entries {
+		kind := "file"
+		if st.IsDir() {
+			kind = "directory"
+		} else if st.Mode()&os.ModeSymlink != 0 {
+			kind = "link"
+			if target, statErr := c.Stat(path.Join(p, st.Name())); statErr == nil && target.IsDir() {
+				kind = "directory"
+			}
+		}
+		items = append(items, fileEntry{st.Mode()&os.ModeSymlink != 0, st.Name(), path.Join(p, st.Name()), kind, st.Size(), st.ModTime()})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if (items[i].Kind == "directory") != (items[j].Kind == "directory") {
+			return items[i].Kind == "directory"
+		}
+		return items[i].Name < items[j].Name
+	})
+	return items, nil
+}
 func version(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 func readText(c *sftp.Client, p string) ([]byte, error) {
 	f, err := c.Open(p)
@@ -180,14 +235,14 @@ func readText(c *sftp.Client, p string) ([]byte, error) {
 		return nil, fail(422, "仅支持查看普通文件")
 	}
 	if st.Size() > editLimit {
-		return nil, fail(413, "文件超过 2 MiB，请下载查看")
+		return nil, fail(413, "文件超过 20 MiB，请下载查看")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, editLimit+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(b) > editLimit {
-		return nil, fail(413, "文件超过 2 MiB，请下载查看")
+		return nil, fail(413, "文件超过 20 MiB，请下载查看")
 	}
 	if !utf8.Valid(b) || strings.ContainsRune(string(b), 0) {
 		return nil, fail(422, "文件不是 UTF-8 文本，请下载查看")
@@ -304,7 +359,7 @@ func removeRemote(ctx context.Context, c *sftp.Client, p string, depth int) erro
 }
 func (web *Web) files(w http.ResponseWriter, r *http.Request) {
 	var in fileRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, fileRequestLimit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
 		apiError(w, 400, "文件请求无效")
@@ -314,7 +369,14 @@ func (web *Web) files(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "只允许一个请求对象")
 		return
 	}
-	p, err := cleanRemote(in.Path)
+	var p string
+	var locateHome bool
+	var err error
+	if in.Op == "locate" {
+		p, locateHome, err = cleanLocatePath(in.Path)
+	} else {
+		p, err = cleanRemote(in.Path)
+	}
 	if err != nil {
 		machineFailure(w, err)
 		return
@@ -338,31 +400,66 @@ func (web *Web) files(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			break
 		}
-		var entries []os.FileInfo
-		entries, err = c.ReadDirContext(ctx, p)
+		var items []fileEntry
+		items, err = listRemoteDirectory(ctx, c, p)
 		if err != nil {
 			break
 		}
-		items := make([]fileEntry, 0, len(entries))
-		for _, st := range entries {
-			kind := "file"
-			if st.IsDir() {
-				kind = "directory"
-			} else if st.Mode()&os.ModeSymlink != 0 {
-				kind = "link"
-				if target, statErr := c.Stat(path.Join(p, st.Name())); statErr == nil && target.IsDir() {
-					kind = "directory"
+		result = map[string]any{"path": p, "entries": items}
+	case "locate":
+		if locateHome {
+			var home string
+			home, err = c.RealPath(".")
+			if err != nil {
+				err = locateError(err)
+				break
+			}
+			if p == "" {
+				p = home
+			} else {
+				p = path.Clean(path.Join(home, p))
+				if len(p) > 4096 {
+					err = fail(400, "文件路径无效")
+					break
 				}
 			}
-			items = append(items, fileEntry{st.Mode()&os.ModeSymlink != 0, st.Name(), path.Join(p, st.Name()), kind, st.Size(), st.ModTime()})
 		}
-		sort.Slice(items, func(i, j int) bool {
-			if (items[i].Kind == "directory") != (items[j].Kind == "directory") {
-				return items[i].Kind == "directory"
+		p, err = c.RealPath(p)
+		if err != nil {
+			err = locateError(err)
+			break
+		}
+		var st os.FileInfo
+		st, err = c.Stat(p)
+		if err != nil {
+			err = locateError(err)
+			break
+		}
+		if st.IsDir() {
+			var items []fileEntry
+			items, err = listRemoteDirectory(ctx, c, p)
+			if err != nil {
+				err = locateError(err)
+				break
 			}
-			return items[i].Name < items[j].Name
-		})
-		result = map[string]any{"path": p, "entries": items}
+			result = map[string]any{"path": p, "kind": "directory", "entries": items}
+			break
+		}
+		parent := path.Dir(p)
+		var items []fileEntry
+		items, err = listRemoteDirectory(ctx, c, parent)
+		if err != nil {
+			err = locateError(err)
+			break
+		}
+		kind := "file"
+		for _, item := range items {
+			if item.Path == p {
+				kind = item.Kind
+				break
+			}
+		}
+		result = map[string]any{"path": parent, "target": p, "kind": kind, "entries": items}
 	case "preview":
 		result, err = readPreview(c, p)
 	case "read":
@@ -377,7 +474,7 @@ func (web *Web) files(w http.ResponseWriter, r *http.Request) {
 		}
 	case "write":
 		if len(in.Content) > editLimit {
-			err = fail(413, "文件超过 2 MiB")
+			err = fail(413, "文件超过 20 MiB")
 			break
 		}
 		if !utf8.ValidString(in.Content) || strings.ContainsRune(in.Content, 0) {

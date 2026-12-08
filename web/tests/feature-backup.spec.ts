@@ -56,7 +56,7 @@ test('桌面备份：调用保存桥接、取消与成功后清除密码',async(
   Call:async(method:string,path:string,body:string)=>{const response=await page.request.fetch('/api'+path,{method,data:body?JSON.parse(body):undefined});return {status:response.status(),data:await response.json()}},
   SaveBackup:(data:string)=>{expect(Buffer.from(data,'base64').subarray(0,8).toString()).toBe('SGBACK01');saves++;return accept},
  })
- await page.goto('/');await page.getByLabel('管理员密码',{exact:true}).fill(f.admin_password);await page.getByRole('button',{name:'进入中转台'}).click();await page.locator('.menu-trigger').getByText('管理员',{exact:true}).click();await page.getByRole('button',{name:'备份与恢复',exact:true}).click()
+ await page.goto('/');await page.getByLabel('管理员密码',{exact:true}).fill(f.admin_password);await page.getByRole('button',{name:'进入中转台'}).click();await page.getByRole('button',{name:'系统设置'}).click();await page.getByRole('button',{name:'备份与恢复',exact:true}).click()
  const d=page.getByRole('dialog',{name:'备份与恢复',exact:true})
  for(const accepted of [false,true]){
   accept=accepted;await d.getByLabel('备份验证：管理员密码').fill(f.admin_password);await d.getByLabel('备份密码',{exact:true}).fill('desktop-backup-password');await d.getByLabel('确认备份密码').fill('desktop-backup-password');await d.getByRole('button',{name:'导出加密备份'}).click();await expect(d.getByRole('status')).toContainText(accepted?'已生成加密备份':'已取消');await expect(d.getByLabel('备份密码',{exact:true})).toHaveValue('')

@@ -28,6 +28,13 @@ watch(() => [ownList.total, ownList.pageSize, ownList.loading], () => {
 })
 const loadError = computed(() => list.error || ownList.error)
 const notice = ref(''), formError = ref(''), busy = ref('')
+const quickTarget = ref(''), quickPort = ref(''), quickScope = ref<'loopback' | 'shared'>('loopback'), quickError = ref('')
+const quickPortNumber = computed(() => {
+  const raw = String(quickPort.value ?? '').trim()
+  if (!/^\d+$/.test(raw)) return 0
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 0
+})
 const targetFilter = ref(''), directionFilter = ref(''), scopeFilter = ref(''), statusFilter = ref('')
 const drawer = ref<HTMLDialogElement>(), editing = ref(false), currentTarget = ref(''), globalCreate = ref(false)
 const form = reactive<Mapping>({ id: '', target_id: '', name: '', direction: 'local', service_host: '127.0.0.1', service_port: 3000, listen_port: 3000, scope: 'loopback', auto_start: false, revision: 0 })
@@ -71,19 +78,48 @@ async function refreshAfterWrite(firstPage = false) {
     !props.overview && !drawer.value?.open ? refreshSummary() : Promise.resolve(),
   ])
 }
-function show(target: Pick<TargetOption, 'id'>) { if (currentTarget.value !== target.id) ownList.reset(); currentTarget.value = target.id; editing.value = false; globalCreate.value = false; notice.value = ''; formError.value = ''; drawer.value?.showModal(); void ownList.load() }
+function show(target: Pick<TargetOption, 'id'>) { if (currentTarget.value !== target.id) ownList.reset(); currentTarget.value = target.id; editing.value = false; globalCreate.value = false; notice.value = ''; formError.value = ''; quickPort.value = ''; quickError.value = ''; drawer.value?.showModal(); void ownList.load() }
 
 function configure(r?: MappingView, global = false) {
   if (r) currentTarget.value = r.target_id
   globalCreate.value = global
   Object.assign(form, { id: r?.id || '', target_id: r?.target_id || currentTarget.value || targetFilter.value || props.targets[0]?.id || '', name: r?.name || '', direction: r?.direction || (directionFilter.value === 'reverse' ? 'reverse' : 'local'), service_host: r?.service_host || '127.0.0.1', service_port: r?.service_port || 3000, listen_port: r?.listen_port || 3000, scope: r?.scope || 'loopback', auto_start: r?.auto_start || false, revision: r?.revision || 0 })
-  listenEdited.value = !!r; editing.value = true; formError.value = ''; notice.value = ''; drawer.value?.showModal(); if (currentTarget.value) void ownList.load()
+  listenEdited.value = !!r; editing.value = true; formError.value = ''; quickError.value = ''; notice.value = ''; drawer.value?.showModal(); if (currentTarget.value) void ownList.load()
 }
 function addGlobal() { currentTarget.value = ''; configure(undefined, true) }
 function close() { if (busy.value) return; editing.value = false; drawer.value?.close() }
-function cancelEdit() { editing.value = false; formError.value = ''; if(globalCreate.value) drawer.value?.close() }
+function cancelEdit() { editing.value = false; formError.value = ''; quickError.value = ''; if(globalCreate.value) drawer.value?.close() }
 function changeDirection() { form.scope = 'loopback'; formError.value = '' }
 function servicePortInput() { if(!listenEdited.value) form.listen_port = form.service_port }
+async function quickCreate(targetID: string) {
+  if (busy.value) return
+  quickError.value = ''; notice.value = ''
+  const id = targetID || quickTarget.value || props.targets[0]?.id || ''
+  if (!id) { quickError.value = msg('mapping.quickTargetRequired'); return }
+  const port = quickPortNumber.value
+  if (!port) { quickError.value = msg('mapping.quickPortInvalid'); return }
+  busy.value = 'quick'
+  try {
+    const saved = await api<Mapping>('/mappings', 'POST', {
+      id: '',
+      target_id: id,
+      name: t('mapping.quickName', [port]),
+      direction: 'local',
+      service_host: '127.0.0.1',
+      service_port: port,
+      listen_port: port,
+      scope: quickScope.value,
+      auto_start: false,
+      revision: 0,
+    })
+    try { await api(mappingPath(saved.id) + '/start', 'POST', {}) }
+    catch (e) { await refreshAfterWrite(true); quickError.value = msg('text.17c65f1e5cd4', [message(e)]); return }
+    quickPort.value = ''
+    await refreshAfterWrite(true)
+    notice.value = msg('text.1ab746e88d1f')
+  } catch (e) { quickError.value = message(e) }
+  finally { busy.value = '' }
+}
 async function save(start: boolean) {
   if (busy.value) return
   const creating = !form.id
@@ -109,6 +145,10 @@ async function action(r: MappingView, op: 'start' | 'stop' | 'delete') {
   finally { busy.value = '' }
 }
 async function copy(address: string, r: Mapping) { try { await navigator.clipboard.writeText(address); notice.value = msg('text.39007f022326', [listenSide(r), address]) } catch { notice.value = msg('text.933a359bc278', [address]) } }
+watch(() => [props.targets, targetFilter.value] as const, ([targets, filter]) => {
+  if (filter && targets.some(item => item.id === filter)) { quickTarget.value = filter; return }
+  if (!targets.some(item => item.id === quickTarget.value)) quickTarget.value = targets[0]?.id || ''
+}, { immediate: true })
 watchPageQuery(() => [targetFilter.value, directionFilter.value, scopeFilter.value, statusFilter.value], () => { if (props.overview) void list.load(1) }, list.invalidate)
 watch(() => props.overview, value => { if (value) void list.load() })
 onMounted(() => { void refresh(); timer = setInterval(() => { if (document.visibilityState !== 'hidden' && !list.loading && !ownList.loading && !list.error && !ownList.error) void refresh(true) }, 1500) })
@@ -120,6 +160,16 @@ defineExpose({ show, refresh, counts })
     <header class="page-heading mapping-page-heading"><div><h1>{{ t('text.c263674112e4') }}</h1><div class="mapping-description muted"><span>{{ t('text.54d679dc7d91') }}</span><MappingHelp inline :local-side="localSide" :local-desktop="localDesktop" /></div></div><div class="page-heading-actions"><button class="primary" :disabled="!loaded || !targets.length" @click="addGlobal">{{ t('text.9ea48f1f6488') }}</button></div></header>
     <div class="mapping-stats"><div v-for="[title, count] in stats" :key="title"><small>{{ display(title) }}</small><strong>{{ display(count) }}<small>{{ t('text.f4b3a5c9d858') }}</small></strong></div></div>
     <p v-if="list.error" class="mapping-error" role="alert">{{ display(list.error) }} <button @click="list.retry">{{ t('text.b8784c8dd563') }}</button></p><p v-if="notice" class="mapping-notice" role="status">{{ display(notice) }}</p>
+    <form v-if="targets.length" class="mapping-quick" novalidate @submit.prevent="quickCreate(quickTarget)">
+      <div class="mapping-quick-head"><strong>{{ t('mapping.quickTitle') }}</strong><small>{{ display(quickPortNumber ? t('mapping.quickPreview', [quickPortNumber, localSide]) : t('mapping.quickHint', [localSide])) }}</small></div>
+      <div class="mapping-quick-row">
+        <select v-model="quickTarget" class="mapping-quick-target" :aria-label="t('mapping.quickTarget')" :disabled="!!busy || !loaded"><option v-for="item in targets" :key="item.id" :value="display(item.id)">{{ display(item.name) }}</option></select>
+        <input v-model="quickPort" class="mapping-quick-port" type="number" min="1" max="65535" step="1" inputmode="numeric" :disabled="!!busy || !loaded" :aria-label="t('mapping.quickPort')" :placeholder="t('mapping.quickPortPlaceholder')" @input="quickError = ''">
+        <select v-model="quickScope" class="mapping-quick-scope" :aria-label="t('mapping.quickScope')" :disabled="!!busy || !loaded"><option value="loopback">{{ t('text.e2d4c5024c7e') }}</option><option value="shared">{{ t('text.aecac45b6906') }}</option></select>
+        <button type="submit" class="primary" :disabled="!!busy || !loaded">{{ display(busy === 'quick' ? t('mapping.quickBusy') : t('mapping.quickSubmit')) }}</button>
+      </div>
+      <p v-if="quickError" class="mapping-error mapping-quick-error" role="alert">{{ display(quickError) }}</p>
+    </form>
     <div class="mapping-panel"><div class="mapping-filters"><select v-model="targetFilter" :aria-label="t('text.393372f9ebef')"><option value="">{{ t('text.29d9802b8fac') }}</option><option v-for="t in targets" :key="t.id" :value="display(t.id)">{{ display(t.name) }}</option></select><select v-model="directionFilter" :aria-label="t('text.f90bdae76f84')"><option value="">{{ t('text.8203eb23c5f9') }}</option><option value="local">{{ t('text.e8064639f37e') }}</option><option value="reverse">{{ t('text.57e1e4c2dde5') }}</option></select><select v-model="scopeFilter" :aria-label="t('text.0183de71bee7')"><option value="">{{ t('text.6eca2f053bd8') }}</option><option value="loopback">{{ t('text.e2d4c5024c7e') }}</option><option value="shared">{{ t('text.aecac45b6906') }}</option></select><select v-model="statusFilter" :aria-label="t('text.7d271766076e')"><option value="">{{ t('text.0a379c1e7398') }}</option><option value="running">{{ t('text.1f0eb99b7ed0') }}</option><option value="stopped">{{ t('text.f006455e3baf') }}</option><option value="connecting">{{ t('text.a898478be181') }}</option><option value="error">{{ t('text.428fb8bfeecf') }}</option></select><button v-if="targetFilter || directionFilter || scopeFilter || statusFilter" @click="resetFilters">{{ t('text.657d9cbf45ec') }}</button></div>
       <div ref="tableScroll" class="mapping-table-scroll"><table class="mapping-table"><thead><tr><th>{{ t('text.c9e633b49d9e') }}</th><th>{{ t('text.d6ccc764e2a7') }}</th><th>{{ t('text.1121471a0ff4') }}</th><th>{{ t('text.ca757045f8c1') }}</th><th>{{ t('text.dd4f47c87627') }}</th><th>{{ t('text.6320b4a8722a') }}</th><th>{{ t('text.ed31fbb483ee') }}</th></tr></thead><tbody><tr v-for="r in filtered" :key="r.id"><td><strong>{{ display(r.name) }}</strong><small>{{ display(r.auto_start ? t('text.bcd8ce25f848') : t('text.465cf4bc77fc')) }}</small></td><td><button class="mapping-link" @click="show({ id: r.target_id })">{{ display(targetName(r.target_id)) }}</button></td><td :title="display(directionHelp(r.direction))">{{ display(directionName(r)) }}</td><td><code>{{ display(endpoint(r.service_host, r.service_port)) }}</code><small>{{ display(serviceSide(r)) }}</small></td><td><strong class="mapping-address">→ {{ display(r.access_addresses[0] || t('text.d257d5fabc09')) }}</strong><small>{{ display(listenSide(r)) }}{{ t('text.ca5c2325bd56') }} {{ display(r.bind_address) }}</small><span class="mapping-scope" :class="{ shared: r.scope === 'shared' }">{{ display(scopeName(r)) }}</span></td><td><span class="mapping-status" :class="r.status">● {{ display(labels[r.status]) }}</span><small v-if="r.connections">{{ display(r.connections) }} {{ t('text.f049a804462a') }}</small><small v-if="r.error" class="mapping-error-text">{{ display(r.error) }}</small><small v-if="r.warning" class="mapping-warning">{{ display(r.warning) }}</small><small v-if="r.last_error" class="mapping-error-text">{{ display(r.last_error) }}</small></td><td><div class="mapping-actions"><MappingOpenLink :mapping="r" :local-desktop="localDesktop" @error="notice = $event" /><button :disabled="!r.access_addresses.length" @click="copy(r.access_addresses[0]!, r)">{{ t('text.4c6de01bbe86') }}</button><button :disabled="!!busy" @click="configure(r)">{{ t('text.051836569928') }}</button><button :disabled="!!busy" @click="action(r, ['running','connecting'].includes(r.status) ? 'stop' : 'start')">{{ display(['running','connecting'].includes(r.status) ? t('text.ca4d973c0b00') : r.status === 'error' ? t('text.b8784c8dd563') : t('text.56410fc65314')) }}</button></div></td></tr></tbody></table></div>
       <div v-if="loaded && !filtered.length" class="mapping-empty">{{ display(summary.total ? t('text.8edce10e7400') : t('text.fc144b45fb53')) }}</div><div v-if="!loaded" class="mapping-empty">{{ display(loadError ? t('text.1c1966d71842') : t('text.ff9620fafb3d')) }}</div><Pagination :label="t('text.d64c99930a61')" v-bind="list" @change="list.change($event, tableScroll)" />
@@ -128,7 +178,17 @@ defineExpose({ show, refresh, counts })
   <Teleport to="body"><dialog ref="drawer" class="mapping-ui mapping-dialog" :data-theme="theme" :aria-label="t('text.9980a68dde86')" @cancel.prevent="close">
     <header class="mapping-dialog-heading"><div><h2>{{ display(editing ? (form.id ? t('text.4afbbdfed7e0') : t('text.e250746cb10e')) : t('text.c263674112e4')) }}</h2><small>{{ display(globalCreate ? t('text.d74277f98f8b') : targetName(currentTarget)) }}</small></div><button :disabled="!!busy" :aria-label="t('text.d1794b83ea2d')" @click="close">×</button></header>
     <div ref="drawerScroll" class="mapping-dialog-body"><MappingHelp :local-side="localSide" :local-desktop="localDesktop" /><p v-if="ownList.error" class="mapping-error" role="alert">{{ display(ownList.error) }} <button @click="ownList.retry">{{ t('text.b8784c8dd563') }}</button></p><p v-if="notice" class="mapping-notice" role="status">{{ display(notice) }}</p>
-      <template v-if="!editing"><div class="mapping-heading"><h3>{{ t('text.88bd49dad258') }} {{ display(ownList.total) }}</h3><button class="primary" :disabled="!!busy || !loaded" @click="configure()">{{ t('text.9ea48f1f6488') }}</button></div><p v-if="!own.length" class="mapping-empty">{{ t('text.c82318eb700e') }}</p>
+      <template v-if="!editing">
+        <form class="mapping-quick" novalidate @submit.prevent="quickCreate(currentTarget)">
+          <div class="mapping-quick-head"><strong>{{ t('mapping.quickTitle') }}</strong><small>{{ display(quickPortNumber ? t('mapping.quickPreview', [quickPortNumber, localSide]) : t('mapping.quickHint', [localSide])) }}</small></div>
+          <div class="mapping-quick-row">
+            <input v-model="quickPort" class="mapping-quick-port" type="number" min="1" max="65535" step="1" inputmode="numeric" :disabled="!!busy || !loaded" :aria-label="t('mapping.quickPort')" :placeholder="t('mapping.quickPortPlaceholder')" @input="quickError = ''">
+            <select v-model="quickScope" class="mapping-quick-scope" :aria-label="t('mapping.quickScope')" :disabled="!!busy || !loaded"><option value="loopback">{{ t('text.e2d4c5024c7e') }}</option><option value="shared">{{ t('text.aecac45b6906') }}</option></select>
+            <button type="submit" class="primary" :disabled="!!busy || !loaded">{{ display(busy === 'quick' ? t('mapping.quickBusy') : t('mapping.quickSubmit')) }}</button>
+          </div>
+          <p v-if="quickError" class="mapping-error mapping-quick-error" role="alert">{{ display(quickError) }}</p>
+        </form>
+        <div class="mapping-heading"><h3>{{ t('text.88bd49dad258') }} {{ display(ownList.total) }}</h3><button :disabled="!!busy || !loaded" @click="configure()">{{ t('text.9ea48f1f6488') }}</button></div><p v-if="!own.length" class="mapping-empty">{{ t('text.c82318eb700e') }}</p>
         <article v-for="r in own" :key="r.id" class="mapping-rule"><header><div><strong>{{ display(r.name) }}</strong><small>{{ display(directionName(r)) }} · {{ display(scopeName(r)) }}</small></div><span class="mapping-status" :class="r.status">● {{ display(labels[r.status]) }}</span></header><div class="mapping-route"><div><small>{{ t('text.6631d98044d0') }} {{ display(serviceSide(r)) }}</small><code>{{ display(endpoint(r.service_host, r.service_port)) }}</code></div><span>→</span><div><small>{{ t('text.12655bbe7042') }} {{ display(listenSide(r)) }}</small><code>{{ display(r.access_addresses[0] || r.bind_address) }}</code><small>{{ t('text.faf9aa976106') }} {{ display(r.bind_address) }}</small></div></div><p v-if="r.error" class="mapping-error">{{ display(r.error) }}</p><p v-if="r.warning" class="mapping-warning">{{ display(r.warning) }}</p><p v-if="r.last_error" class="mapping-error">{{ display(r.last_error) }}</p><div class="mapping-rule-footer"><small>{{ display(r.auto_start ? t('text.bcd8ce25f848') : t('text.465cf4bc77fc')) }} · {{ display(r.connections) }} {{ t('text.f049a804462a') }}</small><div class="mapping-actions"><MappingOpenLink :mapping="r" :local-desktop="localDesktop" @error="notice = $event" /><button :disabled="!r.access_addresses.length" @click="copy(r.access_addresses[0]!, r)">{{ t('text.4c6de01bbe86') }}</button><button :disabled="!!busy" @click="configure(r)">{{ t('text.051836569928') }}</button><button :disabled="!!busy" @click="action(r, ['running','connecting'].includes(r.status) ? 'stop' : 'start')">{{ display(['running','connecting'].includes(r.status) ? t('text.ca4d973c0b00') : t('text.56410fc65314')) }}</button><button class="mapping-delete" :disabled="!!busy" @click="action(r, 'delete')">{{ t('text.2f9daa828907') }}</button></div></div></article>
         <Pagination v-if="ownList.total >= 20" :label="t('text.26dd57acef37')" v-bind="ownList" @change="ownList.change($event, drawerScroll)" />
       </template>
@@ -293,6 +353,62 @@ defineExpose({ show, refresh, counts })
   background: var(--mp-card);
   box-shadow: var(--shadow-xs);
   overflow: hidden;
+}
+
+.mapping-quick {
+  border: 1px solid var(--mp-border-strong);
+  border-radius: var(--radius-md, 10px);
+  background: var(--mp-card);
+  box-shadow: var(--shadow-xs);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+
+.mapping-quick-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 10px;
+}
+
+.mapping-quick-head strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.mapping-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mapping-quick-row .mapping-quick-target {
+  flex: 1 1 160px;
+  min-width: 140px;
+  max-width: 240px;
+}
+
+.mapping-quick-row .mapping-quick-port {
+  flex: 1 1 160px;
+  min-width: 130px;
+}
+
+.mapping-quick-row .mapping-quick-scope {
+  flex: 0 1 180px;
+  width: auto;
+  min-width: 140px;
+}
+
+.mapping-quick-row button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.mapping-quick-error {
+  margin: 10px 0 0;
 }
 
 .mapping-filters {
@@ -887,6 +1003,17 @@ defineExpose({ show, refresh, counts })
   }
   .mapping-form-footer {
     flex-wrap: wrap;
+  }
+  .mapping-quick {
+    padding: 12px;
+  }
+  .mapping-quick-row .mapping-quick-target,
+  .mapping-quick-row .mapping-quick-port,
+  .mapping-quick-row .mapping-quick-scope,
+  .mapping-quick-row button {
+    flex: 1 1 100%;
+    max-width: none;
+    min-width: 0;
   }
 }
 </style>

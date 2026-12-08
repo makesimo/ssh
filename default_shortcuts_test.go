@@ -18,8 +18,11 @@ func TestDefaultShortcutsPreserveEditsAndDeletions(t *testing.T) {
 	}
 	defer s.Close()
 	var count int
-	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts").Scan(&count); err != nil || count != 4 {
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE kind='command'").Scan(&count); err != nil || count != 4 {
 		t.Fatalf("commands were reseeded: %d %v", count, err)
+	}
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE kind='ai_prompt'").Scan(&count); err != nil || count != len(defaultAIShortcuts) {
+		t.Fatalf("default AI prompts count mismatch: %d %v", count, err)
 	}
 	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE name='My directory' AND command='pwd -P'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("edit was lost: %d %v", count, err)
@@ -33,7 +36,7 @@ func TestDefaultShortcutsUpgradePreservesExistingCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Reproduce a pre-defaults database with an existing global command.
-	if _, err = s.db.Exec("DELETE FROM settings WHERE name='default_shortcuts_v1'; DELETE FROM shortcuts; INSERT INTO shortcuts(id,name,command,target_id) VALUES('custom','My directory','pwd','*')"); err != nil {
+	if _, err = s.db.Exec("DELETE FROM settings WHERE name IN ('default_shortcuts_v1','default_ai_shortcuts_v1'); DELETE FROM shortcuts; INSERT INTO shortcuts(id,name,command,target_id) VALUES('custom','My directory','pwd','*')"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -43,8 +46,11 @@ func TestDefaultShortcutsUpgradePreservesExistingCommands(t *testing.T) {
 	}
 	defer s.Close()
 	var count int
-	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE target_id='*'").Scan(&count); err != nil || count != 5 {
-		t.Fatalf("upgrade defaults: %d %v", count, err)
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE target_id='*' AND kind='command'").Scan(&count); err != nil || count != 5 {
+		t.Fatalf("upgrade command defaults: %d %v", count, err)
+	}
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE target_id='*' AND kind='ai_prompt'").Scan(&count); err != nil || count != len(defaultAIShortcuts) {
+		t.Fatalf("upgrade AI prompt defaults: %d %v", count, err)
 	}
 	var name string
 	if err = s.db.QueryRow("SELECT name FROM shortcuts WHERE id='custom'").Scan(&name); err != nil || name != "My directory" {

@@ -61,7 +61,7 @@ func TestRecordNotesPersistenceAndConflict(t *testing.T) {
 		t.Fatal("配置更新丢失笔记")
 	}
 	request(map[string]any{"op": "write", "content": "确认覆盖", "overwrite": true}, 200)
-	request(map[string]string{"op": "write", "content": strings.Repeat("x", editLimit+1)}, 413)
+	request(map[string]string{"op": "write", "content": strings.Repeat("x", noteLimit+1)}, 413)
 	request(map[string]string{"op": "delete"}, 400)
 	request(map[string]string{"op": "read", "path": "/tmp/任意文件"}, 400)
 	other, err := OpenStore(f.store.dir)

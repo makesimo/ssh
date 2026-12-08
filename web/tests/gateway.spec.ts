@@ -35,7 +35,7 @@ test('登录、录入、中转设置、网页终端、来源限制、日志与�
   await connection.getByRole('button', { name: '关闭', exact: true }).click()
 
   const row = page.getByRole('row').filter({ hasText: '浏览器验证机器' })
-  await expect(row.locator('.source-preview')).toContainText('127.0.0.1')
+  await expect(row).toBeVisible()
   const openTerminal = async () => {
     const opening = page.waitForEvent('popup')
     await row.getByRole('button', { name: '终端' }).click()

@@ -3,7 +3,7 @@ import { msg, t, display } from './i18n'
 import { ref } from 'vue'
 import type { TerminalConnectionInfo } from './terminal-transport'
 import type { Target } from './api'
-defineProps<{ target: Target; connection?: TerminalConnectionInfo; readonly?: boolean }>()
+defineProps<{ target: Target; jumpTargetName?: string; tunnelName?: string; tunnelOnline?: boolean; connection?: TerminalConnectionInfo; readonly?: boolean }>()
 const emit = defineEmits<{ edit: [] }>()
 const dialog = ref<HTMLDialogElement>(),
   copyNote = ref('')
@@ -61,6 +61,18 @@ defineExpose({ show })
         <dd>{{ display(connection?.host || '—') }}</dd>
         <dt>{{ t('text.7a63b404f1b1') }}</dt>
         <dd>{{ display(connection?.port || '—') }}</dd>
+        <template v-if="target.tunnel_id && tunnelName">
+          <dt>{{ t('target.tunnelLabel') }}</dt>
+          <dd :title="display(tunnelName)">{{ display(tunnelName) }} · {{ display(tunnelOnline ? t('tunnel.statusOnline') : t('tunnel.statusOffline')) }}</dd>
+        </template>
+        <template v-if="target.jump_target_id && jumpTargetName">
+          <dt>{{ t('target.jumpHostLabel') }}</dt>
+          <dd :title="display(jumpTargetName)">{{ display(jumpTargetName) }}</dd>
+        </template>
+        <template v-if="target.remark">
+          <dt>{{ t('target.remarkLabel') }}</dt>
+          <dd class="connection-remark" :title="display(target.remark)">{{ display(target.remark) }}</dd>
+        </template>
       </dl>
       <div class="config-footer">
         <small>{{ display(copyNote) }}</small

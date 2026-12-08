@@ -96,6 +96,25 @@ function sendCommand(command: string) {
   connection?.input(command)
   terminal?.focus()
 }
+function fillCommand(command: string) {
+  if (!connected.value || props.active === false) return
+  connection?.input(command.replace(/[\r\n]+$/g, ''))
+  terminal?.focus()
+}
+function getRecentOutput(maxLines = 50) {
+  if (!terminal) return ''
+  const selected = terminal.getSelection?.().trim()
+  if (selected) return selected
+  const buffer = terminal.buffer?.active
+  if (!buffer) return ''
+  const lines: string[] = []
+  for (let i = buffer.length - 1; i >= 0 && lines.length < maxLines; i--) {
+    const line = buffer.getLine(i)?.translateToString(true) ?? ''
+    if (!lines.length && !line.trim()) continue
+    lines.push(line)
+  }
+  return lines.reverse().join('\n').trim()
+}
 function changeDirectory(path: string) {
   // 清除未提交的输入，并将路径作为一个 shell 参数，避免空格或引号改变命令含义。
   const quoted = "'" + path.replaceAll("'", "'\\''") + "'"
@@ -110,7 +129,7 @@ function clear() {
   terminal?.clear()
   terminal?.focus()
 }
-defineExpose({ sendCommand, enterDirectory, clear, reconnect: connect })
+defineExpose({ sendCommand, fillCommand, getRecentOutput, enterDirectory, clear, reconnect: connect })
 onMounted(() => {
   terminal = new Terminal({
     cursorBlink: true,

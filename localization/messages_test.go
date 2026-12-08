@@ -8,7 +8,7 @@ import (
 )
 
 func TestErrorMetadata(t *testing.T) {
-	for _, source := range []string{"用户名或密码不正确", "凭证已锁定，请先输入主密码解锁", "文件超过 2 MiB，请下载查看", "已连接"} {
+	for _, source := range []string{"用户名或密码不正确", "凭证已锁定，请先输入主密码解锁", "文件超过 20 MiB，请下载查看", "已连接"} {
 		if info := Describe(source); info.Key == "" {
 			t.Fatalf("缺少消息标识：%s", source)
 		}

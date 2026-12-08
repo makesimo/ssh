@@ -42,28 +42,35 @@ type loginAttempts struct {
 }
 
 type Web struct {
-	diagnostics    map[string]*diagnosticJob
-	sharedMachines map[string]sharedMachine
-	updateClient   *updater.Client
-	masterSlots    chan struct{}
-	publicOrigin   *url.URL
-	mappings       *MappingManager
-	localDesktop   bool
-	ctx            context.Context
-	store          *Store
-	sshAddress     string
-	relayHost      string
-	signer         ssh.Signer
-	mu             sync.Mutex
-	sessions       map[string]browserSession
-	attempts       map[string]loginAttempts
-	terminals      chan struct{}
-	machineSlots   chan struct{}
+	diagnostics     map[string]*diagnosticJob
+	sharedMachines  map[string]sharedMachine
+	updateClient    *updater.Client
+	masterSlots     chan struct{}
+	publicOrigin    *url.URL
+	tunnelAgentsDir string
+	mappings        *MappingManager
+	localDesktop    bool
+	ctx             context.Context
+	store           *Store
+	sshAddress      string
+	relayHost       string
+	signer          ssh.Signer
+	mu              sync.Mutex
+	sessions        map[string]browserSession
+	attempts        map[string]loginAttempts
+	tunnelAttempts  map[string]loginAttempts
+	terminals       chan struct{}
+	machineSlots    chan struct{}
 }
 
 // NewWeb 提供同源管理页面和 API；ctx 取消时终止全部网页终端。
 func NewWeb(ctx context.Context, store *Store, signer ssh.Signer, sshAddress string) *Web {
-	return &Web{updateClient: updater.New(updater.Repository, updater.Version), masterSlots: make(chan struct{}, 1), mappings: store.mappingManager(ctx), ctx: ctx, store: store, signer: signer, sshAddress: sshAddress, sessions: make(map[string]browserSession), attempts: make(map[string]loginAttempts), terminals: make(chan struct{}, 32), machineSlots: make(chan struct{}, 16)}
+	return &Web{updateClient: updater.New(updater.Repository, updater.Version), masterSlots: make(chan struct{}, 1), mappings: store.mappingManager(ctx), ctx: ctx, store: store, signer: signer, sshAddress: sshAddress, sessions: make(map[string]browserSession), attempts: make(map[string]loginAttempts), tunnelAttempts: make(map[string]loginAttempts), terminals: make(chan struct{}, 32), machineSlots: make(chan struct{}, 16)}
+}
+
+// SetTunnelAgentsDir 指定预编译反连通道程序目录，供下载接口查找。
+func (web *Web) SetTunnelAgentsDir(dir string) {
+	web.tunnelAgentsDir = strings.TrimSpace(dir)
 }
 
 // SetPublicOrigin 在启动服务前设置反向代理的固定外部来源，不信任转发请求头。
@@ -126,6 +133,7 @@ func (web *Web) Handler() http.Handler {
 	web.mappingRoutes(mux)
 	web.userRoutes(mux)
 	web.accessTokenRoutes(mux)
+	web.tunnelRoutes(mux)
 	mux.HandleFunc("POST /api/login", web.login)
 	mux.HandleFunc("POST /api/logout", web.protected(web.logout))
 	mux.HandleFunc("GET /api/me", web.protected(web.me))
@@ -133,6 +141,7 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("GET /api/targets/summary", web.protected(web.targetSummary))
 	mux.HandleFunc("GET /api/targets/{id}", web.machineProtected(web.targetDetail))
 	web.shortcutRoutes(mux)
+	web.aiRoutes(mux)
 	mux.HandleFunc("GET /api/targets", web.protected(web.targetPage))
 	mux.HandleFunc("POST /api/targets", web.administrator(web.put))
 	mux.HandleFunc("PUT /api/targets/{id}", web.administrator(web.put))
@@ -156,6 +165,19 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { apiError(w, 404, "接口不存在") })
 	mux.Handle("/", assetHandler())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, mappingProxyPrefix) {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Header.Get("Sec-Fetch-Site") == "cross-site" || !web.sameOrigin(r) {
+				apiError(w, 403, "不允许跨站请求")
+				return
+			}
+			if web.store.MasterPasswordStatus().Locked {
+				apiError(w, 423, ErrMasterLocked.Error())
+				return
+			}
+			mux.ServeHTTP(w, r)
+			return
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -442,6 +464,11 @@ func (web *Web) put(w http.ResponseWriter, r *http.Request) {
 
 func (web *Web) remove(w http.ResponseWriter, r *http.Request) {
 	if err := web.store.Delete(r.Context(), r.PathValue("id")); err != nil {
+		var conflict *machineError
+		if errors.As(err, &conflict) {
+			machineFailure(w, err)
+			return
+		}
 		apiError(w, 404, "目标不存在或删除失败")
 		return
 	}
@@ -461,14 +488,26 @@ func (web *Web) test(w http.ResponseWriter, r *http.Request) {
 
 func (web *Web) probe(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Host string `json:"host"`
-		Port int    `json:"port"`
+		Host         string `json:"host"`
+		Port         int    `json:"port"`
+		JumpTargetID string `json:"jump_target_id"`
+		TunnelID     string `json:"tunnel_id"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil || input.Host == "" || input.Port < 1 || input.Port > 65535 {
 		apiError(w, 400, "请填写有效的主机和端口")
 		return
 	}
-	fp, err := ProbeFingerprint(r.Context(), net.JoinHostPort(input.Host, fmt.Sprint(input.Port)))
+	input.JumpTargetID = strings.TrimSpace(input.JumpTargetID)
+	input.TunnelID = strings.TrimSpace(input.TunnelID)
+	if input.JumpTargetID != "" && !identifier.MatchString(input.JumpTargetID) {
+		apiError(w, 400, "所选中转连接无效")
+		return
+	}
+	if input.TunnelID != "" && !identifier.MatchString(input.TunnelID) {
+		apiError(w, 400, "所选反连通道无效")
+		return
+	}
+	fp, err := web.store.ProbeFingerprintRoute(r.Context(), input.JumpTargetID, input.TunnelID, net.JoinHostPort(input.Host, fmt.Sprint(input.Port)))
 	if err != nil {
 		apiError(w, 400, "读取主机指纹失败："+err.Error())
 		return

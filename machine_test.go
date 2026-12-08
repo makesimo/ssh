@@ -52,7 +52,14 @@ func TestMachineFilesRoundTripConflictAndLinks(t *testing.T) {
 	if b, _ := os.ReadFile(localSFTPFixturePath(p)); string(b) != "port: 22\n" {
 		t.Fatal("冲突覆盖了文件")
 	}
-	machineFile(t, f, map[string]any{"op": "write", "path": p, "content": strings.Repeat("x", 70000), "version": saved["version"]}, 200)
+	machineFile(t, f, map[string]any{"op": "write", "path": p, "content": strings.Repeat("x", 20<<20), "version": saved["version"]}, 200)
+	if got := machineFile(t, f, map[string]string{"op": "read", "path": p}, 200)["content"].(string); len(got) != 20<<20 {
+		t.Fatalf("read %d bytes at the edit limit", len(got))
+	}
+	if err := os.Truncate(localSFTPFixturePath(p), (20<<20)+1); err != nil {
+		t.Fatal(err)
+	}
+	machineFile(t, f, map[string]string{"op": "read", "path": p}, 413)
 	machineFile(t, f, map[string]string{"op": "delete", "path": "/"}, 400)
 	outside := t.TempDir()
 	os.WriteFile(filepath.Join(outside, "keep"), []byte("保留"), 0600)
@@ -326,4 +333,56 @@ func TestMachineUploadCancelCleansTemporaryFile(t *testing.T) {
 	if _, err := os.Stat(localSFTPFixturePath(p)); !os.IsNotExist(err) {
 		t.Fatal("取消上传留下不完整最终文件")
 	}
+}
+
+func TestMachineLocatePath(t *testing.T) {
+	f := newWebFixture(t)
+	machineFile(t, f, map[string]string{"op": "locate", "path": "/"}, 401)
+	f.login(t)
+	home := machineFile(t, f, map[string]string{"op": "list"}, 200)["path"].(string)
+	nested := path.Join(home, "jump-dir", "sub dir")
+	if err := os.MkdirAll(localSFTPFixturePath(nested), 0700); err != nil {
+		t.Fatal(err)
+	}
+	filePath := path.Join(nested, "note.txt")
+	if err := os.WriteFile(localSFTPFixturePath(filePath), []byte("hello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(localSFTPFixturePath(path.Join(home, "jump-dir"))) })
+
+	// Direct directory jump with trailing slash and redundant segments.
+	dirRes := machineFile(t, f, map[string]string{"op": "locate", "path": nested + "/../sub dir/"}, 200)
+	if dirRes["path"] != nested || dirRes["kind"] != "directory" {
+		t.Fatalf("目录直达结果异常：%v", dirRes)
+	}
+	// Home and home-relative jumps.
+	homeRes := machineFile(t, f, map[string]string{"op": "locate", "path": "~"}, 200)
+	if homeRes["path"] != home || homeRes["kind"] != "directory" {
+		t.Fatalf("家目录直达异常：%v", homeRes)
+	}
+	subRes := machineFile(t, f, map[string]string{"op": "locate", "path": "~/jump-dir/sub dir"}, 200)
+	if subRes["path"] != nested || subRes["kind"] != "directory" {
+		t.Fatalf("家目录相对路径直达异常：%v", subRes)
+	}
+	// File path jump returns parent directory listing plus resolved target.
+	fileRes := machineFile(t, f, map[string]string{"op": "locate", "path": "~/jump-dir/sub dir/note.txt"}, 200)
+	if fileRes["path"] != nested || fileRes["target"] != filePath || fileRes["kind"] != "file" {
+		t.Fatalf("文件直达结果异常：%v", fileRes)
+	}
+	// Missing path returns localized 404.
+	missing := machineFile(t, f, map[string]string{"op": "locate", "path": path.Join(nested, "missing")}, 404)
+	if missing["message_key"] != "files.pathNotFound" {
+		t.Fatalf("不存在路径缺少本地化键：%v", missing)
+	}
+	// Relative and invalid paths return 400.
+	machineFile(t, f, map[string]string{"op": "locate", "path": "relative/path"}, 400)
+	machineFile(t, f, map[string]string{"op": "locate", "path": "~other/path"}, 400)
+	machineFile(t, f, map[string]string{"op": "locate", "path": "/bad\x00path"}, 400)
+	// Unauthorized source returns 403.
+	in := f.input
+	in.AllowedSources = []string{"192.0.2.1"}
+	if _, err := f.store.Put(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	machineFile(t, f, map[string]string{"op": "locate", "path": home}, 403)
 }

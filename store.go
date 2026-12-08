@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
@@ -31,6 +32,9 @@ type Target struct {
 	ID              string        `json:"id"`
 	Name            string        `json:"name"`
 	Slug            string        `json:"slug,omitempty"`
+	Remark          string        `json:"remark,omitempty"`
+	JumpTargetID    string        `json:"jump_target_id,omitempty"`
+	TunnelID        string        `json:"tunnel_id,omitempty"`
 	Host            string        `json:"host"`
 	Port            int           `json:"port"`
 	User            string        `json:"user"`
@@ -55,30 +59,46 @@ type PutInput struct {
 	RelayPassword       string             `json:"relay_password"`
 }
 
+const maxJumpDepth = 8
+
+type jumpSnapshot struct {
+	id             string
+	revision       int64
+	hash           []byte
+	tunnelID       string
+	tunnelRevision int64
+}
+
 type record struct {
 	isRelay bool
 	Target
-	loginID  string
-	relayID  string
-	password []byte // 加密的目标密码或私钥凭证，沿用原数据库列。
-	hash     []byte
+	loginID        string
+	relayID        string
+	password       []byte // 加密的目标密码或私钥凭证，沿用原数据库列。
+	hash           []byte
+	jumpChain      []jumpSnapshot
+	tunnelRevision int64
 }
 
 type Store struct {
-	maintenance      *os.File
-	terminalSourceMu sync.Mutex
-	terminalSources  map[string]terminalSourceTicket
-	activeMu         sync.Mutex
-	activeSSH        map[string]int
-	keyMu            sync.RWMutex
-	keyFile          []byte
-	dataKey          []byte
-	unlocked         chan struct{}
-	dir              string
-	mappingMu        sync.Mutex
-	mappings         *MappingManager
-	db               *sql.DB
-	aead             cipher.AEAD
+	maintenance             *os.File
+	terminalSourceMu        sync.Mutex
+	terminalSources         map[string]terminalSourceTicket
+	activeMu                sync.Mutex
+	activeSSH               map[string]int
+	keyMu                   sync.RWMutex
+	keyFile                 []byte
+	dataKey                 []byte
+	unlocked                chan struct{}
+	dir                     string
+	mappingMu               sync.Mutex
+	mappings                *MappingManager
+	tunnelMu                sync.Mutex
+	tunnels                 *tunnelHub
+	tunnelHeartbeatInterval time.Duration
+	tunnelHeartbeatTimeout  time.Duration
+	db                      *sql.DB
+	aead                    cipher.AEAD
 }
 
 func OpenStore(dir string) (*Store, error) { return openStore(dir, nil) }
@@ -201,6 +221,18 @@ CREATE TABLE IF NOT EXISTS events (
 		db.Close()
 		return nil, err
 	}
+	if err := s.migrateShortcuts(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.migrateAI(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.migrateTunnels(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if aead != nil {
 		if err := s.migrateRelayPasswords(aead); err != nil {
 			db.Close()
@@ -222,6 +254,12 @@ func (s *Store) Close() error {
 	if m != nil {
 		m.Close()
 	}
+	s.tunnelMu.Lock()
+	th := s.tunnels
+	s.tunnelMu.Unlock()
+	if th != nil {
+		th.Close()
+	}
 	err := s.db.Close()
 	if s.maintenance != nil {
 		s.maintenance.Close()
@@ -239,6 +277,25 @@ var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 func validate(t Target) error {
 	if t.Slug != "" && (len(t.Slug) > 24 || !identifier.MatchString(t.Slug)) {
 		return fmt.Errorf("机器英文标识必须为 1～24 位字母、数字、下划线、点或连字符，且以字母或数字开头")
+	}
+	if len(t.Remark) > 2000 || !utf8.ValidString(t.Remark) {
+		return fmt.Errorf("备注必须是 2000 字节以内的有效文本")
+	}
+	if t.JumpTargetID != "" {
+		if !identifier.MatchString(t.JumpTargetID) {
+			return fmt.Errorf("所选中转连接无效")
+		}
+		if t.JumpTargetID == t.ID {
+			return fmt.Errorf("中转连接不能选择当前机器本身")
+		}
+	}
+	if t.TunnelID != "" {
+		if !identifier.MatchString(t.TunnelID) {
+			return fmt.Errorf("所选反连通道无效")
+		}
+		if t.JumpTargetID != "" {
+			return fmt.Errorf("反连通道和中转连接不能同时指定")
+		}
 	}
 	if !identifier.MatchString(t.ID) || !identifier.MatchString(t.RelayUser) {
 		return fmt.Errorf("ID 和中转用户名必须是 1～64 位字母、数字、下划线、点或连字符，且以字母或数字开头")
@@ -280,6 +337,9 @@ func (s *Store) Put(ctx context.Context, in PutInput) (string, error) {
 
 func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, err error) {
 	in.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
+	in.Remark = strings.TrimSpace(in.Remark)
+	in.JumpTargetID = strings.TrimSpace(in.JumpTargetID)
+	in.TunnelID = strings.TrimSpace(in.TunnelID)
 	if in.ID == "" {
 		in.ID = newTargetID()
 	}
@@ -291,7 +351,7 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 	if in.Port == 0 {
 		in.Port = 22
 	}
-	old, err := s.get(ctx, "id", in.ID)
+	old, err := s.getRaw(ctx, "id", in.ID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return result, err
 	}
@@ -366,6 +426,45 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 			return PutResult{}, fail(409, "中转用户名已被其他机器使用")
 		}
 	}
+	if in.TunnelID != "" {
+		var exists bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tunnels WHERE id=?)`, in.TunnelID).Scan(&exists); err != nil {
+			return PutResult{}, err
+		}
+		if !exists {
+			return PutResult{}, fail(400, "所选反连通道不存在")
+		}
+	}
+	// 在同一个事务内检查中转连接链路，避免并发修改造成循环或悬空引用。
+	if in.JumpTargetID != "" {
+		visited := map[string]bool{in.ID: true}
+		nextID := in.JumpTargetID
+		for depth := 0; nextID != ""; depth++ {
+			if depth >= maxJumpDepth {
+				return PutResult{}, fail(400, "中转连接层级过多（最多 8 层）")
+			}
+			if visited[nextID] {
+				return PutResult{}, fail(400, "中转连接不能形成循环")
+			}
+			visited[nextID] = true
+			var nextConfig string
+			err = tx.QueryRowContext(ctx, `SELECT config FROM targets WHERE id=?`, nextID).Scan(&nextConfig)
+			if errors.Is(err, sql.ErrNoRows) {
+				if depth == 0 {
+					return PutResult{}, fail(400, "所选中转连接不存在")
+				}
+				return PutResult{}, fail(400, "中转连接链路中存在已删除的机器")
+			}
+			if err != nil {
+				return PutResult{}, err
+			}
+			var hop Target
+			if err = json.Unmarshal([]byte(nextConfig), &hop); err != nil {
+				return PutResult{}, err
+			}
+			nextID = hop.JumpTargetID
+		}
+	}
 	if creating {
 		_, err = tx.ExecContext(ctx, `INSERT INTO targets(id,config,relay_user,password,password_hash,revision) VALUES(?,?,?,?,?,1)`, in.ID, string(config), in.RelayUser, password, hash)
 	} else {
@@ -393,7 +492,7 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 	return result, nil
 }
 
-func (s *Store) get(ctx context.Context, column, value string) (record, error) {
+func (s *Store) getRaw(ctx context.Context, column, value string) (record, error) {
 	var r record
 	var config string
 	// column 只由本包的固定调用点提供。
@@ -411,8 +510,59 @@ func (s *Store) get(ctx context.Context, column, value string) (record, error) {
 	return r, err
 }
 
+func (s *Store) loadJumpSnapshots(ctx context.Context, selfID, jumpID string) []jumpSnapshot {
+	if jumpID == "" {
+		return nil
+	}
+	visited := map[string]bool{selfID: true}
+	var snaps []jumpSnapshot
+	nextID := jumpID
+	for depth := 0; nextID != ""; depth++ {
+		if depth >= maxJumpDepth || visited[nextID] {
+			return nil
+		}
+		visited[nextID] = true
+		hop, err := s.getRaw(ctx, "id", nextID)
+		if err != nil || !hop.Enabled {
+			return nil
+		}
+		snap := jumpSnapshot{
+			id:       hop.ID,
+			revision: hop.Revision,
+			hash:     append([]byte(nil), hop.hash...),
+			tunnelID: hop.TunnelID,
+		}
+		if hop.TunnelID != "" {
+			enabled, rev, tErr := s.tunnelState(ctx, hop.TunnelID)
+			if tErr != nil || !enabled {
+				return nil
+			}
+			snap.tunnelRevision = rev
+		}
+		snaps = append(snaps, snap)
+		nextID = hop.JumpTargetID
+	}
+	return snaps
+}
+
+func (s *Store) get(ctx context.Context, column, value string) (record, error) {
+	r, err := s.getRaw(ctx, column, value)
+	if err != nil {
+		return r, err
+	}
+	if r.TunnelID != "" {
+		if enabled, rev, tErr := s.tunnelState(ctx, r.TunnelID); tErr == nil && enabled {
+			r.tunnelRevision = rev
+		}
+	}
+	if r.JumpTargetID != "" {
+		r.jumpChain = s.loadJumpSnapshots(ctx, r.ID, r.JumpTargetID)
+	}
+	return r, nil
+}
+
 func (s *Store) Get(ctx context.Context, id string) (Target, error) {
-	r, err := s.get(ctx, "id", id)
+	r, err := s.getRaw(ctx, "id", id)
 	return r.Target, err
 }
 
@@ -444,14 +594,26 @@ func (s *Store) List(ctx context.Context) ([]Target, error) {
 }
 
 func (s *Store) Delete(ctx context.Context, id string) error {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM targets WHERE id=?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var referenced bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM targets WHERE id<>? AND json_extract(config,'$.jump_target_id')=?)`, id, id).Scan(&referenced); err != nil {
+		return err
+	}
+	if referenced {
+		return fail(409, "该连接正被其他机器用作中转连接，请先解除引用")
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM targets WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return tx.Commit()
 }
 
 var ErrDenied = errors.New("认证失败或来源 IP 不允许")

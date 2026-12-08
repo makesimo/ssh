@@ -42,7 +42,11 @@ func (d *Desktop) MachineCall(ctx context.Context, target, operation, body strin
 	if operation != "favorites" && operation != "notes" && operation != "files" && operation != "resources" && operation != "hardware" {
 		return DesktopReply{}, fmt.Errorf("不支持的机器操作")
 	}
-	if len(body) > 12<<20 {
+	limit := 12 << 20
+	if operation == "files" {
+		limit = fileRequestLimit
+	}
+	if len(body) > limit {
 		return DesktopReply{}, fmt.Errorf("请求内容过大")
 	}
 	r, handler, err := d.machineRequest(ctx, target, operation, strings.NewReader(body))

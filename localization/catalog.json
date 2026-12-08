@@ -1,4 +1,10 @@
 {
+  "backend.mappingNotRunning": {
+    "source": "映射尚未运行，请先启动映射",
+    "zh-CN": "映射尚未运行，请先启动映射",
+    "en": "Forwarding is not running. Start it first.",
+    "prefix": false
+  },
   "backend.724e0b47a725": {
     "source": "中转凭证数据损坏，无法迁移",
     "zh-CN": "中转凭证数据损坏，无法迁移",
@@ -1092,9 +1098,9 @@
     "prefix": false
   },
   "backend.5985a6397853": {
-    "source": "文件超过 2 MiB，请下载查看",
-    "zh-CN": "文件超过 2 MiB，请下载查看",
-    "en": "File exceeds 2 MiB. Download it to view.",
+    "source": "文件超过 20 MiB，请下载查看",
+    "zh-CN": "文件超过 20 MiB，请下载查看",
+    "en": "File exceeds 20 MiB. Download it to view.",
     "prefix": false
   },
   "backend.5a9a0ce47629": {
@@ -1176,9 +1182,9 @@
     "prefix": false
   },
   "backend.4cf99c7620dd": {
-    "source": "文件超过 2 MiB",
-    "zh-CN": "文件超过 2 MiB",
-    "en": "File exceeds 2 MiB",
+    "source": "文件超过 20 MiB",
+    "zh-CN": "文件超过 20 MiB",
+    "en": "File exceeds 20 MiB",
     "prefix": false
   },
   "backend.6c096cc05f8c": {
@@ -1814,6 +1820,222 @@
     "source": "访问令牌有效期最长 12 个月",
     "zh-CN": "访问令牌有效期最长 12 个月",
     "en": "Access token validity cannot exceed 12 months",
+    "prefix": false
+  },
+  "files.pathNotFound": {
+    "source": "路径不存在",
+    "zh-CN": "路径不存在",
+    "en": "Path does not exist",
+    "prefix": false
+  },
+  "files.pathPermissionDenied": {
+    "source": "没有权限访问此路径",
+    "zh-CN": "没有权限访问此路径",
+    "en": "Permission denied for this path",
+    "prefix": false
+  },
+  "backend.target.remarkInvalid": {
+    "source": "备注必须是 2000 字节以内的有效文本",
+    "zh-CN": "备注必须是 2000 字节以内的有效文本",
+    "en": "Remark must be valid text within 2000 bytes",
+    "prefix": false
+  },
+  "backend.target.jumpInvalid": {
+    "source": "所选中转连接无效",
+    "zh-CN": "所选中转连接无效",
+    "en": "Selected jump connection is invalid",
+    "prefix": false
+  },
+  "backend.target.jumpSelf": {
+    "source": "中转连接不能选择当前机器本身",
+    "zh-CN": "中转连接不能选择当前机器本身",
+    "en": "Jump connection cannot be the current machine itself",
+    "prefix": false
+  },
+  "backend.target.jumpNotFound": {
+    "source": "所选中转连接不存在",
+    "zh-CN": "所选中转连接不存在",
+    "en": "Selected jump connection does not exist",
+    "prefix": false
+  },
+  "backend.target.jumpChainMissing": {
+    "source": "中转连接链路中存在已删除的机器",
+    "zh-CN": "中转连接链路中存在已删除的机器",
+    "en": "Jump connection chain references a deleted machine",
+    "prefix": false
+  },
+  "backend.target.jumpCycle": {
+    "source": "中转连接不能形成循环",
+    "zh-CN": "中转连接不能形成循环",
+    "en": "Jump connections cannot form a cycle",
+    "prefix": false
+  },
+  "backend.target.jumpDepth": {
+    "source": "中转连接层级过多（最多 8 层）",
+    "zh-CN": "中转连接层级过多（最多 8 层）",
+    "en": "Too many jump connection hops (maximum 8)",
+    "prefix": false
+  },
+  "backend.target.jumpInUse": {
+    "source": "该连接正被其他机器用作中转连接，请先解除引用",
+    "zh-CN": "该连接正被其他机器用作中转连接，请先解除引用",
+    "en": "This connection is used as a jump host by other machines; remove references first",
+    "prefix": false
+  },
+  "backend.target.jumpUnavailable": {
+    "source": "中转连接已禁用或不存在",
+    "zh-CN": "中转连接已禁用或不存在",
+    "en": "Jump connection is disabled or does not exist",
+    "prefix": false
+  },
+  "backend.target.jumpFailed": {
+    "source": "中转连接失败：%w",
+    "zh-CN": "中转连接失败：{0}",
+    "en": "Jump connection failed: {0}",
+    "prefix": false
+  },
+  "backend.tunnel.invalid": {
+    "source": "反连通道令牌无效或已禁用",
+    "zh-CN": "反连通道令牌无效或已禁用",
+    "en": "Reverse tunnel token is invalid or disabled",
+    "prefix": false
+  },
+  "backend.tunnel.notFound": {
+    "source": "反连通道不存在",
+    "zh-CN": "反连通道不存在",
+    "en": "Reverse tunnel does not exist",
+    "prefix": false
+  },
+  "backend.tunnel.offline": {
+    "source": "反连通道未在线，请检查通道程序是否正在运行",
+    "zh-CN": "反连通道未在线，请检查通道程序是否正在运行",
+    "en": "Reverse tunnel is offline; check whether the tunnel agent is running",
+    "prefix": false
+  },
+  "backend.tunnel.disabled": {
+    "source": "反连通道已禁用或不存在",
+    "zh-CN": "反连通道已禁用或不存在",
+    "en": "Reverse tunnel is disabled or does not exist",
+    "prefix": false
+  },
+  "backend.tunnel.readSecretFailed": {
+    "source": "读取反连通道令牌失败",
+    "zh-CN": "读取反连通道令牌失败",
+    "en": "Failed to read reverse tunnel token",
+    "prefix": false
+  },
+  "backend.tunnel.nameInvalid": {
+    "source": "反连通道名称必须为 1～64 个字符的单行文本",
+    "zh-CN": "反连通道名称必须为 1～64 个字符的单行文本",
+    "en": "Reverse tunnel name must be 1 to 64 single-line characters",
+    "prefix": false
+  },
+  "backend.tunnel.remarkInvalid": {
+    "source": "反连通道备注必须在 500 字节以内",
+    "zh-CN": "反连通道备注必须在 500 字节以内",
+    "en": "Reverse tunnel remark must be within 500 bytes",
+    "prefix": false
+  },
+  "backend.tunnel.limit": {
+    "source": "反连通道数量已达上限",
+    "zh-CN": "反连通道数量已达上限",
+    "en": "Maximum number of reverse tunnels reached",
+    "prefix": false
+  },
+  "backend.tunnel.inUse": {
+    "source": "该反连通道正被机器使用，请先解除关联",
+    "zh-CN": "该反连通道正被机器使用，请先解除关联",
+    "en": "This reverse tunnel is used by machines; remove references first",
+    "prefix": false
+  },
+  "backend.tunnel.authRateLimit": {
+    "source": "通道认证尝试过多，请稍后再试",
+    "zh-CN": "通道认证尝试过多，请稍后再试",
+    "en": "Too many tunnel authentication attempts; try again later",
+    "prefix": false
+  },
+  "backend.tunnel.binaryMissing": {
+    "source": "服务端未找到对应架构的反连通道程序，请先构建通道程序",
+    "zh-CN": "服务端未找到对应架构的反连通道程序，请先构建通道程序",
+    "en": "Tunnel agent binary for this architecture was not found on the server",
+    "prefix": false
+  },
+  "backend.tunnel.binaryReadFailed": {
+    "source": "读取反连通道程序失败",
+    "zh-CN": "读取反连通道程序失败",
+    "en": "Failed to read tunnel agent binary",
+    "prefix": false
+  },
+  "backend.tunnel.binaryCheckFailed": {
+    "source": "校验反连通道程序失败",
+    "zh-CN": "校验反连通道程序失败",
+    "en": "Failed to verify tunnel agent binary",
+    "prefix": false
+  },
+  "backend.target.tunnelInvalid": {
+    "source": "所选反连通道无效",
+    "zh-CN": "所选反连通道无效",
+    "en": "Selected reverse tunnel is invalid",
+    "prefix": false
+  },
+  "backend.target.tunnelConflict": {
+    "source": "反连通道和中转连接不能同时指定",
+    "zh-CN": "反连通道和中转连接不能同时指定",
+    "en": "Reverse tunnel and jump connection cannot be used together",
+    "prefix": false
+  },
+  "backend.target.tunnelMissing": {
+    "source": "所选反连通道不存在",
+    "zh-CN": "所选反连通道不存在",
+    "en": "Selected reverse tunnel does not exist",
+    "prefix": false
+  },
+  "backend.tunnel.forwardNotFound": {
+    "source": "下发端口规则不存在",
+    "zh-CN": "下发端口规则不存在",
+    "en": "Forwarded port rule does not exist",
+    "prefix": false
+  },
+  "backend.tunnel.forwardPortUsed": {
+    "source": "同一反连通道下监听端口已存在",
+    "zh-CN": "同一反连通道下监听端口已存在",
+    "en": "This listen port is already configured on the same reverse tunnel",
+    "prefix": false
+  },
+  "backend.tunnel.forwardNameInvalid": {
+    "source": "转发规则名称必须为 1～64 个字符的单行文本",
+    "zh-CN": "转发规则名称必须为 1～64 个字符的单行文本",
+    "en": "Forward rule name must be 1 to 64 single-line characters",
+    "prefix": false
+  },
+  "backend.tunnel.forwardHostInvalid": {
+    "source": "服务器目标主机格式无效，不含端口",
+    "zh-CN": "服务器目标主机格式无效，不含端口",
+    "en": "Invalid server target host format (without port)",
+    "prefix": false
+  },
+  "backend.tunnel.forwardRemotePortInvalid": {
+    "source": "服务器目标端口必须在 1～65535 之间",
+    "zh-CN": "服务器目标端口必须在 1～65535 之间",
+    "en": "Server target port must be between 1 and 65535",
+    "prefix": false
+  },
+  "backend.tunnel.forwardScopeInvalid": {
+    "source": "监听范围必须为 local 或 lan",
+    "zh-CN": "监听范围必须为 local 或 lan",
+    "en": "Listen scope must be local or lan",
+    "prefix": false
+  },
+  "backend.tunnel.forwardListenPortInvalid": {
+    "source": "内网监听端口必须在 1～65535 之间",
+    "zh-CN": "内网监听端口必须在 1～65535 之间",
+    "en": "Agent listen port must be between 1 and 65535",
+    "prefix": false
+  },
+  "backend.tunnel.forwardLimit": {
+    "source": "单个反连通道的下发端口规则数量已达上限",
+    "zh-CN": "单个反连通道的下发端口规则数量已达上限",
+    "en": "Maximum number of forwarded port rules reached for this reverse tunnel",
     "prefix": false
   }
 }

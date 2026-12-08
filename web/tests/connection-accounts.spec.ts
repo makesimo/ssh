@@ -13,9 +13,8 @@ test('列表选择账号与入口后复制，来源位于账号上方，右侧�
  await expect(choose.locator('optgroup')).toHaveCount(0)
  await expect(channel).toHaveValue('local')
  await expect(row.locator('.target-address')).not.toContainText('@')
- const source = (await row.locator('.source-preview').boundingBox())!
- const account = (await choose.boundingBox())!
- expect(source.y + source.height).toBeLessThanOrEqual(account.y)
+ await expect(row.locator('.source-preview')).toHaveCount(0)
+ expect((await row.locator('.relay-channel-select').boundingBox())!.width).toBeLessThanOrEqual(130)
  for (const [selection, label, password, other] of [
    ['server:default', '复制服务器凭证', fixture.target.target_password, fixture.target.relay_password],
    ['default', '复制连接信息', fixture.target.relay_password, fixture.target.target_password],
@@ -83,32 +82,44 @@ test('全局白名单卡片统计有效 IP，点击管理并同步删除', async
 })
 
 
-test('来源列表显示全部 IP，长列表可滚动且关闭按钮可见', async ({ page }) => {
+test('复制按钮预填配置并创建新目标，不覆盖原目标', async ({ page }) => {
  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
  await page.goto('/')
  await page.getByLabel('管理员密码').fill(fixture.admin_password)
  await page.getByRole('button', {name:'进入中转台'}).click()
  await expect(page.getByRole('heading', {name:'SSH 连接', exact:true})).toBeVisible()
- const id = 'source-list-dialog-test'
- const sources = Array.from({length:40}, (_,i)=>`192.0.2.${i+1}`)
- const created = await page.request.post('/api/targets', {data:{...fixture.multi_target,id,name:'来源列表验收',allowed_sources:sources,source_mode:'custom'}})
- expect(created.ok()).toBe(true)
- try {
-   await page.reload()
-   const row=page.getByRole('row').filter({hasText:'来源列表验收'})
-   await expect(row.locator('.source-preview')).toHaveText(sources[0])
-   await row.getByRole('button',{name:'来源列表验收 查看允许来源 IP'}).click()
-   const dialog=page.getByRole('dialog',{name:'允许来源 IP',exact:true})
-   const content = dialog.getByRole('textbox', {name:'全部允许来源 IP'})
-   await expect(content).toHaveValue(sources.join('\n'))
-   await expect(content).toHaveAttribute('readonly', '')
-   await content.evaluate(element => { element.scrollTop = element.scrollHeight })
-   expect(await content.evaluate(element => element.scrollTop > 0)).toBe(true)
-   await expect(dialog.getByRole('button',{name:'关闭',exact:true})).toBeInViewport()
-   await page.setViewportSize({width:390,height:844})
-   await expect(dialog.getByRole('button',{name:'关闭',exact:true})).toBeInViewport()
-   await page.screenshot({path:'/tmp/ssh-source-list-mobile.png'})
-   await dialog.getByRole('button',{name:'关闭',exact:true}).click()
-   await expect(dialog).not.toBeVisible()
- } finally {await page.request.delete(`/api/targets/${id}`,{data:{}})}
+
+ // Top stat cards have no left accent stripe.
+ const shadows = await page.locator('.stats .stat-card').evaluateAll(els => els.map(el => getComputedStyle(el).boxShadow))
+ for (const shadow of shadows) expect(shadow).not.toContain('inset')
+
+ const row = page.getByRole('row').filter({hasText: fixture.target.name})
+ await row.getByRole('button', {name: '复制', exact: true}).click()
+ const editor = page.locator('dialog.target-editor[open]')
+ await expect(editor).toBeVisible()
+ await expect(editor.getByRole('heading', {name: '添加 SSH 连接'})).toBeVisible()
+ await expect(editor.getByLabel('名称')).toHaveValue(`${fixture.target.name} 副本`)
+ await expect(editor.getByLabel('主机 IP / 域名')).toHaveValue(fixture.target.host)
+ await expect(editor.getByLabel('SSH 端口')).toHaveValue(String(fixture.target.port))
+ await expect(editor.getByRole('button', {name: '删除', exact: true})).toHaveCount(0)
+
+ const copyName = '复制新建验收目标'
+ await editor.getByLabel('名称').fill(copyName)
+ await editor.getByLabel('目标密码').fill(fixture.target.target_password)
+ await editor.getByRole('button', {name: '读取指纹', exact: true}).click()
+ await expect(editor.getByText('已填写')).toBeVisible()
+ await editor.getByRole('button', {name: '保存连接', exact: true}).click()
+
+ const creds = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: '中转连接参数' }) })
+ await expect(creds).toBeVisible()
+ await creds.getByRole('button', {name: '关闭', exact: true}).click()
+
+ await expect(page.getByRole('row').filter({hasText: fixture.target.name})).toHaveCount(1)
+ const copiedRow = page.getByRole('row').filter({hasText: copyName})
+ await expect(copiedRow).toHaveCount(1)
+ // Cleanup created duplicate target
+ await copiedRow.getByRole('button', {name: '编辑', exact: true}).click()
+ await editor.getByRole('button', {name: '删除', exact: true}).click()
+ await page.getByRole('dialog').filter({hasText: copyName}).getByRole('button', {name: '确认删除', exact: true}).click()
+ await expect(page.getByRole('row').filter({hasText: copyName})).toHaveCount(0)
 })

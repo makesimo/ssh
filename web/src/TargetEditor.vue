@@ -2,10 +2,11 @@
 import { msg, t, display } from './i18n'
 import ChevronIcon from './ChevronIcon.vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { api, type Target, type TargetLogin, type TargetRelay, type PutResult } from './api'
+import { api, type Target, type TargetOption, type TargetLogin, type TargetRelay, type PutResult } from './api'
+import type { TunnelOption } from './tunnels'
 import { randomID } from './random-id'
 
-const props = defineProps<{ tags: string[]; sourceIP: string }>()
+const props = defineProps<{ tags: string[]; sourceIP: string; targets?: TargetOption[]; tunnels?: TunnelOption[] }>()
 const emit = defineEmits<{ saved: [result: PutResult]; delete: [target: Target] }>()
 type Login = TargetLogin & { passwordVisible: boolean; revealedPassword: string; keyVisible: boolean; revealedKey: string; passphraseVisible: boolean; revealedPassphrase: string; target_password: string; target_private_key: string; target_key_passphrase: string; saved_type: string; importVersion: number }
 type Relay = TargetRelay & { password: string; automatic: boolean; saved: boolean; expires: string; expiryPreset: number | null }
@@ -52,7 +53,7 @@ const originalTarget = ref<Target>()
 const editing = ref(false), busy = ref(false), probing = ref(false), error = ref('')
 const tagInput = ref(''), pickingTags = ref(false), activeLogin = ref('')
 const relaySection = ref(false), sourceSection = ref(true), fingerprintSection = ref(false)
-const form = reactive({ id: '', revision: 0, name: '', slug: '', host: '', port: 22, enabled: true, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '' })
+const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '' })
 watch(activeLogin, () => {
  revealVersion++; revealingPassword.value = false
  form.logins.forEach(hideSecrets)
@@ -61,6 +62,37 @@ const privateSources = '10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\n127.0.0.0/8'
 const selectedDefault = computed(() => form.logins.find(login => login.id === form.default_login_id))
 const tagOptions = computed(() => [...new Set([...props.tags, ...form.tags])].filter(tag => !tagInput.value || tag.includes(tagInput.value)))
 const validRelays = computed(() => form.relays.filter(relay => relay.enabled).length)
+const jumpOptions = computed(() => {
+  const list = props.targets || []
+  const byID = new Map(list.map(item => [item.id, item]))
+  const wouldCycle = (candidateID: string) => {
+    if (!form.id) return false
+    const seen = new Set<string>([form.id])
+    let cur: string | undefined = candidateID
+    for (let depth = 0; cur && depth < 16; depth++) {
+      if (seen.has(cur)) return true
+      seen.add(cur)
+      cur = byID.get(cur)?.jump_target_id
+    }
+    return false
+  }
+  return list.filter(item => item.id !== form.id && !wouldCycle(item.id))
+})
+const hasMissingJumpOption = computed(() => !!form.jump_target_id && !jumpOptions.value.some(item => item.id === form.jump_target_id))
+const tunnelOptions = computed(() => props.tunnels || [])
+const hasMissingTunnelOption = computed(() => !!form.tunnel_id && !tunnelOptions.value.some(item => item.id === form.tunnel_id))
+const selectedTunnelOption = computed(() => tunnelOptions.value.find(item => item.id === form.tunnel_id))
+function onJumpChange() {
+  if (form.jump_target_id) form.tunnel_id = ''
+}
+function onTunnelChange() {
+  if (form.tunnel_id) form.jump_target_id = ''
+}
+function tunnelOptionLabel(item: TunnelOption) {
+  const status = item.online ? msg('tunnel.statusOnline') : !item.enabled ? msg('tunnel.statusDisabled') : item.status === 'pending' ? msg('tunnel.statusPending') : msg('tunnel.statusOffline')
+  const lan = item.local_ips?.length ? ` · ${item.local_ips[0]}` : ''
+  return `${item.name}${lan} · ${status}`
+}
 function makeLogin(login?: TargetLogin): Login {
   return { passwordVisible: false, revealedPassword: '', keyVisible: false, revealedKey: '', passphraseVisible: false, revealedPassphrase: '', id: login?.id || randomID(), user: login?.user || '', auth_type: login?.auth_type || 'password', target_password: '', target_private_key: '', target_key_passphrase: '', saved_type: login?.auth_type || '', importVersion: 0 }
 }
@@ -76,12 +108,53 @@ async function show(target?: Target, showRelays = false) {
   if (!logins.length) logins.push(makeLogin())
   const defaultID = target?.default_login_id || logins[0]!.id
   const relays = target?.relays?.length ? target.relays.map(relay => makeRelay(defaultID, relay)) : [makeRelay(defaultID, target ? { id: 'default', username: target.relay_user, login_id: defaultID, enabled: true, expires_at: target.relay_expires_at } : undefined)]
-  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources })
+  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources })
   activeLogin.value = logins[0]!.id
   tagInput.value = ''; pickingTags.value = false; error.value = ''
   sourceSection.value = true
   fingerprintSection.value = false
   relaySection.value = showRelays
+  await nextTick(); dialog.value?.showModal()
+}
+async function duplicate(target: Target) {
+  clearSecrets()
+  originalTarget.value = undefined
+  editing.value = false
+  const sourceLogins = target.logins?.length ? target.logins : [{ id: 'default', user: target.user, auth_type: target.auth_type }]
+  const loginIDMap = new Map<string, string>()
+  const logins = sourceLogins.map(item => {
+    const freshID = randomID()
+    loginIDMap.set(item.id, freshID)
+    const login = makeLogin({ id: freshID, user: item.user, auth_type: item.auth_type })
+    login.saved_type = ''
+    return login
+  })
+  if (!logins.length) logins.push(makeLogin())
+  const defaultID = (target.default_login_id && loginIDMap.get(target.default_login_id)) || logins[0]!.id
+  const relays = [makeRelay(defaultID)]
+  Object.assign(form, {
+    id: '',
+    revision: 0,
+    name: t('target.duplicateName', [target.name]),
+    slug: '',
+    remark: target.remark || '',
+    jump_target_id: target.jump_target_id || '',
+    tunnel_id: target.tunnel_id || '',
+    host: target.host || '',
+    port: target.port || 22,
+    enabled: target.enabled ?? true,
+    tags: [...(target.tags || [])],
+    logins,
+    relays,
+    default_login_id: defaultID,
+    host_fingerprint: '',
+    sources: target.allowed_sources.length ? target.allowed_sources.join('\n') : privateSources,
+  })
+  activeLogin.value = logins[0]!.id
+  tagInput.value = ''; pickingTags.value = false; error.value = ''
+  sourceSection.value = true
+  fingerprintSection.value = false
+  relaySection.value = false
   await nextTick(); dialog.value?.showModal()
 }
 function clearLogin(login: Login) { revealVersion++; revealingPassword.value = false; hideSecrets(login); login.importVersion++; login.target_password = ''; login.target_private_key = ''; login.target_key_passphrase = '' }
@@ -125,10 +198,10 @@ async function importKey(event: Event, login: Login) {
 function message(e: unknown) { return e instanceof Error ? e.message : msg('text.e113c7d13e87') }
 async function probe() {
   probing.value = true; error.value = ''; fingerprintSection.value = true
-  const host = form.host, port = Number(form.port)
+  const host = form.host, port = Number(form.port), jump = form.jump_target_id, tunnel = form.tunnel_id
   try {
-    const result = await api<{ fingerprint: string }>('/probe', 'POST', { host, port })
-    if (host === form.host && port === Number(form.port) && dialog.value?.open) form.host_fingerprint = result.fingerprint
+    const result = await api<{ fingerprint: string }>('/probe', 'POST', { host, port, jump_target_id: jump, tunnel_id: tunnel })
+    if (host === form.host && port === Number(form.port) && jump === form.jump_target_id && tunnel === form.tunnel_id && dialog.value?.open) form.host_fingerprint = result.fingerprint
   } catch (e) { error.value = message(e) }
   finally { probing.value = false }
 }
@@ -147,7 +220,7 @@ async function save() {
   busy.value = true
   try {
     const result = await api<PutResult>(editing.value ? `/targets/${encodeURIComponent(form.id)}` : '/targets', editing.value ? 'PUT' : 'POST', {
-      id: form.id, revision: form.revision, name: form.name, slug: form.slug, host: form.host, port: Number(form.port), enabled: form.enabled, tags: form.tags,
+      id: form.id, revision: form.revision, name: form.name, slug: form.slug, remark: form.remark, jump_target_id: form.jump_target_id, tunnel_id: form.tunnel_id, host: form.host, port: Number(form.port), enabled: form.enabled, tags: form.tags,
       default_login_id: form.default_login_id, host_fingerprint: form.host_fingerprint, source_mode: 'custom', allowed_sources: form.sources.split(/[\s,，]+/).filter(Boolean),
       logins: form.logins.map(({ id, user, auth_type, target_password, target_private_key, target_key_passphrase }) => ({ id, user, auth_type, target_password, target_private_key, target_key_passphrase })),
       relays: form.relays.map(relay => ({ id: relay.id, username: relay.automatic ? '' : relay.username, login_id: relay.login_id, enabled: relay.enabled, expires_at: relay.expires ? new Date(relay.expires).toISOString() : null, password: relay.automatic ? '' : relay.password })),
@@ -156,7 +229,7 @@ async function save() {
   } catch (e) { error.value = message(e) }
   finally { busy.value = false }
 }
-defineExpose({ show, close })
+defineExpose({ show, duplicate, close })
 </script>
 
 <template>
@@ -176,19 +249,44 @@ defineExpose({ show, close })
             <label>{{ t('text.9a2aca2f99cd') }}<input v-model="form.host" required :placeholder="t('text.99c485452eec')" @input="form.host_fingerprint = ''" /></label>
             <label>{{ t('target.slug') }}<input v-model.trim="form.slug" maxlength="24" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,23}" placeholder="singapore-119" autocomplete="off" aria-describedby="target-slug-hint" /></label>
             <p id="target-slug-hint" class="hint">{{ t('target.slugHint') }}</p>
+            <div class="editor-fields equal-fields route-fields">
+              <div class="editor-field-cell">
+                <label>{{ t('target.tunnel') }}
+                  <select v-model="form.tunnel_id" aria-describedby="target-tunnel-hint" @change="onTunnelChange">
+                    <option value="">{{ t('target.tunnelNone') }}</option>
+                    <option v-if="hasMissingTunnelOption" :value="display(form.tunnel_id)">{{ display(t('target.tunnelMissing', [form.tunnel_id])) }}</option>
+                    <option v-for="item in tunnelOptions" :key="item.id" :value="display(item.id)">{{ display(tunnelOptionLabel(item)) }}</option>
+                  </select>
+                </label>
+                <p id="target-tunnel-hint" class="hint">
+                  {{ display(selectedTunnelOption && !selectedTunnelOption.online ? t('target.tunnelOfflineHint') : selectedTunnelOption?.local_ips?.length ? t('target.tunnelLanHint', [selectedTunnelOption.local_ips.join(', ')]) : t('target.tunnelHint')) }}
+                </p>
+              </div>
+              <div class="editor-field-cell">
+                <label>{{ t('target.jumpHost') }}
+                  <select v-model="form.jump_target_id" aria-describedby="target-jump-hint" @change="onJumpChange">
+                    <option value="">{{ t('target.jumpDirect') }}</option>
+                    <option v-if="hasMissingJumpOption" :value="display(form.jump_target_id)">{{ display(t('target.jumpMissing', [form.jump_target_id])) }}</option>
+                    <option v-for="item in jumpOptions" :key="item.id" :value="display(item.id)">{{ display(item.name) }} ({{ display(item.host) }}){{ item.enabled === false ? ` · ${t('target.jumpDisabledTag')}` : '' }}</option>
+                  </select>
+                </label>
+                <p id="target-jump-hint" class="hint">{{ t('target.jumpHint') }}</p>
+              </div>
+            </div>
+            <label>{{ t('target.remark') }}<textarea v-model="form.remark" rows="1" maxlength="500" :placeholder="t('target.remarkPlaceholder')" /></label>
             <div class="tag-picker">
               <div class="editor-section-heading"><span>{{ t('text.dd81be2f32d7') }} <small>{{ t('text.537352400c49') }}</small></span><button type="button" class="editor-link" :aria-expanded="pickingTags" @click="pickingTags = !pickingTags">{{ t('text.e530f798e6f4') }}</button></div>
               <div class="tag-input-box"><button v-for="tag in form.tags" :key="tag" type="button" class="tag-chip" :aria-label="display(t('text.efbf2ea99be9', [tag]))" @click="toggleTag(tag)">{{ display(tag) }} <span>×</span></button><input v-model="tagInput" :aria-label="t('text.dd81be2f32d7')" :placeholder="t('text.86bd596d65b9')" maxlength="100" @keydown.enter.prevent="addTag" /><button v-if="tagInput.trim()" type="button" class="editor-link" @click="addTag">{{ t('text.7a8a11ead507') }}</button></div>
               <div v-if="pickingTags" class="tag-options" role="group" :aria-label="t('text.2c7484d2c7ca')"><button v-for="tag in tagOptions" :key="tag" type="button" class="tag-choice" :aria-pressed="form.tags.includes(tag)" @click="toggleTag(tag)">{{ display(form.tags.includes(tag) ? '✓ ' : '') }}{{ display(tag) }}</button><small v-if="!tagOptions.length">{{ t('text.17d387a2a365') }}</small></div>
             </div>
           </section>
+          <section class="editor-fold" data-fingerprint>
+            <div class="fingerprint-summary"><button class="fold-toggle" type="button" :aria-expanded="fingerprintSection" @click="fingerprintSection = !fingerprintSection"><span>{{ t('text.e78509a5f05a') }}</span><small :class="{ 'needs-input': !form.host_fingerprint }">{{ display(form.host_fingerprint ? t('text.fbf7fc3ed9ec') : t('text.24ae77da351a')) }}</small><ChevronIcon :direction="fingerprintSection ? 'up' : 'down'" /></button><button type="button" class="editor-link" :disabled="probing || busy || !form.host" @click="probe">{{ display(probing ? t('text.346ff60e6c7c') : t('text.b578cbb09126')) }}</button></div>
+            <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('text.cfcc8d4e7ca5') }}</p><p v-if="!form.enabled" class="hint">{{ t('feature.fingerprintLater') }}</p></div>
+          </section>
           <section class="editor-fold" data-sources>
             <button class="fold-toggle" type="button" :aria-expanded="sourceSection" @click="sourceSection = !sourceSection"><span>{{ t('text.b3e8912ac6e1') }}</span><small>{{ display(form.sources.split(/[\s,，]+/).filter(Boolean).length) }} {{ t('text.49ccde43a154') }}</small><ChevronIcon :direction="sourceSection ? 'up' : 'down'" /></button>
             <div v-show="sourceSection" class="fold-body"><label><span>{{ t('text.a2c22e596f1e') }} <small class="muted">{{ t('text.a44b76d1e3cd') }}</small></span><textarea v-model="form.sources" rows="6" required :placeholder="t('text.3987872d13c5')" /></label><div class="current-source-action"><span>{{ t('text.91e6675ea982') }} <code>{{ display(sourceIP || t('text.b336a174cd1f')) }}</code></span><button type="button" :disabled="busy || !sourceIP || hasCurrentSource" @click="addCurrentSource">{{ display(hasCurrentSource ? t('text.889839915c3f') : t('text.a8b4aa1e8c97')) }}</button></div><p class="hint">{{ t('text.5992981160e4') }}</p></div>
-          </section>
-          <section class="editor-fold">
-            <div class="fingerprint-summary"><button class="fold-toggle" type="button" :aria-expanded="fingerprintSection" @click="fingerprintSection = !fingerprintSection"><span>{{ t('text.e78509a5f05a') }}</span><small :class="{ 'needs-input': !form.host_fingerprint }">{{ display(form.host_fingerprint ? t('text.fbf7fc3ed9ec') : t('text.24ae77da351a')) }}</small><ChevronIcon :direction="fingerprintSection ? 'up' : 'down'" /></button><button type="button" class="editor-link" :disabled="probing || busy || !form.host" @click="probe">{{ display(probing ? t('text.346ff60e6c7c') : t('text.b578cbb09126')) }}</button></div>
-            <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('text.cfcc8d4e7ca5') }}</p><p v-if="!form.enabled" class="hint">{{ t('feature.fingerprintLater') }}</p></div>
           </section>
         </div>
         <div class="editor-column">
@@ -308,8 +406,8 @@ defineExpose({ show, close })
 .target-editor-body {
   display: grid;
   grid-template-columns: 1fr 1.05fr;
-  gap: 18px;
-  padding: 18px 22px;
+  gap: 14px;
+  padding: 14px 18px;
   overflow-y: auto;
   min-height: 0;
   background: var(--editor-surface);
@@ -319,12 +417,12 @@ defineExpose({ show, close })
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 9px;
 }
 
 .editor-block {
   min-width: 0;
-  padding: 15px;
+  padding: 12px 14px;
   border: 1px solid var(--editor-line-strong);
   border-radius: var(--radius-md);
   background: var(--editor-panel);
@@ -336,12 +434,12 @@ defineExpose({ show, close })
   gap: 10px;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
   font-size: 12px;
 }
 
 .editor-block > .editor-section-heading {
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
 
 .editor-section-heading h3 {
@@ -386,41 +484,70 @@ defineExpose({ show, close })
 .editor-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 96px;
-  gap: 12px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 8px;
 }
 
 .equal-fields {
   grid-template-columns: 1fr 1fr;
 }
 
+.editor-field-cell {
+  min-width: 0;
+}
+
+.editor-field-cell .hint {
+  margin: 3px 0 0;
+}
+
+.editor-block > label {
+  margin-bottom: 8px;
+}
+
+.editor-block > label:has(+ .hint) {
+  margin-bottom: 0;
+}
+
 .target-editor label {
-  gap: 5px;
+  gap: 3px;
   font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .target-editor input,
 .target-editor textarea,
 .target-editor select {
-  padding: 7px 10px;
-  font: inherit;
-  font-size: 12px;
+  padding: 5px 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--text-primary);
+  background: var(--bg-input-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
   min-width: 0;
+}
+
+.target-editor input::placeholder,
+.target-editor textarea::placeholder {
+  color: var(--text-placeholder);
+  font-weight: 400;
+}
+
+.target-editor input:focus,
+.target-editor textarea:focus,
+.target-editor select:focus-visible {
+  background: var(--bg-input);
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .target-editor select {
   width: 100%;
-  background: var(--bg-input);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
   cursor: pointer;
-}
-
-.target-editor select:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
 .editor-link {
@@ -446,7 +573,11 @@ defineExpose({ show, close })
 }
 
 .tag-picker {
-  margin-top: 14px;
+  margin-top: 8px;
+}
+
+.tag-picker .editor-section-heading {
+  margin-bottom: 4px;
 }
 
 .tag-input-box {
@@ -455,14 +586,15 @@ defineExpose({ show, close })
   flex-wrap: wrap;
   gap: 5px;
   border: 1px solid var(--border-default);
-  background: var(--bg-input);
+  background: var(--bg-input-subtle);
   border-radius: var(--radius-sm);
-  padding: 5px 8px;
-  min-height: 36px;
-  transition: border-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease);
+  padding: 3px 8px;
+  min-height: 32px;
+  transition: border-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease), background-color var(--duration-fast) var(--ease);
 }
 
 .tag-input-box:focus-within {
+  background: var(--bg-input);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
@@ -540,7 +672,7 @@ defineExpose({ show, close })
   border: 0;
   border-radius: 0;
   background: var(--editor-surface);
-  padding: 10px 12px;
+  padding: 8px 12px;
   text-align: left;
   font-size: 12px;
   font-weight: 600;
@@ -785,6 +917,8 @@ defineExpose({ show, close })
 
 .target-editor .hint {
   font-size: 11px;
+  line-height: 1.4;
+  margin: 3px 0 8px;
 }
 
 .target-editor-footer button {
@@ -884,7 +1018,10 @@ defineExpose({ show, close })
     gap: 14px;
   }
   .editor-block {
-    padding: 13px;
+    padding: 12px;
+  }
+  .route-fields {
+    grid-template-columns: 1fr;
   }
   .editor-block > .editor-section-heading {
     margin-bottom: 12px;

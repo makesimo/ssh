@@ -40,6 +40,7 @@ func run(ctx context.Context, args []string, input io.Reader, output, diagnostic
 	listen := flags.String("listen", "0.0.0.0:2222", "SSH 监听地址")
 	webListen := flags.String("web", "127.0.0.1:8080", "网页监听地址")
 	publicOrigin := flags.String("web-origin", "", "反向代理后的固定网页来源，例如 https://ssh.example.com")
+	tunnelAgentsDir := flags.String("tunnel-agents-dir", "", "预编译反连通道程序目录（默认自动查找 agents 目录）")
 	certFile := flags.String("tls-cert", "", "网页 HTTPS 证书文件")
 	keyFile := flags.String("tls-key", "", "网页 HTTPS 私钥文件")
 	flags.Usage = func() {
@@ -205,18 +206,19 @@ func run(ctx context.Context, args []string, input io.Reader, output, diagnostic
 		}
 		fmt.Fprintf(diagnostics, "SSH 中转监听：%s\n主机指纹：%s\n", listener.Addr(), ssh.FingerprintSHA256(signer.PublicKey()))
 		fmt.Fprintf(diagnostics, "管理页面：%s://%s\n", scheme, webListener.Addr())
-		return serve(ctx, store, signer, listener, webListener, *publicOrigin)
+		return serve(ctx, store, signer, listener, webListener, *publicOrigin, *tunnelAgentsDir)
 	}
 	return nil
 }
 
-func serve(parent context.Context, store *gateway.Store, signer ssh.Signer, sshListener, webListener net.Listener, publicOrigin string) error {
+func serve(parent context.Context, store *gateway.Store, signer ssh.Signer, sshListener, webListener net.Listener, publicOrigin, tunnelAgentsDir string) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	web := gateway.NewWeb(ctx, store, signer, sshListener.Addr().String())
 	if err := web.SetPublicOrigin(publicOrigin); err != nil {
 		return err
 	}
+	web.SetTunnelAgentsDir(tunnelAgentsDir)
 	server := &http.Server{
 		Handler: web.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },

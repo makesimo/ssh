@@ -12,6 +12,8 @@ func (web *Web) mappingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/mappings/{mapping}", web.administrator(web.removeMapping))
 	mux.HandleFunc("POST /api/mappings/{mapping}/start", web.administrator(web.startMapping))
 	mux.HandleFunc("POST /api/mappings/{mapping}/stop", web.administrator(web.stopMapping))
+	mux.HandleFunc("/proxy/mappings/{mapping}", web.administrator(web.proxyMapping))
+	mux.HandleFunc("/proxy/mappings/{mapping}/{path...}", web.administrator(web.proxyMapping))
 }
 func (web *Web) saveMapping(w http.ResponseWriter, r *http.Request) {
 	var in Mapping

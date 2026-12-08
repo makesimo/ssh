@@ -17,9 +17,11 @@ for (const language of ['en', 'zh-CN']) {
    },
   })
   await page.goto('/?lang=' + language)
-  const trigger = page.locator('[popovertarget="system-settings-menu"]')
+  const trigger = page.locator('[popovertarget="desktop-account-menu"]')
   await expect(trigger).toBeVisible()
-  const menu = page.locator('#system-settings-menu')
+  const menu = page.locator('#desktop-account-menu')
+  const systemTrigger = page.locator('#workspace-sidebar [popovertarget="system-settings-menu"]')
+  await expect(systemTrigger).toBeVisible()
   for (const width of [1440, 800]) {
    await page.setViewportSize({ width, height: 800 })
    await expect(page.locator('.admin-menu button:visible')).toHaveCount(3)
@@ -30,7 +32,7 @@ for (const language of ['en', 'zh-CN']) {
    expect(Math.abs(brand.y + brand.height - header.y - header.height)).toBeLessThanOrEqual(1)
    expect(Math.abs(logo.y + logo.height / 2 - header.y - header.height / 2)).toBeLessThanOrEqual(1)
    await trigger.click()
-   await expect(menu.getByRole('button')).toHaveCount(5)
+   await expect(menu.getByRole('button')).toHaveCount(3)
    const box = (await menu.boundingBox())!
    expect(box.x).toBeGreaterThanOrEqual(0)
    expect(box.x + box.width).toBeLessThanOrEqual(width)

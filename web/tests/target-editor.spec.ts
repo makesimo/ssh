@@ -13,6 +13,9 @@ test('紧凑 SSH 编辑器：自动编号、标签、多账号绑定、自动凭
   for (const name of [/^中转凭证/, /^主机指纹/]) {
     await expect(editor.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'false')
   }
+  const fpBox = (await editor.locator('[data-fingerprint]').boundingBox())!
+  const srcBox = (await editor.locator('[data-sources]').boundingBox())!
+  expect(fpBox.y).toBeLessThan(srcBox.y)
   await expect(editor.getByRole('button', { name: /^访问范围/ })).toHaveAttribute('aria-expanded', 'true')
   await expect(editor.getByRole('radio', { name: '仅内网', exact: true })).toHaveCount(0)
   const privateSources = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8']

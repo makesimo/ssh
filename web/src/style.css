@@ -693,6 +693,18 @@ label {
   color: var(--accent-text);
 }
 
+.nav-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 6px 10px;
+}
+
+.nav-chevron {
+  margin-left: auto;
+  flex: 0 0 12px;
+  opacity: 0.6;
+}
+
 .sidebar-bottom {
   margin-top: auto;
   padding: 14px 8px 0;
@@ -1120,6 +1132,10 @@ tbody tr:last-child td {
   gap: 10px;
 }
 
+.target-title > div {
+  min-width: 0;
+}
+
 .target-title strong,
 .target-title .target-name {
   font-size: 12px;
@@ -1138,6 +1154,64 @@ tbody tr:last-child td {
   color: var(--text-muted);
   display: block;
   margin-top: 3px;
+}
+
+.target-title .target-tunnel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin-top: 3px;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--danger-text, #b91c1c);
+  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  border: 1px solid var(--danger-border, rgba(239, 68, 68, 0.25));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target-title .target-tunnel i {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.target-title .target-tunnel.online {
+  color: var(--success-text, #047857);
+  background: var(--success-soft, rgba(16, 185, 129, 0.12));
+  border-color: var(--success-border, rgba(16, 185, 129, 0.32));
+}
+
+.target-title .target-jump {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 3px;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--accent-text, var(--accent));
+  background: var(--accent-soft, rgba(59, 91, 253, 0.1));
+  border: 1px solid var(--accent-border, rgba(59, 91, 253, 0.24));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.target-title .target-remark {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
 }
 
 .target-title .target-address {
@@ -2044,9 +2118,14 @@ dialog::backdrop {
   }
   .brand small,
   .nav-label,
+  .nav-divider,
   .sidebar-bottom,
   .nav-count {
     display: none;
+  }
+  .nav-chevron {
+    margin-left: 1px;
+    transform: rotate(90deg);
   }
   .nav-item {
     width: auto;

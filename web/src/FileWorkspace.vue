@@ -30,10 +30,12 @@ import {
   errorText,
   type FileEntry,
   type Directory,
+  type LocateResult,
   type FileContent,
 } from './machine-api'
 import { monaco, language } from './monaco'
 import FilePreview from './FilePreview.vue'
+import TextFilePreview from './TextFilePreview.vue'
 import FileTreeNode from './FileTreeNode.vue'
 import FileEntryIcon from './FileEntryIcon.vue'
 import DecisionDialog from './DecisionDialog.vue'
@@ -45,7 +47,7 @@ const props = defineProps<{
   showTree: boolean
   terminalConnected?: boolean
 }>()
-const emit = defineEmits<{ activity: [dirty: number, transferring: boolean]; terminal: [path: string, newTerminal: boolean] }>()
+const emit = defineEmits<{ activity: [dirty: number, transferring: boolean]; terminal: [path: string, newTerminal: boolean]; openEditor: []; openTree: [] }>()
 const { decision, finish, ask } = useDecision()
 const root = ref(''),
   selected = ref(''),
@@ -60,6 +62,10 @@ const systemRoot: FileEntry = {
   modified: '',
 }
 const treeElement = ref<HTMLElement>()
+const pathInput = ref('')
+const pathInputElement = ref<HTMLInputElement>()
+const pathError = ref('')
+const jumpingPath = ref(false)
 const deleting = ref(false)
 const renaming = ref(false)
 const directoryError = ref('')
@@ -77,10 +83,14 @@ const previews = ref<PreviewDocument[]>([])
 const lastOpenedDirectory = ref('')
 const previewPath = ref('')
 const previewExtensions = /\.(png|jpe?g|gif|webp|bmp|ico|svg|avif|pdf|mp3|wav|ogg|flac|m4a|mp4|webm|mov)$/i
+const textPreviewExtensions = /\.(md|markdown|mdx|json|csv|tsv|html?|xhtml)$/i
+const textPreviewPaths = reactive(new Set<string>())
 const error = ref(''),
   note = ref(''),
   menu = ref<{ x: number; y: number; entry: FileEntry | null } | null>(null)
+const tabMenu = ref<{ x: number; y: number; kind: 'doc' | 'preview'; path: string; isNote: boolean } | null>(null)
 const menuElement = ref<HTMLElement>()
+const tabMenuElement = ref<HTMLElement>()
 const favoritesExpanded = ref(true)
 const favorites = ref<FileEntry[]>([]),
   favoriteKey = `ssh-gateway:favorites:${props.target.id}`
@@ -202,35 +212,51 @@ function call<T>(body: unknown) {
   return machineAPI<T>(props.target.id, 'files', body, controller.signal, sharedID())
 }
 // 系统树始终以 / 为根，当前目录只决定定位和空白处文件操作的目标。
+async function expandAncestorsAndApply(
+  target: Directory,
+  epoch: number,
+  options: { reveal?: boolean; selectedPath?: string } = {},
+): Promise<boolean> {
+  const ancestors = ['/']
+  let cursor = ''
+  for (const part of target.path.split('/').filter(Boolean)) {
+    cursor += '/' + part
+    ancestors.push(cursor)
+  }
+  const directories: { ancestor: string; data: Directory | null }[] = []
+  for (const ancestor of ancestors) {
+    if (disposed || epoch !== directoryEpoch || controller.signal.aborted) return false
+    const data =
+      ancestor === target.path
+        ? target
+        : childrenByPath[ancestor]
+          ? null
+          : await call<Directory>({ op: 'list', path: ancestor })
+    if (disposed || epoch !== directoryEpoch || controller.signal.aborted) return false
+    directories.push({ ancestor, data })
+  }
+  for (const { ancestor, data } of directories) {
+    if (data) childrenByPath[ancestor] = data.entries
+    expanded.add(ancestor)
+  }
+  lastOpenedDirectory.value = target.path
+  root.value = target.path
+  rememberDirectory(target.path)
+  selected.value = options.selectedPath || target.path
+  if (options.reveal ?? true) await revealSelected()
+  return true
+}
 async function navigate(path = '/', reveal = true, fallback = false) {
   const epoch = ++directoryEpoch
   directoryError.value = ''
+  pathError.value = ''
+  jumpingPath.value = false
   loading.add('$root')
   try {
     const target = await listWithFallback(path, fallback)
     if (epoch !== directoryEpoch) return
-    const ancestors = ['/']
-    let cursor = ''
-    for (const part of target.path.split('/').filter(Boolean)) {
-      cursor += '/' + part
-      ancestors.push(cursor)
-    }
-    const directories: { ancestor: string; data: Directory | null }[] = []
-    for (const ancestor of ancestors) {
-      if (disposed || epoch !== directoryEpoch || controller.signal.aborted) return
-      const data = ancestor === target.path ? target : childrenByPath[ancestor] ? null : await call<Directory>({ op: 'list', path: ancestor })
-      if (disposed || epoch !== directoryEpoch || controller.signal.aborted) return
-      directories.push({ ancestor, data })
-    }
-    for (const { ancestor, data } of directories) {
-      if (data) childrenByPath[ancestor] = data.entries
-      expanded.add(ancestor)
-    }
-    lastOpenedDirectory.value = target.path
-    root.value = target.path
-    rememberDirectory(target.path)
-    selected.value = target.path
-    if (reveal) await revealSelected()
+    const applied = await expandAncestorsAndApply(target, epoch, { reveal })
+    if (applied) pathInput.value = target.path
   } catch (e) {
     if (!disposed && epoch === directoryEpoch)
       directoryError.value = errorText(e)
@@ -238,6 +264,71 @@ async function navigate(path = '/', reveal = true, fallback = false) {
     if (epoch === directoryEpoch) loading.delete('$root')
   }
 }
+function resetPathInput() {
+  pathInput.value = root.value || ''
+  pathError.value = ''
+  pathInputElement.value?.blur()
+}
+async function jumpToPath() {
+  if (!sharedID()) return
+  const raw = pathInput.value.trim()
+  pathError.value = ''
+  if (!raw) {
+    pathInput.value = root.value || ''
+    return
+  }
+  if (
+    raw.includes('\0') ||
+    raw.length > 4096 ||
+    (raw !== '~' && !raw.startsWith('~/') && !raw.startsWith('/'))
+  ) {
+    pathError.value = msg('files.invalidJumpPath')
+    return
+  }
+  const epoch = ++directoryEpoch
+  jumpingPath.value = true
+  loading.add('$root')
+  try {
+    const result = await call<LocateResult>({ op: 'locate', path: raw })
+    if (disposed || epoch !== directoryEpoch) return
+    const targetPath =
+      result.kind === 'directory' ? result.path : result.target || result.path
+    const applied = await expandAncestorsAndApply(
+      { path: result.path, entries: result.entries },
+      epoch,
+      { reveal: true, selectedPath: targetPath },
+    )
+    if (!applied) return
+    pathInput.value = result.path
+    if (result.kind !== 'directory' && result.target) {
+      const entry = result.entries.find((item) => item.path === result.target) || {
+        name: baseName(result.target),
+        path: result.target,
+        kind: result.kind,
+        size: 0,
+        modified: '',
+      }
+      await open(entry)
+    }
+  } catch (e) {
+    if (
+      !disposed &&
+      epoch === directoryEpoch &&
+      !(e instanceof DOMException && e.name === 'AbortError')
+    ) {
+      pathError.value = errorText(e)
+    }
+  } finally {
+    if (epoch === directoryEpoch) {
+      loading.delete('$root')
+      jumpingPath.value = false
+    }
+  }
+}
+watch(root, (next) => {
+  if (document.activeElement !== pathInputElement.value) pathInput.value = next
+  pathError.value = ''
+})
 async function revealSelected() {
   await nextTick()
   treeElement.value
@@ -247,7 +338,12 @@ async function revealSelected() {
 function selectEntry(entry: FileEntry) {
   selected.value = entry.path
   root.value = entry.kind === 'directory' ? entry.path : parentPath(entry.path)
+  pathInput.value = root.value
+  pathError.value = ''
   rememberDirectory(root.value)
+  if (entry.kind !== 'directory') {
+    void open(entry)
+  }
 }
 async function toggle(entry: FileEntry) {
   selectEntry(entry)
@@ -320,6 +416,7 @@ async function locate(entry: FileEntry) {
   if (entry.kind !== 'directory') await open(entry)
 }
 function context(event: MouseEvent, entry: FileEntry | null) {
+  tabMenu.value = null
   selected.value = entry?.path || ''
   menu.value = {
     x: Math.min(event.clientX, window.innerWidth - 220),
@@ -333,8 +430,162 @@ function context(event: MouseEvent, entry: FileEntry | null) {
     menu.value.y = Math.max(8, Math.min(menu.value.y, window.innerHeight - bounds.height - 8))
   })
 }
+function openTabMenu(event: MouseEvent, target: { kind: 'doc' | 'preview'; path: string; isNote: boolean }) {
+  menu.value = null
+  tabMenu.value = {
+    x: Math.min(event.clientX, window.innerWidth - 210),
+    y: Math.max(48, Math.min(event.clientY, window.innerHeight - 160)),
+    ...target,
+  }
+  void nextTick(() => {
+    const bounds = tabMenuElement.value?.getBoundingClientRect()
+    if (!tabMenu.value || !bounds) return
+    tabMenu.value.x = Math.max(8, Math.min(tabMenu.value.x, window.innerWidth - bounds.width - 8))
+    tabMenu.value.y = Math.max(8, Math.min(tabMenu.value.y, window.innerHeight - bounds.height - 8))
+  })
+}
 function hideMenu() {
   menu.value = null
+  tabMenu.value = null
+}
+const canTextPreviewActive = computed(() => {
+  if (previewPath.value || !active.value) return false
+  return !!active.value.local || textPreviewExtensions.test(active.value.path)
+})
+const activeTextPreviewOn = computed(() => {
+  if (!canTextPreviewActive.value || !active.value) return false
+  return textPreviewPaths.has(active.value.path)
+})
+const activeTextContent = computed(() => {
+  void revision.value
+  return active.value?.model.getValue() ?? ''
+})
+function toggleTextPreview() {
+  if (!active.value || !canTextPreviewActive.value) return
+  if (textPreviewPaths.has(active.value.path)) {
+    textPreviewPaths.delete(active.value.path)
+    void nextTick(() => editor?.layout())
+  } else {
+    textPreviewPaths.add(active.value.path)
+  }
+}
+const tabMenuHasOthers = computed(() => {
+  if (!tabMenu.value) return false
+  const keepPath = tabMenu.value.path
+  const otherDocs = documents.value.some(d => !d.local && !(tabMenu.value!.kind === 'doc' && d.path === keepPath))
+  const otherPreviews = previews.value.some(p => !(tabMenu.value!.kind === 'preview' && p.path === keepPath))
+  return otherDocs || otherPreviews
+})
+const tabMenuHasAnyClosable = computed(() => {
+  return documents.value.some(d => !d.local) || previews.value.length > 0
+})
+async function copyPathFromTabMenu() {
+  const current = tabMenu.value
+  tabMenu.value = null
+  if (!current || current.isNote) return
+  let copied = false
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(current.path)
+      copied = true
+    } catch {
+      // Fall back to textarea selection copy when clipboard permission is unavailable (e.g., plain HTTP LAN).
+    }
+  }
+  if (!copied) {
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = current.path
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      copied = document.execCommand('copy')
+      ta.remove()
+    } catch {
+      copied = false
+    }
+  }
+  if (copied) {
+    note.value = msg('files.pathCopied', [current.path])
+  } else {
+    error.value = msg('files.copyPathFailed')
+  }
+}
+async function revealInTreeFromTabMenu() {
+  const current = tabMenu.value
+  tabMenu.value = null
+  if (!current || current.isNote) return
+  emit('openTree')
+  const raw = current.path
+  const epoch = ++directoryEpoch
+  loading.add('$root')
+  try {
+    const result = await call<LocateResult>({ op: 'locate', path: raw })
+    if (disposed || epoch !== directoryEpoch) return
+    const targetPath = result.kind === 'directory' ? result.path : result.target || result.path
+    const applied = await expandAncestorsAndApply(
+      { path: result.path, entries: result.entries },
+      epoch,
+      { reveal: true, selectedPath: targetPath },
+    )
+    if (applied) {
+      pathInput.value = result.path
+      return
+    }
+  } catch {
+    // Fall back to highlighting the entry in the already loaded tree.
+  } finally {
+    if (epoch === directoryEpoch) loading.delete('$root')
+  }
+  if (!disposed) {
+    selected.value = raw
+    await revealSelected()
+  }
+}
+async function closeCurrentFromTabMenu() {
+  const current = tabMenu.value
+  tabMenu.value = null
+  if (!current || current.isNote) return
+  if (current.kind === 'preview') {
+    const p = previews.value.find(item => item.path === current.path)
+    if (p) closePreview(p)
+    return
+  }
+  const d = documents.value.find(item => item.path === current.path)
+  if (d) await closeDoc(d)
+}
+async function closeOtherTabsFromMenu() {
+  const current = tabMenu.value
+  tabMenu.value = null
+  if (!current) return
+  for (const p of [...previews.value]) {
+    if (current.kind === 'preview' && p.path === current.path) continue
+    closePreview(p)
+  }
+  for (const d of [...documents.value]) {
+    if (d.local) continue
+    if (current.kind === 'doc' && d.path === current.path) continue
+    await closeDoc(d)
+  }
+  if (current.kind === 'preview') {
+    const p = previews.value.find(item => item.path === current.path)
+    if (p) activatePreview(p)
+  } else {
+    const d = documents.value.find(item => item.path === current.path)
+    if (d) activate(d)
+  }
+}
+async function closeAllFileTabsFromMenu() {
+  tabMenu.value = null
+  for (const p of [...previews.value]) closePreview(p)
+  for (const d of [...documents.value]) {
+    if (d.local) continue
+    await closeDoc(d)
+  }
+  const noteDoc = documents.value.find(d => d.local)
+  if (noteDoc) activate(noteDoc)
 }
 function activate(d: Document) {
   ++tabSelection
@@ -442,6 +693,7 @@ async function open(entry: FileEntry, options: { background?: boolean; restoring
     await navigate(entry.path)
     return
   }
+  if (!options.background && !options.restoring) emit('openEditor')
   if (!options.background) lastOpenedDirectory.value = parentPath(entry.path)
   if (options.preview ?? previewExtensions.test(entry.path)) {
     let doc = previews.value.find(item => item.path === entry.path)
@@ -932,6 +1184,8 @@ watch(() => sharedID(), () => {
   expanded.clear()
   loading.clear()
   directoryError.value = ''
+  pathError.value = ''
+  jumpingPath.value = false
   if (sharedID()) {
     void navigate(root.value || savedDirectory(), true, true)
     void restoreTabs()
@@ -956,6 +1210,7 @@ onPageLeave(() => {
   noteController = new AbortController()
   controller = new AbortController()
   loading.clear()
+  jumpingPath.value = false
 })
 onBeforeUnmount(() => {
   rememberTabs()
@@ -1041,7 +1296,32 @@ onBeforeUnmount(() => {
         {{ t('text.ce29be0644d0') }}
       </button>
     </div>
-    <footer class="file-footer">{{ t('text.58c16be2350a') }}</footer>
+    <p v-if="pathError" class="tree-path-error" role="alert">
+      <span>{{ display(pathError) }}</span
+      ><button type="button" :aria-label="t('files.dismissPathError')" @click="pathError = ''">×</button>
+    </p>
+    <form class="tree-path-bar" @submit.prevent="jumpToPath">
+      <input
+        ref="pathInputElement"
+        v-model="pathInput"
+        type="text"
+        spellcheck="false"
+        autocomplete="off"
+        :disabled="!sharedID()"
+        :aria-label="t('files.jumpPathLabel')"
+        :placeholder="t('files.jumpPathPlaceholder')"
+        :title="t('files.jumpPathHint')"
+        @input="pathError = ''"
+        @keydown.escape.prevent="resetPathInput"
+      /><button
+        type="submit"
+        :aria-label="t('files.jumpPathGo')"
+        :title="t('files.jumpPathHint')"
+        :disabled="!sharedID() || jumpingPath || !pathInput.trim()"
+      >
+        →
+      </button>
+    </form>
     <input ref="uploadInput" type="file" hidden @change="uploadFile" />
   </aside>
   <section class="file-editor machine-card" :aria-label="t('text.069c3fee7005')">
@@ -1052,12 +1332,13 @@ onBeforeUnmount(() => {
           :key="doc.path"
           class="file-tab"
           :class="{ active: !previewPath && activePath === doc.path }"
+          @contextmenu.prevent="openTabMenu($event, { kind: 'doc', path: doc.path, isNote: !!doc.local })"
         >
           <button
             role="tab"
             :aria-selected="!previewPath && activePath === doc.path"
             :title="display(doc.location || doc.path)"
-            @click="activate(doc)"
+            @click="activate(doc); emit('openEditor')"
           >
             ▤ {{ display(documentName(doc)) }}
             <span v-if="dirty(doc)" class="dirty-dot">●</span></button
@@ -1070,28 +1351,51 @@ onBeforeUnmount(() => {
             ×
           </button>
         </div>
-        <div v-for="doc in previews" :key="doc.path" class="file-tab" :class="{ active: previewPath === doc.path }">
-          <button role="tab" :aria-selected="previewPath === doc.path" :title="doc.path" @click="activatePreview(doc)">{{ baseName(doc.path) }}</button>
+        <div
+          v-for="doc in previews"
+          :key="doc.path"
+          class="file-tab"
+          :class="{ active: previewPath === doc.path }"
+          @contextmenu.prevent="openTabMenu($event, { kind: 'preview', path: doc.path, isNote: false })"
+        >
+          <button role="tab" :aria-selected="previewPath === doc.path" :title="doc.path" @click="activatePreview(doc); emit('openEditor')">{{ baseName(doc.path) }}</button>
           <button :aria-label="t('files.closePreview')" :title="doc.path" @click="closePreview(doc)">×</button>
         </div>
       </div>
-      <div class="editor-actions" v-if="!previewPath">
-        <button
-          :aria-label="t('text.adea6b99fe8d')"
-          :title="t('text.17dc05229494')"
-          :disabled="!active || active.saving || active.refreshing"
-          @click="refreshDocument()"
-        >
-          ↻
-        </button>
-        <button
-          v-if="active && (dirty(active) || active.saving)"
-          class="primary"
-          :disabled="active.saving || active.refreshing"
-          @click="save()"
-        >
-          {{ display(active.saving ? t('text.ff509c9ba052') : t('text.938f2dd3e5ce')) }}
-        </button>
+      <div class="editor-actions">
+        <span
+          class="editor-status"
+          :class="{ 'is-dirty': dirtyCount > 0 }"
+          :title="display(previewPath || active?.location || activePath)"
+        >{{ display(dirtyCount ? t('text.7ff0b8cf0ff5', [dirtyCount]) : t('text.1bd91a7d0c53')) }}</span>
+        <template v-if="!previewPath">
+          <button
+            v-if="canTextPreviewActive"
+            type="button"
+            class="preview-mode-btn"
+            :aria-pressed="activeTextPreviewOn"
+            :title="display(activeTextPreviewOn ? t('files.editSource') : t('files.preview'))"
+            @click="toggleTextPreview"
+          >
+            {{ display(activeTextPreviewOn ? t('files.editSource') : t('files.preview')) }}
+          </button>
+          <button
+            :aria-label="t('text.adea6b99fe8d')"
+            :title="t('text.17dc05229494')"
+            :disabled="!active || active.saving || active.refreshing"
+            @click="refreshDocument()"
+          >
+            ↻
+          </button>
+          <button
+            v-if="active && (dirty(active) || active.saving)"
+            class="primary"
+            :disabled="active.saving || active.refreshing"
+            @click="save()"
+          >
+            {{ display(active.saving ? t('text.ff509c9ba052') : t('text.938f2dd3e5ce')) }}
+          </button>
+        </template>
       </div>
     </div>
     <div v-if="error" class="file-message error" role="alert">
@@ -1104,7 +1408,13 @@ onBeforeUnmount(() => {
     <template v-for="doc in previews" :key="doc.path">
       <FilePreview v-show="previewPath === doc.path" :path="doc.path" :preview="doc.content" :failed="!!doc.error" @download="download(doc.path)" />
     </template>
-    <div v-show="!previewPath" class="editor-container">
+    <TextFilePreview
+      v-if="!previewPath && active && activeTextPreviewOn"
+      :path="active.path"
+      :content="activeTextContent"
+      :is-note="!!active.local"
+    />
+    <div v-show="!previewPath && !activeTextPreviewOn" class="editor-container">
       <div ref="editorElement" class="monaco-host" />
       <div v-if="active?.local && !active.loaded" class="editor-empty">
         {{
@@ -1114,13 +1424,34 @@ onBeforeUnmount(() => {
         }}
       </div>
     </div>
-    <footer class="editor-status">
-      <span class="truncate" :title="display(previewPath || active?.location || activePath)">{{
-        display(previewPath || (active?.local ? t('text.c9140b537cd1') : activePath || 'UTF-8'))
-      }}</span
-      ><span>{{ display(dirtyCount ? t('text.7ff0b8cf0ff5', [dirtyCount]) : t('text.1bd91a7d0c53')) }}</span>
-    </footer>
   </section>
+  <div
+    v-if="tabMenu"
+    ref="tabMenuElement"
+    class="file-context-menu"
+    role="menu"
+    :aria-label="t('files.tabMenu')"
+    :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }"
+    @click.stop
+  >
+    <template v-if="!tabMenu.isNote">
+      <button
+        type="button"
+        role="menuitem"
+        class="tab-menu-path"
+        :title="display(tabMenu.path)"
+        @click="copyPathFromTabMenu"
+      >
+        <span>{{ t('files.copyPath') }}</span>
+        <span class="tab-menu-path-text truncate">{{ display(tabMenu.path) }}</span>
+      </button>
+      <button type="button" role="menuitem" @click="revealInTreeFromTabMenu">{{ t('files.revealInTree') }}</button>
+      <hr />
+    </template>
+    <button v-if="!tabMenu.isNote" type="button" role="menuitem" @click="closeCurrentFromTabMenu">{{ t('files.closeTab') }}</button>
+    <button type="button" role="menuitem" :disabled="!tabMenuHasOthers" @click="closeOtherTabsFromMenu">{{ t('files.closeOtherTabs') }}</button>
+    <button type="button" role="menuitem" :disabled="!tabMenuHasAnyClosable" @click="closeAllFileTabsFromMenu">{{ t('files.closeAllFileTabs') }}</button>
+  </div>
   <div
     v-if="menu"
     ref="menuElement"

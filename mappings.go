@@ -29,6 +29,7 @@ type MappingView struct {
 }
 type mappingRun struct {
 	config                              Mapping
+	ctx                                 context.Context
 	cancel                              context.CancelFunc
 	done                                chan struct{}
 	status, failure, lastError, warning string
@@ -182,13 +183,43 @@ func (m *MappingManager) Start(ctx context.Context, id, source string) error {
 		return err
 	}
 	runCtx, cancel := context.WithCancel(m.ctx)
-	r := &mappingRun{config: config.Mapping, cancel: cancel, done: make(chan struct{}), status: "connecting"}
+	r := &mappingRun{config: config.Mapping, ctx: runCtx, cancel: cancel, done: make(chan struct{}), status: "connecting"}
 	m.mu.Lock()
 	m.runs[id] = r
 	m.mu.Unlock()
 	m.workers.Add(1)
 	go func() { defer m.workers.Done(); defer close(r.done); m.run(runCtx, r, selected, addr) }()
 	return nil
+}
+
+// ProxyTarget verifies authorization and returns the running mapping config and lifecycle context.
+func (m *MappingManager) ProxyTarget(ctx context.Context, id, source string) (Mapping, context.Context, error) {
+	if m.ctx.Err() != nil {
+		return Mapping{}, nil, fail(503, "转发管理器已停止")
+	}
+	config, err := m.store.mapping(ctx, id)
+	if err != nil {
+		return Mapping{}, nil, fail(404, "映射不存在")
+	}
+	selected, err := m.store.get(ctx, "id", config.TargetID)
+	addr := &net.TCPAddr{IP: net.ParseIP(source)}
+	if err != nil || addr.IP == nil || !selected.Enabled || !m.store.sourceAllowed(ctx, selected.Target, addr) {
+		return Mapping{}, nil, fail(403, "当前来源不允许访问，或目标已禁用")
+	}
+	m.mu.Lock()
+	r := m.runs[id]
+	var runCtx context.Context
+	var active Mapping
+	ok := r != nil && r.status == "running" && r.config.Revision == config.Revision && r.ctx != nil && r.ctx.Err() == nil
+	if ok {
+		runCtx = r.ctx
+		active = r.config
+	}
+	m.mu.Unlock()
+	if !ok {
+		return Mapping{}, nil, fail(409, "映射尚未运行，请先启动映射")
+	}
+	return active, runCtx, nil
 }
 func (m *MappingManager) Views(ctx context.Context) ([]MappingView, error) {
 	records, err := m.store.mappingRecords(ctx)

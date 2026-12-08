@@ -118,7 +118,7 @@ func (web *Web) targetPage(w http.ResponseWriter, r *http.Request) {
 	args := []any{uid, uid}
 	from := "FROM targets t WHERE " + targetAccessSQL
 	if q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))); q != "" {
-		from += ` AND instr(gateway_lower(COALESCE(json_extract(t.config,'$.name'),'')||' '||COALESCE(json_extract(t.config,'$.host'),'')||' '||t.relay_user||' '||COALESCE((SELECT group_concat(json_extract(value,'$.username'),' ') FROM json_each(t.config,'$.relays')),'')||' '||COALESCE((SELECT group_concat(json_extract(value,'$.user'),' ') FROM json_each(t.config,'$.logins')),'')||' '||COALESCE((SELECT group_concat(value,' ') FROM json_each(t.config,'$.tags')),'')),?)>0`
+		from += ` AND instr(gateway_lower(COALESCE(json_extract(t.config,'$.name'),'')||' '||COALESCE(json_extract(t.config,'$.host'),'')||' '||COALESCE(json_extract(t.config,'$.remark'),'')||' '||t.relay_user||' '||COALESCE((SELECT group_concat(json_extract(value,'$.username'),' ') FROM json_each(t.config,'$.relays')),'')||' '||COALESCE((SELECT group_concat(json_extract(value,'$.user'),' ') FROM json_each(t.config,'$.logins')),'')||' '||COALESCE((SELECT group_concat(value,' ') FROM json_each(t.config,'$.tags')),'')),?)>0`
 		args = append(args, q)
 	}
 	if tag := r.URL.Query().Get("tag"); tag != "" {
@@ -129,15 +129,18 @@ func (web *Web) targetPage(w http.ResponseWriter, r *http.Request) {
 }
 
 type targetOption struct {
-	ID   string   `json:"id"`
-	Name string   `json:"name"`
-	Host string   `json:"host"`
-	Tags []string `json:"tags"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Host         string   `json:"host"`
+	Tags         []string `json:"tags"`
+	Enabled      bool     `json:"enabled"`
+	JumpTargetID string   `json:"jump_target_id,omitempty"`
+	TunnelID     string   `json:"tunnel_id,omitempty"`
 }
 
 func (web *Web) targetOptions(w http.ResponseWriter, r *http.Request) {
 	uid := web.sessionID(r)
-	rows, err := web.store.db.QueryContext(r.Context(), `SELECT t.id,json_extract(t.config,'$.name'),json_extract(t.config,'$.host'),COALESCE(json_extract(t.config,'$.tags'),'[]') FROM targets t WHERE `+targetAccessSQL+` ORDER BY `+targetNameOrder, uid, uid)
+	rows, err := web.store.db.QueryContext(r.Context(), `SELECT t.id,json_extract(t.config,'$.name'),json_extract(t.config,'$.host'),COALESCE(json_extract(t.config,'$.tags'),'[]'),COALESCE(json_extract(t.config,'$.enabled'),0),COALESCE(json_extract(t.config,'$.jump_target_id'),''),COALESCE(json_extract(t.config,'$.tunnel_id'),'') FROM targets t WHERE `+targetAccessSQL+` ORDER BY `+targetNameOrder, uid, uid)
 	if err != nil {
 		machineFailure(w, err)
 		return
@@ -147,7 +150,7 @@ func (web *Web) targetOptions(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var item targetOption
 		var raw string
-		if err = rows.Scan(&item.ID, &item.Name, &item.Host, &raw); err != nil {
+		if err = rows.Scan(&item.ID, &item.Name, &item.Host, &raw, &item.Enabled, &item.JumpTargetID, &item.TunnelID); err != nil {
 			machineFailure(w, err)
 			return
 		}

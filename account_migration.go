@@ -133,7 +133,7 @@ func (s *Store) importLegacyNotes(tx *sql.Tx) error {
 		if err != nil {
 			return err
 		}
-		data, readErr := io.ReadAll(io.LimitReader(f, editLimit+1))
+		data, readErr := io.ReadAll(io.LimitReader(f, noteLimit+1))
 		closeErr := f.Close()
 		if readErr != nil {
 			return readErr
@@ -141,7 +141,7 @@ func (s *Store) importLegacyNotes(tx *sql.Tx) error {
 		if closeErr != nil {
 			return closeErr
 		}
-		if len(data) > editLimit || !utf8.Valid(data) {
+		if len(data) > noteLimit || !utf8.Valid(data) {
 			return fmt.Errorf("笔记 %s 必须是 2 MiB 以内的 UTF-8 文本", id)
 		}
 		if _, err = tx.Exec(`UPDATE targets SET notes=? WHERE id=? AND notes=''`, string(data), id); err != nil {

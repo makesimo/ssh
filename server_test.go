@@ -93,6 +93,41 @@ func startBackend(t *testing.T, allowedKeys ...ssh.PublicKey) (net.Addr, ssh.Sig
 				var sessions sync.WaitGroup
 				defer sessions.Wait()
 				for incoming := range channels {
+					if incoming.ChannelType() == "direct-tcpip" {
+						var req struct {
+							DestAddr string
+							DestPort uint32
+							OrigAddr string
+							OrigPort uint32
+						}
+						if err := ssh.Unmarshal(incoming.ExtraData(), &req); err != nil || (req.DestAddr != "127.0.0.1" && req.DestAddr != "localhost") {
+							incoming.Reject(ssh.Prohibited, "仅允许测试回环转发")
+							continue
+						}
+						upstream, dialErr := net.DialTimeout("tcp", net.JoinHostPort(req.DestAddr, strconv.Itoa(int(req.DestPort))), 3*time.Second)
+						if dialErr != nil {
+							incoming.Reject(ssh.ConnectionFailed, dialErr.Error())
+							continue
+						}
+						channel, reqs, err := incoming.Accept()
+						if err != nil {
+							upstream.Close()
+							continue
+						}
+						go ssh.DiscardRequests(reqs)
+						sessions.Add(1)
+						go func() {
+							defer sessions.Done()
+							defer upstream.Close()
+							defer channel.Close()
+							var wg sync.WaitGroup
+							wg.Add(2)
+							go func() { defer wg.Done(); io.Copy(upstream, channel); if tc, ok := upstream.(*net.TCPConn); ok { tc.CloseWrite() } }()
+							go func() { defer wg.Done(); io.Copy(channel, upstream); channel.CloseWrite() }()
+							wg.Wait()
+						}()
+						continue
+					}
 					if incoming.ChannelType() != "session" {
 						incoming.Reject(ssh.Prohibited, "仅支持会话")
 						continue
@@ -179,6 +214,12 @@ func backendSession(ch ssh.Channel, requests <-chan *ssh.Request, remoteDir stri
 				return
 			case "wait":
 				// 等待客户端关闭，验证撤销能切断正在运行的会话。
+			default:
+				if text, ok := strings.CutPrefix(payload.Command, "echo "); ok {
+					io.WriteString(ch, text+"\n")
+					finish(0)
+					return
+				}
 			}
 		case "pty-req":
 			req.Reply(true, nil)

@@ -14,6 +14,12 @@ export interface Directory {
   path: string
   entries: FileEntry[]
 }
+export interface LocateResult {
+  path: string
+  target?: string
+  kind: 'directory' | 'file' | 'link'
+  entries: FileEntry[]
+}
 export interface FileContent {
   path: string
   content: string

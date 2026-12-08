@@ -5,12 +5,12 @@ import { api, type TargetOption } from './api'
 import Pagination from './Pagination.vue'
 import './machine.css'
 import { useServerPage, watchPageQuery, watchPageScroll, type PageResult } from './pagination'
-const props = defineProps<{ targetId: string; targetName: string; connected: boolean; hasTerminal: boolean; canManage: boolean; managerOnly?: boolean }>()
-const emit = defineEmits<{ send: [command: string]; clear: [] }>()
-interface Shortcut { id: string; name: string; command: string; targetId: string; tags: string[] }
+const props = defineProps<{ targetId: string; targetName: string; connected: boolean; hasTerminal?: boolean; canManage: boolean; managerOnly?: boolean }>()
+const emit = defineEmits<{ send: [command: string]; changed: [] }>()
+interface Shortcut { id: string; name: string; command: string; targetId: string; tags: string[]; kind?: 'command' | 'ai_prompt'; category?: string; auto_enter?: boolean }
 const tagFilter = ref(''), tagSearch = ref(''), selectedTags = ref<string[]>([])
-const search = ref(''), scopeFilter = ref(''), formOpen = ref(false)
-const list = useServerPage<Shortcut>('/shortcuts', () => ({ q: search.value.trim(), target_id: scopeFilter.value.startsWith('target:') ? scopeFilter.value.slice(7) : '', scope: scopeFilter.value === 'tags' ? 'tags' : '', tag: tagFilter.value }))
+const search = ref(''), scopeFilter = ref(''), kindFilter = ref(''), formOpen = ref(false)
+const list = useServerPage<Shortcut>('/shortcuts', () => ({ q: search.value.trim(), target_id: scopeFilter.value.startsWith('target:') ? scopeFilter.value.slice(7) : '', scope: scopeFilter.value === 'tags' ? 'tags' : '', tag: tagFilter.value, kind: kindFilter.value }))
 const visibleShortcuts = ref<Shortcut[]>([]), buttonsError = ref('')
 let buttonsGeneration = 0
 async function loadButtons() {
@@ -19,9 +19,11 @@ async function loadButtons() {
   const items = new Map<string, Shortcut>()
   try {
     for (let page = 1; ; page++) {
-      const result = await api<PageResult<Shortcut>>(`/shortcuts?applicable_to=${encodeURIComponent(props.targetId)}&page=${page}&page_size=100`)
+      const result = await api<PageResult<Shortcut>>(`/shortcuts?applicable_to=${encodeURIComponent(props.targetId)}&kind=command&page=${page}&page_size=100`)
       if (generation !== buttonsGeneration) return
-      for (const item of result.items) items.set(item.id, item)
+      for (const item of result.items) {
+        if ((item.kind || 'command') === 'command') items.set(item.id, item)
+      }
       if (result.page * result.page_size >= result.total) break
     }
     visibleShortcuts.value = [...items.values()]
@@ -54,11 +56,11 @@ function itemScope(item: Shortcut) { return item.targetId === '' ? msg('text.462
 const filterTargets = computed(() => targets.value.map(target => target.id))
 const targetsError = ref(''), loadingTargets = ref(false)
 const dialog = ref<HTMLDialogElement>()
-const editing = ref(''), name = ref(''), command = ref(''), error = ref(''), busy = ref(false)
+const editing = ref(''), name = ref(''), command = ref(''), kind = ref<'command' | 'ai_prompt'>('command'), category = ref(''), autoEnter = ref(false), error = ref(''), busy = ref(false)
 function scopeName(id: string) { if (id === '*') return msg('text.7569582505bd'); return `${targets.value.find(t => t.id === id)?.name || (id === props.targetId ? props.targetName : id)}（${id}）` }
 async function edit(item?: Shortcut) {
   if (!props.canManage) return
-  formOpen.value = true; editing.value = item?.id || ''; name.value = item?.name || ''; command.value = item?.command || ''; selectedTarget.value = item?.targetId ?? props.targetId; selectedTags.value = [...(item?.tags || [])]; tagSearch.value = ''; formError.value = ''; scopeType.value = (item?.targetId === '*' || (!item && !props.targetId)) ? 'global' : item?.targetId === '' ? 'tags' : 'machine'
+  formOpen.value = true; editing.value = item?.id || ''; name.value = item?.name || ''; command.value = item?.command || ''; kind.value = item?.kind === 'ai_prompt' ? 'ai_prompt' : 'command'; category.value = item?.category || ''; autoEnter.value = item?.kind === 'ai_prompt' ? false : !!item?.auto_enter; selectedTarget.value = item?.targetId ?? props.targetId; selectedTags.value = [...(item?.tags || [])]; tagSearch.value = ''; formError.value = ''; scopeType.value = (item?.targetId === '*' || (!item && !props.targetId)) ? 'global' : item?.targetId === '' ? 'tags' : 'machine'
   await nextTick(); editorDialog.value?.showModal(); editorDialog.value?.querySelector<HTMLInputElement>('input[data-command-name]')?.focus()
 }
 async function save() {
@@ -67,9 +69,10 @@ async function save() {
   busy.value = true; formError.value = ''
   try {
     const updating = !!editing.value
-    await api(updating ? `/shortcuts/${encodeURIComponent(editing.value)}` : '/shortcuts', updating ? 'PUT' : 'POST', { name: name.value.trim(), command: command.value.trim(), targetId: scopeType.value === 'global' ? '*' : scopeType.value === 'tags' ? '' : selectedTarget.value, tags: scopeType.value === 'tags' ? selectedTags.value : [] })
+    await api(updating ? `/shortcuts/${encodeURIComponent(editing.value)}` : '/shortcuts', updating ? 'PUT' : 'POST', { name: name.value.trim(), command: command.value.trim(), kind: kind.value, category: category.value.trim(), auto_enter: kind.value === 'command' ? autoEnter.value : false, targetId: scopeType.value === 'global' ? '*' : scopeType.value === 'tags' ? '' : selectedTarget.value, tags: scopeType.value === 'tags' ? selectedTags.value : [] })
     editorDialog.value?.close()
     await Promise.all([list.load(updating ? list.page : 1), loadButtons()])
+    emit('changed')
   } catch (e) { formError.value = e instanceof Error ? e.message : msg('text.c4699a549596') }
   finally { busy.value = false }
 }
@@ -80,6 +83,7 @@ async function remove(item: Shortcut) {
     await api(`/shortcuts/${encodeURIComponent(item.id)}`, 'DELETE')
     if (editing.value === item.id) formOpen.value = false
     await Promise.all([list.load(), loadButtons()])
+    emit('changed')
   } catch (e) { error.value = e instanceof Error ? e.message : msg('text.630704b848c4') }
   finally { busy.value = false }
 }
@@ -90,9 +94,13 @@ async function loadTargets() {
   catch { targetsError.value = msg('text.806e41f4287a') }
   finally { loadingTargets.value = false }
 }
-function send(item: Shortcut) { if (props.connected && visibleShortcuts.value.some(visible => visible.id === item.id)) emit('send', item.command) }
+function send(item: Shortcut) {
+  if (!props.connected || !visibleShortcuts.value.some(visible => visible.id === item.id)) return
+  const payload = item.auto_enter && !item.command.endsWith('\r') ? `${item.command}\r` : item.command
+  emit('send', payload)
+}
 function refreshVisible() { if (document.visibilityState === 'hidden') return; void loadButtons(); if (dialog.value?.open) void list.load() }
-watchPageQuery(() => [search.value, scopeFilter.value, tagFilter.value], () => { if (dialog.value?.open) void list.load(1) }, list.invalidate, (value, previous) => value[0] !== previous[0] ? 300 : 0)
+watchPageQuery(() => [search.value, scopeFilter.value, tagFilter.value, kindFilter.value], () => { if (dialog.value?.open) void list.load(1) }, list.invalidate, (value, previous) => value[0] !== previous[0] ? 300 : 0)
 watch(scopeType, scope => { if (scope === 'machine' && (!selectedTarget.value || selectedTarget.value === '*')) selectedTarget.value = props.targetId || targets.value[0]?.id || '' })
 watch(() => props.targetId, () => { visibleShortcuts.value = []; if (buttonScroll.value) buttonScroll.value.scrollLeft = 0; void loadButtons() })
 onMounted(() => { void loadButtons(); window.addEventListener('focus', refreshVisible) })
@@ -108,23 +116,16 @@ defineExpose({ manage })
         <button
           v-for="item in visibleShortcuts"
           :key="item.id"
-          :title="display(item.command)"
+          :title="display(item.auto_enter ? `${item.command} (${t('shortcut.autoEnterBadge')})` : item.command)"
           :disabled="!connected"
           @click="send(item)"
         >
-          {{ display(item.name) }}
+          {{ display(item.name) }}<span v-if="item.auto_enter" class="shortcut-enter-mark" aria-hidden="true">↵</span>
         </button>
         <span v-if="!visibleShortcuts.length" class="empty-hint"
           >{{ display(canManage ? t('text.d32e3ed9e6dc') : t('text.c363cbf0be3f')) }}</span
         >
       </div>
-      <button
-        :title="t('text.cbb1ee8019f7')"
-        :disabled="!hasTerminal"
-        @click="emit('clear')"
-      >
-        {{ t('text.9f695490d448') }}
-      </button>
       <button v-if="canManage" @click="manage">{{ t('text.507d34e2efed') }}</button>
     </div>
     <p v-if="buttonsError" class="tree-error" role="alert">{{ display(buttonsError) }} <button @click="loadButtons">{{ t('text.b8784c8dd563') }}</button></p>
@@ -157,6 +158,11 @@ defineExpose({ manage })
           </option>
         </select>
         <select v-model="tagFilter" :aria-label="t('text.ad8f68fce3f4')"><option value="">{{ t('text.b709cb12f0ab') }}</option><option v-for="tag in tagOptions" :key="tag" :value="display(tag)">{{ display(tag) }}</option></select>
+        <select v-model="kindFilter" :aria-label="t('shortcut.kindLabel')">
+          <option value="">{{ t('shortcut.kindAll') }}</option>
+          <option value="command">{{ t('shortcut.kindCommand') }}</option>
+          <option value="ai_prompt">{{ t('shortcut.kindAI') }}</option>
+        </select>
         <button class="primary" @click="edit()">{{ t('text.8c9ab187bdd5') }}</button>
       </div>
       <p v-if="targetsError" class="tree-error" role="alert">
@@ -186,7 +192,12 @@ defineExpose({ manage })
               :key="item.id"
               :class="{ 'is-editing': formOpen && editing === item.id }"
             >
-              <td :title="display(item.name)">{{ display(item.name) }}</td>
+              <td :title="display(item.name)">
+                <span>{{ display(item.name) }}</span>
+                <span v-if="item.kind === 'ai_prompt'" class="shortcut-badge is-ai">✦ {{ t('shortcut.kindAI') }}</span>
+                <span v-else-if="item.auto_enter" class="shortcut-badge is-enter">↵ {{ t('shortcut.autoEnterBadge') }}</span>
+                <span v-if="item.category" class="shortcut-badge">{{ display(item.category) }}</span>
+              </td>
               <td :title="display(item.command)">
                 <code>{{ display(item.command) }}</code>
               </td>
@@ -232,8 +243,26 @@ defineExpose({ manage })
           <button type="button" :aria-label="t('text.44677cc687bb')" :disabled="busy" @click="closeEditor">×</button>
         </header>
         <div class="shortcut-editor-fields">
+          <div class="shortcut-kind-category-row">
+            <label>{{ t('shortcut.kindLabel') }}
+              <select v-model="kind" :aria-label="t('shortcut.kindLabel')" :disabled="busy">
+                <option value="command">{{ t('shortcut.kindCommand') }}</option>
+                <option value="ai_prompt">{{ t('shortcut.kindAI') }}</option>
+              </select>
+            </label>
+            <label>{{ t('shortcut.categoryLabel') }}
+              <input v-model="category" :aria-label="t('shortcut.categoryLabel')" maxlength="24" :placeholder="t('shortcut.categoryPlaceholder')" :disabled="busy" />
+            </label>
+          </div>
           <label>{{ t('text.d44e9b3d3b31') }}<input v-model="name" data-command-name :aria-label="t('text.838910be8554')" maxlength="24" required :disabled="busy" /></label>
-          <label>{{ t('text.928f87d4507b') }}<input v-model="command" :aria-label="t('text.04bf2a9f2a47')" maxlength="2000" required :placeholder="t('text.d6e913bf8d46')" :disabled="busy" /></label>
+          <label>{{ display(kind === 'ai_prompt' ? t('shortcut.promptLabel') : t('text.928f87d4507b')) }}
+            <textarea v-if="kind === 'ai_prompt'" v-model="command" class="shortcut-prompt-textarea" :aria-label="t('shortcut.promptLabel')" maxlength="4000" required :placeholder="t('shortcut.promptPlaceholder')" :disabled="busy" rows="3" />
+            <input v-else v-model="command" :aria-label="t('text.04bf2a9f2a47')" maxlength="2000" required :placeholder="t('text.d6e913bf8d46')" :disabled="busy" />
+          </label>
+          <label v-if="kind === 'command'" class="shortcut-auto-enter">
+            <input v-model="autoEnter" type="checkbox" :disabled="busy" />
+            <span>{{ t('shortcut.autoEnter') }}</span>
+          </label>
           <fieldset class="shortcut-scope-picker" :disabled="busy">
             <legend>{{ t('text.40781b5ae18a') }}</legend>
             <div class="shortcut-scope-types">

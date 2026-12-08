@@ -8,13 +8,14 @@ import ChevronIcon from './ChevronIcon.vue'
 import { machineWindowTitle, openMachineWindow } from './open-machine-window'
 import { theme, changeTheme } from './theme'
 import { randomID } from './random-id'
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
 import type { Target } from './api'
 import type { TerminalConnectionInfo } from './terminal-transport'
 import TerminalPanel from './TerminalPanel.vue'
 import TerminalQuickActions from './TerminalQuickActions.vue'
 import FileWorkspace from './FileWorkspace.vue'
 import MachineInfo from './MachineInfo.vue'
+import MachineAIPanel from './MachineAIPanel.vue'
 import ConnectionInfo from './ConnectionInfo.vue'
 import ConnectionDiagnostic from './ConnectionDiagnostic.vue'
 import { relayOptions, relayActive } from './relay-access'
@@ -24,7 +25,7 @@ import { useDecision } from './decision'
 import './machine.css'
 import MappingWorkspace from './MappingWorkspace.vue'
 const mappings = ref<InstanceType<typeof MappingWorkspace>>()
-const props = defineProps<{ target: Target; userKey: string; selection?: string; detached?: boolean; canManage?: boolean }>()
+const props = defineProps<{ target: Target; jumpTargetName?: string; tunnelName?: string; tunnelOnline?: boolean; userKey: string; selection?: string; detached?: boolean; canManage?: boolean }>()
 const connectionTarget = computed(() => {
  const selection = props.selection
  const relay = props.target.relays?.find(item => selection ? item.id === selection : item.enabled)
@@ -79,24 +80,185 @@ function dragTree(event: PointerEvent) {
   handle.addEventListener('pointerup', stopTreeDrag, { once: true })
   handle.addEventListener('pointercancel', stopTreeDrag, { once: true })
 }
-const showTree = ref(window.innerWidth >= 900),
-  showInfo = ref(window.innerWidth >= 1200)
+type RightLayoutState = { open?: boolean; tab?: 'info' | 'ai'; width?: number }
+const rightLayoutCookieName = 'ssh-gateway-right-layouts'
+const rightLayoutKey = (id: string) => `ssh-gateway:right-layout:${id}`
+const showTree = ref(window.innerWidth >= 900)
+const showInfo = ref(window.innerWidth >= 1200)
+const rightTab = ref<'info' | 'ai'>('info')
+const computeRightMaxWidth = () => Math.max(320, Math.floor((window.innerWidth * 2) / 3))
+const rightMaxWidth = ref(computeRightMaxWidth())
+const rightWidth = ref(Math.min(400, rightMaxWidth.value))
+
+function readRightLayoutCookieMap(): Record<string, RightLayoutState> {
+  try {
+    const raw = document.cookie
+      .split('; ')
+      .find(value => value.startsWith(`${rightLayoutCookieName}=`))
+      ?.slice(rightLayoutCookieName.length + 1)
+    if (!raw) return {}
+    const parsed = JSON.parse(decodeURIComponent(raw))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, RightLayoutState>
+    }
+  } catch {}
+  return {}
+}
+
+function readMachineRightLayout(id: string): RightLayoutState {
+  if (!id) return {}
+  const fromCookie = readRightLayoutCookieMap()[id]
+  if (fromCookie && typeof fromCookie === 'object' && !Array.isArray(fromCookie)) {
+    return fromCookie
+  }
+  try {
+    const raw = localStorage.getItem(rightLayoutKey(id))
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as RightLayoutState
+      }
+    }
+  } catch {}
+  return {}
+}
+
+function writeMachineRightLayout(id: string, patch: RightLayoutState) {
+  if (!id) return
+  const next: RightLayoutState = { ...readMachineRightLayout(id), ...patch }
+  try {
+    localStorage.setItem(rightLayoutKey(id), JSON.stringify(next))
+  } catch {}
+  try {
+    const map = readRightLayoutCookieMap()
+    delete map[id]
+    map[id] = next
+    const keys = Object.keys(map)
+    while (keys.length > 20) {
+      const oldest = keys.shift()
+      if (oldest) delete map[oldest]
+    }
+    document.cookie = `${rightLayoutCookieName}=${encodeURIComponent(JSON.stringify(map))}; Path=/; Max-Age=31536000; SameSite=Strict`
+  } catch {}
+}
+
+function applyMachineRightLayout(id: string) {
+  const maxWidth = computeRightMaxWidth()
+  rightMaxWidth.value = maxWidth
+  const saved = readMachineRightLayout(id)
+  showInfo.value = typeof saved.open === 'boolean' ? saved.open : window.innerWidth >= 1200
+  rightTab.value = saved.tab === 'ai' || saved.tab === 'info' ? saved.tab : 'info'
+  const savedWidth = Number(saved.width)
+  rightWidth.value =
+    Number.isFinite(savedWidth) && savedWidth >= 280
+      ? Math.min(maxWidth, Math.round(savedWidth))
+      : Math.min(400, maxWidth)
+}
+
+watch(() => props.target.id, id => applyMachineRightLayout(id), { immediate: true })
+
+function setRightOpen(open: boolean) {
+  showInfo.value = open
+  writeMachineRightLayout(props.target.id, { open })
+  window.dispatchEvent(new Event('resize'))
+}
+function setRightTab(tab: 'info' | 'ai') {
+  rightTab.value = tab
+  writeMachineRightLayout(props.target.id, { tab })
+}
+function setRightWidth(value: number) {
+  const maxWidth = computeRightMaxWidth()
+  rightMaxWidth.value = maxWidth
+  rightWidth.value = Math.max(280, Math.min(maxWidth, Math.round(value)))
+  writeMachineRightLayout(props.target.id, { width: rightWidth.value })
+  window.dispatchEvent(new Event('resize'))
+}
+let stopRightDrag: (() => void) | undefined
+function dragRight(event: PointerEvent) {
+  if (event.button !== 0) return
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  const start = event.clientX
+  const width = rightWidth.value
+  const move = (next: PointerEvent) => setRightWidth(width + (start - next.clientX))
+  stopRightDrag?.()
+  stopRightDrag = () => {
+    handle.removeEventListener('pointermove', move)
+    handle.removeEventListener('pointerup', stopRightDrag!)
+    handle.removeEventListener('pointercancel', stopRightDrag!)
+  }
+  handle.addEventListener('pointermove', move)
+  handle.addEventListener('pointerup', stopRightDrag, { once: true })
+  handle.addEventListener('pointercancel', stopRightDrag, { once: true })
+}
+const aiPanel = ref<InstanceType<typeof MachineAIPanel>>()
+function toggleAI() {
+  if (showInfo.value && rightTab.value === 'ai') {
+    setRightOpen(false)
+    return
+  }
+  setRightTab('ai')
+  setRightOpen(true)
+}
+function toggleInfoPanel() {
+  if (showInfo.value && rightTab.value === 'info') {
+    setRightOpen(false)
+    return
+  }
+  setRightTab('info')
+  setRightOpen(true)
+}
 const splitKey = 'ssh-gateway:editor-split'
 const splitCookie = 'ssh-gateway-editor-split'
-const split = ref(49)
+const expandedSplitKey = 'ssh-gateway:editor-expanded-split'
+const expandedSplitCookie = 'ssh-gateway-editor-expanded-split'
+const minOpenEditorSplit = 25
+const split = ref(0)
+const lastExpandedSplit = ref(45)
 try {
+  const savedExpanded = document.cookie.split('; ').find(value => value.startsWith(expandedSplitCookie + '='))?.slice(expandedSplitCookie.length + 1) || localStorage.getItem(expandedSplitKey)
+  if (savedExpanded) {
+    const val = Number(savedExpanded)
+    if (Number.isFinite(val) && val >= minOpenEditorSplit) lastExpandedSplit.value = Math.max(minOpenEditorSplit, Math.min(80, val))
+  }
   const saved = document.cookie.split('; ').find(value => value.startsWith(splitCookie + '='))?.slice(splitCookie.length + 1) || localStorage.getItem(splitKey)
-  if (saved) {
+  if (saved !== null && saved !== undefined && saved !== '') {
     const value = Number(saved)
-    if (Number.isFinite(value)) split.value = Math.max(25, Math.min(75, value))
+    if (Number.isFinite(value)) {
+      split.value = Math.max(0, Math.min(80, value))
+      if (split.value >= minOpenEditorSplit) lastExpandedSplit.value = split.value
+    }
   }
 } catch {}
-function setSplit(value: number) {
+function setSplit(value: number, snapZero = false) {
   if (!Number.isFinite(value)) return
-  split.value = Math.max(25, Math.min(75, value))
+  let next = Math.max(0, Math.min(80, value))
+  if (snapZero && next < 6) next = 0
+  split.value = next
+  if (next >= minOpenEditorSplit) {
+    lastExpandedSplit.value = next
+    try { localStorage.setItem(expandedSplitKey, String(next)) } catch {}
+    try { document.cookie = `${expandedSplitCookie}=${next}; Path=/; Max-Age=31536000; SameSite=Strict` } catch {}
+  }
   try { localStorage.setItem(splitKey, String(split.value)) } catch {}
   // Cookies preserve the local layout when the desktop loopback port changes.
   try { document.cookie = `${splitCookie}=${split.value}; Path=/; Max-Age=31536000; SameSite=Strict` } catch {}
+  window.dispatchEvent(new Event('resize'))
+}
+function openEditorPane() {
+  if (split.value < minOpenEditorSplit) {
+    setSplit(Math.max(minOpenEditorSplit, lastExpandedSplit.value || 45))
+  }
+}
+function toggleEditorPane() {
+  if (split.value < minOpenEditorSplit) setSplit(Math.max(minOpenEditorSplit, lastExpandedSplit.value || 45))
+  else setSplit(0)
+}
+function openTreePane() {
+  if (!showTree.value) {
+    showTree.value = true
+    window.dispatchEvent(new Event('resize'))
+  }
 }
 const sessions = ref<
     { id: string; name: string; status: string; connected: boolean; initialDirectory?: string; connection?: TerminalConnectionInfo }[]
@@ -198,7 +360,7 @@ function startDrag(event: PointerEvent) {
   const container = (event.currentTarget as HTMLElement).parentElement!
   const rect = container.getBoundingClientRect()
   const move = (event: PointerEvent) => {
-    setSplit(((event.clientY - rect.top) / rect.height) * 100)
+    setSplit(((event.clientY - rect.top) / rect.height) * 100, true)
   }
   stopDrag = () => {
     window.removeEventListener('pointermove', move)
@@ -210,6 +372,10 @@ function startDrag(event: PointerEvent) {
   window.addEventListener('pointercancel', stopDrag, { once: true })
 }
 function resize() {
+  rightMaxWidth.value = computeRightMaxWidth()
+  if (rightWidth.value > rightMaxWidth.value) {
+    rightWidth.value = rightMaxWidth.value
+  }
   if (window.innerWidth < 900) showTree.value = false
   if (window.innerWidth < 1200) showInfo.value = false
 }
@@ -223,6 +389,7 @@ onBeforeUnmount(() => {
   finish(-1)
   stopDrag?.()
   stopTreeDrag?.()
+  stopRightDrag?.()
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('resize', resize)
 })
@@ -247,10 +414,13 @@ defineExpose({ leave })
         :class="{ online: active?.connected }"
         :title="display(active?.status)"
         >● <span>{{ display(active?.status || t('text.75f5cd694342')) }}</span></span
-      >
+      ><button
+        class="machine-diagnostic-btn"
+        :title="t('feature.diagnostics')"
+        @click="diagnostic?.show(target, selection || relayOptions(target).find(relayActive)?.id || 'server:default')"
+      >{{ t('feature.diagnostics') }}</button>
       <div class="grow" />
       <nav>
-        <button :title="t('feature.diagnostics')" @click="diagnostic?.show(target, selection || relayOptions(target).find(relayActive)?.id || 'server:default')">{{ t('feature.diagnostics') }}</button>
         <button
           class="sidebar-toggle"
           :aria-pressed="showTree"
@@ -259,10 +429,16 @@ defineExpose({ leave })
         >
           <svg class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8" /><path d="M6 2.5v11" /></svg></button
         ><button
+          class="ai-toggle-button"
+          :aria-pressed="showInfo && rightTab === 'ai'"
+          :title="t('ai.toggleButton')"
+          @click="toggleAI"
+        >✦ {{ t('ai.toggleShort') }}</button
+        ><button
           class="sidebar-toggle"
-          :aria-pressed="showInfo"
+          :aria-pressed="showInfo && rightTab === 'info'"
           :title="t('text.d6cef07740ed')"
-          @click="showInfo = !showInfo"
+          @click="toggleInfoPanel"
         >
           <svg class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 7.5v3.2" /><circle cx="8" cy="5.2" r="0.6" fill="currentColor" stroke="none" /></svg></button>
         <div class="language-theme-controls">
@@ -271,7 +447,7 @@ defineExpose({ leave })
           :title="display(theme === 'light' ? t('text.e75058317e93') : t('text.1818ec7cb982'))"
           @click="changeTheme"
         >
-          <svg v-if="theme === 'light'" class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 9.7A5.4 5.4 0 0 1 6.3 3a5.4 5.4 0 1 0 6.7 6.7Z" /></svg><svg v-else class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3" /><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" /></svg><span> {{ t('text.788db1cfec2a') }}</span>
+          <svg v-if="theme === 'light'" class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 9.7A5.4 5.4 0 0 1 6.3 3a5.4 5.4 0 1 0 6.7 6.7Z" /></svg><svg v-else class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3" /><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" /></svg><span> {{ display(theme === 'light' ? t('machine.themeDark') : t('machine.themeLight')) }}</span>
         </button>
         <LanguageSwitcher />
         <button
@@ -307,10 +483,11 @@ defineExpose({ leave })
     </div>
     <div
       class="machine-grid"
-      :class="{ 'hide-tree': !showTree, 'hide-info': !showInfo }"
-      :style="{ '--editor-height': `${split}%`, '--tree-width': `${treeWidth}px` }"
+      :class="{ 'hide-tree': !showTree, 'hide-info': !showInfo, 'right-ai-open': showInfo && rightTab === 'ai', 'editor-collapsed': split <= 0 }"
+      :style="{ '--editor-height': `${split}%`, '--tree-width': `${treeWidth}px`, '--right-width': `${rightWidth}px` }"
     >
       <div v-if="showTree" class="tree-width-handle" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('files.resizeDirectory')" :aria-valuenow="treeWidth" :aria-valuemin="180" :aria-valuemax="520" @pointerdown.prevent="dragTree" @keydown.left.prevent="setTreeWidth(treeWidth - 20)" @keydown.right.prevent="setTreeWidth(treeWidth + 20)" />
+      <div v-if="showInfo" class="right-width-handle" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('ai.resizePanel')" :aria-valuenow="rightWidth" :aria-valuemin="280" :aria-valuemax="rightMaxWidth" @pointerdown.prevent="dragRight" @keydown.left.prevent="setRightWidth(rightWidth + 20)" @keydown.right.prevent="setRightWidth(rightWidth - 20)" />
       <FileWorkspace
         ref="files"
         :target="target"
@@ -319,6 +496,8 @@ defineExpose({ leave })
         :show-tree="showTree"
         :terminal-connected="!!active?.connected"
         @terminal="directoryTerminal"
+        @open-editor="openEditorPane"
+        @open-tree="openTreePane"
         @activity="
           (count, progress) => {
             dirty = count
@@ -332,10 +511,11 @@ defineExpose({ leave })
         :aria-label="t('text.62401cfafdff')"
         aria-orientation="horizontal"
         :aria-valuenow="split"
-        :aria-valuemin="25"
-        :aria-valuemax="75"
+        :aria-valuemin="0"
+        :aria-valuemax="80"
         tabindex="0"
         @pointerdown.prevent="startDrag"
+        @dblclick="toggleEditorPane"
         @keydown.up.prevent="setSplit(split - 5)"
         @keydown.down.prevent="setSplit(split + 5)"
       >
@@ -369,6 +549,12 @@ defineExpose({ leave })
             <button :aria-label="t('text.14ee5380fc86')" :disabled="!target.enabled" @click="addTerminal()">＋</button>
           </div>
           <div class="terminal-tabs-actions">
+            <button
+              class="terminal-clear-button"
+              :title="t('machine.clearTerminalHint')"
+              :disabled="!active?.connected"
+              @click="terminalRefs.get(activeID)?.sendCommand('clear\r')"
+            >{{ t('text.9f695490d448') }}</button>
             <button v-if="canManage" class="terminal-mapping-button" :aria-label="t('text.c263674112e4')" :title="t('text.ecdd3ebeb7ac')" @click="mappings?.show(target)">{{ t('text.951c3aa87c99') }}</button>
             <button
               :aria-label="t('machine.reconnectTerminal')"
@@ -405,17 +591,34 @@ defineExpose({ leave })
           :target-id="target.id"
           :target-name="target.name"
           :connected="!!active?.connected"
-          :has-terminal="!!active"
           @send="terminalRefs.get(activeID)?.sendCommand($event)"
-          @clear="terminalRefs.get(activeID)?.clear()"
+          @changed="aiPanel?.refreshModels()"
         />
       </section>
-      <MachineInfo v-show="showInfo" :target="target" />
+      <aside v-show="showInfo" class="machine-right-drawer" :aria-label="rightTab === 'ai' ? t('ai.panelLabel') : t('text.d6cef07740ed')">
+        <div class="right-drawer-tabs" role="tablist">
+          <button type="button" role="tab" :aria-selected="rightTab === 'ai'" :class="{ active: rightTab === 'ai' }" @click="setRightTab('ai')">✦ {{ t('ai.tabLabel') }}</button>
+          <button type="button" role="tab" :aria-selected="rightTab === 'info'" :class="{ active: rightTab === 'info' }" @click="setRightTab('info')">{{ t('ai.infoTabLabel') }}</button>
+        </div>
+        <MachineAIPanel
+          v-show="rightTab === 'ai'"
+          ref="aiPanel"
+          :target="target"
+          :selection="selection"
+          :active="showInfo && rightTab === 'ai'"
+          :can-manage="canManage"
+          @fill-terminal="terminalRefs.get(activeID)?.fillCommand($event)"
+        />
+        <MachineInfo v-show="rightTab === 'info'" :target="target" />
+      </aside>
     </div>
     <ConnectionDiagnostic ref="diagnostic" :can-manage="canManage" />
     <ConnectionInfo
       ref="connectionInfo"
       :target="connectionTarget"
+      :jump-target-name="jumpTargetName"
+      :tunnel-name="tunnelName"
+      :tunnel-online="tunnelOnline"
       :connection="currentConnection"
       :readonly="detached || !canManage"
       @edit="leave(true)"
