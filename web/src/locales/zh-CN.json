@@ -1598,5 +1598,16 @@
   "editor.testMissingCredentialTarget": "请先选择凭证来源机器",
   "layout.hideTags": "不显示标签",
   "layout.hideTagsClear": "清空",
-  "layout.hideTagsEmpty": "暂无标签"
+  "layout.hideTagsEmpty": "暂无标签",
+  "relayEntry.summary": "设置「复制连接信息」时生成的 SSH 命令地址，用于通过中转服务连接目标服务器（不修改实际监听端口 {0}）。",
+  "relayEntry.localTitle": "内网入口",
+  "relayEntry.localChannelTag": "对应连接端口「内网」",
+  "relayEntry.listenPort": "监听端口",
+  "relayEntry.externalTitle": "外网入口（可选）",
+  "relayEntry.externalChannelTag": "对应连接端口「外网」",
+  "relayEntry.previewLabel": "生成示例",
+  "relayEntry.externalDisabledPreview": "未配置（域名和端口留空即关闭外网选项）",
+  "relayEntry.externalHint": "经路由器端口映射或公网代理访问时填写；建议优先使用内网或 VPN，避免直接暴露公网。",
+  "editor.addAllowAllSource": "允许全部 0.0.0.0/0",
+  "editor.allowAllSourceAdded": "已允许全部"
 }

@@ -12,13 +12,10 @@ func (a *App) SetLocale(value string) {
 	value = localization.Normalize(value)
 	a.mu.Lock()
 	a.locale = value
-	window, tray, menu := a.window, a.tray, a.trayMenu
+	tray, menu := a.tray, a.trayMenu
 	show, quit := a.showItem, a.quitItem
 	a.mu.Unlock()
 	application.InvokeSync(func() {
-		if window != nil {
-			window.SetTitle(localization.Text(value, "SSH Gateway"))
-		}
 		if show != nil {
 			show.SetLabel(localization.Text(value, "显示主窗口"))
 		}

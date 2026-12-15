@@ -224,6 +224,11 @@ function addCurrentSource() {
   if (!props.sourceIP || hasCurrentSource.value) return
   form.sources = [props.sourceIP, ...form.sources.split(/[\s,，]+/).filter(Boolean)].join('\n')
 }
+const hasAllSource = computed(() => form.sources.split(/[\s,，]+/).includes('0.0.0.0/0'))
+function addAllSource() {
+  if (hasAllSource.value) return
+  form.sources = ['0.0.0.0/0', ...form.sources.split(/[\s,，]+/).filter(Boolean)].join('\n')
+}
 function toggleTag(tag: string) { form.tags = form.tags.includes(tag) ? form.tags.filter(item => item !== tag) : [...form.tags, tag] }
 function addTag() {
   const tag = tagInput.value.trim()
@@ -556,7 +561,7 @@ defineExpose({ show, duplicate, close })
           </section>
           <section class="editor-fold" data-sources>
             <button class="fold-toggle" type="button" :aria-expanded="sourceSection" @click="sourceSection = !sourceSection"><span>{{ t('text.b3e8912ac6e1') }}</span><small>{{ display(form.sources.split(/[\s,，]+/).filter(Boolean).length) }} {{ t('text.49ccde43a154') }}</small><ChevronIcon :direction="sourceSection ? 'up' : 'down'" /></button>
-            <div v-show="sourceSection" class="fold-body"><label><span>{{ t('text.a2c22e596f1e') }} <small class="muted">{{ t('text.a44b76d1e3cd') }}</small></span><textarea v-model="form.sources" rows="6" required :placeholder="t('text.3987872d13c5')" /></label><div class="current-source-action"><span>{{ t('text.91e6675ea982') }} <code>{{ display(sourceIP || t('text.b336a174cd1f')) }}</code></span><button type="button" :disabled="busy || !sourceIP || hasCurrentSource" @click="addCurrentSource">{{ display(hasCurrentSource ? t('text.889839915c3f') : t('text.a8b4aa1e8c97')) }}</button></div><p class="hint">{{ t('text.5992981160e4') }}</p></div>
+            <div v-show="sourceSection" class="fold-body"><label><span>{{ t('text.a2c22e596f1e') }} <small class="muted">{{ t('text.a44b76d1e3cd') }}</small></span><textarea v-model="form.sources" class="sources-textarea" rows="4" required :placeholder="t('text.3987872d13c5')" /></label><div class="current-source-action"><span>{{ t('text.91e6675ea982') }} <code>{{ display(sourceIP || t('text.b336a174cd1f')) }}</code></span><div class="current-source-buttons"><button type="button" :disabled="busy || !sourceIP || hasCurrentSource" @click="addCurrentSource">{{ display(hasCurrentSource ? t('text.889839915c3f') : t('text.a8b4aa1e8c97')) }}</button><button type="button" :disabled="busy || hasAllSource" @click="addAllSource">{{ display(hasAllSource ? t('editor.allowAllSourceAdded') : t('editor.addAllowAllSource')) }}</button></div></div><p class="hint">{{ t('text.5992981160e4') }}</p></div>
           </section>
         </div>
       </div>

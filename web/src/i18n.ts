@@ -41,7 +41,7 @@ window.addEventListener('storage', event => {
   current.value = supportedLocale(event.newValue) || savedLocale() || systemLocale()
   updateURL(current.value)
 })
-watch(current, value => { document.documentElement.lang = value; document.title = t('text.267e3e1a658d', [], value) }, { immediate: true, flush: 'sync' })
+watch(current, value => { document.documentElement.lang = value }, { immediate: true, flush: 'sync' })
 
 // 消息引用保持既有字符串状态/事件接口；只在渲染、原生对话框和复制边界解析。
 // 用户文本永不按中文内容匹配翻译，参数也不参与模板替换。

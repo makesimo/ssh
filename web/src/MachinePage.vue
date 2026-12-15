@@ -6,6 +6,7 @@ import { provide } from 'vue'
 import { connectionErrorsKey } from './connection-errors'
 import ChevronIcon from './ChevronIcon.vue'
 import { machineWindowTitle, openMachineWindow } from './open-machine-window'
+import { setPageTitle } from './page-title'
 import { theme, changeTheme } from './theme'
 import { randomID } from './random-id'
 import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
@@ -34,8 +35,7 @@ const connectionTarget = computed(() => {
  return login ? { ...props.target, user: login.user, auth_type: login.auth_type, relay_user: relay?.username || props.target.relay_user } : props.target
 })
 const selectedUser = computed(() => connectionTarget.value.user)
-const previousTitle = document.title
-watch([() => props.target.name, locale], ([name]) => { document.title = machineWindowTitle(name) }, { immediate: true })
+watch([() => props.target.name, locale], ([name]) => { setPageTitle(machineWindowTitle(name)) }, { immediate: true })
 
 
 const emit = defineEmits<{ close: []; edit: [] }>()
@@ -391,7 +391,6 @@ onMounted(() => {
   window.addEventListener('resize', resize)
 })
 onBeforeUnmount(() => {
-  document.title = previousTitle
   finish(-1)
   stopDrag?.()
   stopTreeDrag?.()

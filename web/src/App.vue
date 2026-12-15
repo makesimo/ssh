@@ -12,6 +12,7 @@ import type { TunnelOption } from './tunnels'
 const tunnelWorkspace = ref<InstanceType<typeof TunnelWorkspace>>()
 import { theme, changeTheme } from './theme'
 import { machineWindowTitle, openMachineWindow } from './open-machine-window'
+import { formatSectionTitle, setPageTitle } from './page-title'
 import BackupPanel from './BackupPanel.vue'
 import ImportTargets from './ImportTargets.vue'
 const importTargets=ref<InstanceType<typeof ImportTargets>>()
@@ -612,7 +613,25 @@ onMounted(() => {
   restore()
 })
 onBeforeUnmount(() => { clearTimeout(copyNoticeTimer); clearInterval(activeClock); clearInterval(globalClock); window.removeEventListener('session-expired', clearSession); window.removeEventListener('credentials-locked', credentialsLocked); window.removeEventListener('click', onGlobalActionMenuClick); window.removeEventListener('click', onGlobalTableRowSelect); window.removeEventListener('keydown', onGlobalActionMenuKey); removeQuitListener?.() })
-watch([locale, terminal], () => { document.title = terminal.value ? machineWindowTitle(terminal.value.name) : t('text.267e3e1a658d') }, { immediate: true })
+const pageTitle = computed(() => {
+  const brand = t('text.267e3e1a658d')
+  if (terminal.value) return machineWindowTitle(terminal.value.name)
+  if (loading.value) return brand
+  if (vault.value.locked) return formatSectionTitle(t('text.d23d6c9d746a'), brand)
+  if (!me.value) {
+    return formatSectionTitle(desktopInfo.value?.needs_setup ? t('text.f148eb4bd82e') : t('text.8f9e1c2781ed'), brand)
+  }
+  if (detached) return brand
+  const section = tab.value === 'mappings'
+    ? t('text.c263674112e4')
+    : tab.value === 'users'
+      ? t('text.50112fbf8b9e')
+      : tab.value === 'tunnels'
+        ? t('tunnel.nav')
+        : t('text.7f4405d07770')
+  return formatSectionTitle(section, brand)
+})
+watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: true })
 </script>
 
 <template>
@@ -665,9 +684,9 @@ watch([locale, terminal], () => { document.title = terminal.value ? machineWindo
       <div class="nav-label">{{ t('text.6fed7e860168') }}</div>
       <button class="nav-item" :class="{ active: tab === 'targets' }" :aria-label="t('text.7f4405d07770')" :title="t('text.7f4405d07770')" @click="tab = 'targets'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6.5" rx="2"/><rect x="3" y="13.5" width="18" height="6.5" rx="2"/><circle cx="7" cy="7.25" r="1" fill="currentColor" stroke="none"/><circle cx="7" cy="16.75" r="1" fill="currentColor" stroke="none"/></svg></span><span class="nav-text">{{ t('text.7f4405d07770') }}</span> <span class="nav-count">{{ display(targetStats.total) }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'mappings' }" :aria-label="t('text.c263674112e4')" :title="t('text.c263674112e4')" @click="tab = 'mappings'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4 4 4"/><path d="M3 8h14a4 4 0 0 1 4 4"/><path d="m17 20 4-4-4-4"/><path d="M21 16H7a4 4 0 0 1-4-4"/></svg></span><span class="nav-text">{{ t('text.c263674112e4') }}</span></button>
-      <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'users' }" :aria-label="t('text.50112fbf8b9e')" :title="t('text.50112fbf8b9e')" @click="tab = 'users'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1.5a6.5 6.5 0 0 1 13 0V20"/></svg></span><span class="nav-text">{{ t('text.50112fbf8b9e') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'tunnels' }" :aria-label="t('tunnel.nav')" :title="t('tunnel.nav')" @click="tab = 'tunnels'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/><path d="M5 6v12"/></svg></span><span class="nav-text">{{ t('tunnel.nav') }}</span> <span v-if="tunnelOptions.length" class="nav-count">{{ display(`${onlineTunnelCount}/${tunnelOptions.length}`) }}</span></button>
       <div v-if="me.is_admin" class="nav-divider" aria-hidden="true"></div>
+      <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'users' }" :aria-label="t('text.50112fbf8b9e')" :title="t('text.50112fbf8b9e')" @click="tab = 'users'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1.5a6.5 6.5 0 0 1 13 0V20"/></svg></span><span class="nav-text">{{ t('text.50112fbf8b9e') }}</span></button>
       <button v-if="me.is_admin" class="nav-item nav-settings-trigger" popovertarget="system-settings-menu" :aria-label="t('settings.system')" :title="t('settings.system')" @click="positionSettings"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="nav-text">{{ t('settings.system') }}</span><svg class="nav-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
       <div v-if="me.is_admin" id="system-settings-menu" ref="systemMenu" popover class="compact-menu" @click="systemMenu?.hidePopover()">
         <button @click="importTargets?.show()">{{ t('feature.import') }}</button>
@@ -677,6 +696,7 @@ watch([locale, terminal], () => { document.title = terminal.value ? machineWindo
       <div class="sidebar-bottom">
         <div :title="display(native ? t('text.76274cc3270b') : t('text.3b7c86631692'))"><span class="status-dot"></span> {{ t('text.d09ccaa70b42') }}
           <div class="muted">{{ t('text.f9e17bfdd423') }} {{ display(me.ssh_port) }}</div>
+          <div v-if="externalRelayEntry" class="muted sidebar-external-relay" :title="display(formatEntryAddress(externalRelayEntry))">{{ t('relayEntry.shortExternal') }} {{ display(formatEntryAddress(externalRelayEntry)) }}</div>
           <button v-if="me.is_admin" class="muted relay-settings-link" @click="relayEndpointSettings?.show()">{{ t('text.7b83e4b10381') }}</button>
         </div>
         <ProgramUpdate ref="programUpdate" :enabled="true" inline />

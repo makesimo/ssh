@@ -37,6 +37,7 @@ export interface Native {
 }
 export let native: Native | undefined
 let subscribe: ((name: string, callback: (event: TerminalEvent) => void) => () => void) | undefined
+let updateWindowTitle: ((title: string) => Promise<void>) | undefined
 
 export async function initialiseDesktop() {
   if (import.meta.env.MODE !== 'desktop') return
@@ -50,10 +51,16 @@ export async function initialiseDesktop() {
     },
   })
   subscribe = bridge.onDesktopEvent
+  updateWindowTitle = bridge.setWindowTitle
   await native.SetLocale(locale.value)
   watch(locale, value => { void native?.SetLocale(value).catch(error => console.error(error)) })
 }
 
 export function onDesktopEvent(name: string, callback: (event: TerminalEvent) => void): () => void {
   return subscribe?.(name, callback) ?? (() => {})
+}
+
+export function setDesktopWindowTitle(title: string) {
+  if (!updateWindowTitle) return
+  void updateWindowTitle(title).catch(() => {})
 }

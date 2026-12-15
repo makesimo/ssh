@@ -1598,5 +1598,16 @@
   "editor.testMissingCredentialTarget": "Please select a credential source server first",
   "layout.hideTags": "Hide tags",
   "layout.hideTagsClear": "Clear",
-  "layout.hideTagsEmpty": "No tags"
+  "layout.hideTagsEmpty": "No tags",
+  "relayEntry.summary": "Configures the SSH host and port used when copying relay connection commands to connect through the relay service (does not change the actual listening port {0}).",
+  "relayEntry.localTitle": "LAN / local entry",
+  "relayEntry.localChannelTag": "Used by \"LAN\" channel",
+  "relayEntry.listenPort": "Listen port",
+  "relayEntry.externalTitle": "External entry (optional)",
+  "relayEntry.externalChannelTag": "Used by \"Ext\" channel",
+  "relayEntry.previewLabel": "Command preview",
+  "relayEntry.externalDisabledPreview": "Not configured (leave both empty to disable)",
+  "relayEntry.externalHint": "Fill this when accessing via router port forwarding or a public proxy. Prefer LAN or VPN over exposing the relay publicly.",
+  "editor.addAllowAllSource": "Allow all 0.0.0.0/0",
+  "editor.allowAllSourceAdded": "All allowed"
 }

@@ -250,6 +250,40 @@
   font-size: 11.5px;
 }
 
+#app .target-editor [data-sources] .fold-body {
+  padding: 8px 12px;
+}
+
+#app .target-editor [data-sources] .sources-textarea {
+  padding: 5px 9px;
+  line-height: 1.4;
+  min-height: 82px;
+}
+
+#app .target-editor [data-sources] .current-source-action {
+  padding: 5px 9px;
+  margin-top: 6px;
+  gap: 6px;
+}
+
+#app .target-editor [data-sources] .current-source-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#app .target-editor [data-sources] .current-source-action button {
+  padding: 2px 8px;
+  min-height: 24px;
+  font-size: 11.5px;
+}
+
+#app .target-editor [data-sources] .hint {
+  margin: 4px 0 0;
+  line-height: 1.35;
+}
+
 #app .compact-menu {
   padding: 5px;
 }
@@ -317,8 +351,12 @@
 #app .mapping-table :is(th, td) {
   overflow-wrap: anywhere;
   white-space: normal;
-  padding: 10px 10px;
-  font-size: 12px;
+  padding: 9px 10px;
+  font-size: 13.5px;
+}
+
+#app .mapping-table th {
+  font-size: 13px;
 }
 
 #app .mapping-table th:nth-child(1) { width: 14%; }
@@ -343,7 +381,9 @@
 }
 
 #app .mapping-table .mapping-actions :is(button, a) {
-  padding: 4px 8px;
+  padding: 4px 10px;
+  font-size: 13px;
+  min-height: 30px;
 }
 
 #app :is(.mapping-dialog-heading, .mapping-dialog-body, .mapping-editor) {
@@ -534,6 +574,15 @@
   display: none;
 }
 
+#app .sidebar-bottom .sidebar-external-relay {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 #app .sidebar-collapsed .sidebar .nav-divider {
   margin: 2px 6px;
 }
@@ -561,7 +610,7 @@
 #app .connection-list .target-address {
   display: inline-block;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
   line-height: 1.3;
@@ -596,7 +645,7 @@
 
 #app .connection-list .target-meta-row .target-name {
   margin-top: 0;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--text-secondary, var(--muted));
   white-space: nowrap;
   overflow: hidden;
@@ -607,14 +656,15 @@
 #app .connection-list .target-meta-row .target-tunnel,
 #app .connection-list .target-meta-row .target-jump {
   margin-top: 0;
-  padding: 0 6px;
-  font-size: 10.5px;
+  padding: 1px 7px;
+  font-size: 12px;
   line-height: 1.45;
   flex-shrink: 0;
 }
 
 #app .connection-list .target-meta-row .target-remark {
   margin-top: 0;
+  font-size: 12.5px;
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
@@ -653,16 +703,16 @@
 }
 
 #app .connection-list .connection-access-cell .account-select {
-  max-width: 132px;
-  width: 132px;
+  max-width: 152px;
+  width: 152px;
 }
 
 #app .connection-list .connection-access-cell .account-select select,
 #app .connection-list .relay-channel-cell .relay-channel-select select {
-  height: 25px;
-  min-height: 25px;
-  padding: 2px 22px 2px 8px;
-  font-size: 11px;
+  height: 30px;
+  min-height: 30px;
+  padding: 3px 24px 3px 9px;
+  font-size: 13px;
   border-radius: 6px;
 }
 
@@ -675,8 +725,8 @@
 }
 
 #app .connection-list .relay-channel-select {
-  width: 78px;
-  max-width: 78px;
+  width: 86px;
+  max-width: 86px;
 }
 
 #app .connection-list .relay-channel-select select {
@@ -695,14 +745,48 @@
   line-height: 1.3;
 }
 
+#app .connection-list table th,
+#app .global-ip-dialog table th {
+  padding-top: 9px;
+  padding-bottom: 9px;
+  font-size: 13px;
+}
+
+#app .connection-list table td,
+#app .global-ip-dialog table td {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  font-size: 13.5px;
+}
+
+#app .connection-list .status-pill {
+  font-size: 13px;
+}
+
+#app .connection-list table .badge {
+  font-size: 12.5px;
+  padding: 2px 8px;
+}
+
+#app .connection-list table .row-actions button,
+#app .global-ip-dialog table .row-actions button {
+  padding: 4px 10px;
+  font-size: 13px;
+  min-height: 30px;
+  line-height: 1.35;
+  border-radius: 6px;
+}
+
 #app .ssh-connections-table th {
-  padding-top: 7px;
-  padding-bottom: 7px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+  font-size: 13px;
 }
 
 #app .ssh-connections-table td {
-  padding-top: 6px;
-  padding-bottom: 6px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  font-size: 13.5px;
 }
 
 #app .ssh-connections-table .table-sort-btn {
@@ -897,6 +981,18 @@
   min-width: 76px;
 }
 
+#app .ssh-connections-table .target-tags .badge {
+  font-size: 13.5px;
+  font-weight: 550;
+  padding: 0;
+}
+
+#app .ssh-connections-table .status-pill {
+  font-size: 13.5px;
+  font-weight: 550;
+  padding: 0;
+}
+
 #app .row-action-menu button.danger-text {
   color: var(--danger-text);
 }
@@ -906,21 +1002,21 @@
 }
 
 #app .ssh-connections-table .row-actions {
-  gap: 4px;
+  gap: 6px;
   flex-wrap: nowrap;
 }
 
 #app .ssh-connections-table .row-actions button {
-  padding: 3px 8px;
-  font-size: 11px;
-  min-height: 25px;
-  line-height: 1.3;
+  padding: 4px 10px;
+  font-size: 13px;
+  min-height: 30px;
+  line-height: 1.35;
   border-radius: 6px;
 }
 
 #app .ssh-connections-table .row-actions .row-more-button {
-  min-width: 26px;
-  padding: 3px 6px;
+  min-width: 30px;
+  padding: 4px 8px;
   letter-spacing: 1px;
   color: var(--text-secondary, var(--muted));
 }

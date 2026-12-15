@@ -42,7 +42,7 @@ test('首次按系统语言选择，未支持的系统语言回退英文', async
     await page.goto(baseURL! + '/')
     await expect(page.locator('.language-switcher')).toHaveAttribute('data-locale', expected)
     await expect(page.locator('html')).toHaveAttribute('lang', expected)
-    await expect(page).toHaveTitle('SSH Gateway')
+    await expect(page).toHaveTitle(expected === 'zh-CN' ? '登录中转台 · SSH Gateway' : 'Sign in to gateway · SSH Gateway')
     await context.close()
   }
 })
