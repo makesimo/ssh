@@ -65,6 +65,14 @@ export function display<T>(value: T, language: Locale = current.value): T {
 }
 export function errorMessage(value: unknown): string {
   if (value instanceof Error && value.cause) return errorMessage(value.cause)
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try { return errorMessage(JSON.parse(trimmed)) } catch { /* Keep raw text when not JSON. */ }
+    }
+    if (!trimmed || trimmed === '[object Object]') return msg('text.e113c7d13e87')
+    return trimmed.includes(start) ? trimmed : msg('error.unknown', [trimmed])
+  }
   if (value && typeof value === 'object') {
     const info = value as LocalizedMessage
     if (typeof info.message_key === 'string' && Object.hasOwn(zh, info.message_key)) {
@@ -72,9 +80,12 @@ export function errorMessage(value: unknown): string {
         param && typeof param === 'object' && 'message_key' in param ? errorMessage(param) : param))
     }
     const raw = info.error || info.message
-    if (typeof raw === 'string' && raw) return raw.includes(start) ? raw : msg('error.unknown', [raw])
+    if (typeof raw === 'string' && raw) return errorMessage(raw)
+    if (raw && typeof raw === 'object') return errorMessage(raw)
+    return msg('text.e113c7d13e87')
   }
-  const raw = String(value ?? '')
+  const raw = String(value ?? '').trim()
+  if (!raw || raw === '[object Object]') return msg('text.e113c7d13e87')
   return raw.includes(start) ? raw : msg('error.unknown', [raw])
 }
 export function formatDate(value: string | number | Date): string {

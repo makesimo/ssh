@@ -67,6 +67,10 @@ export function Info(): $CancellablePromise<gateway$0.DesktopInfo> {
     return $Call.ByName("main.App.Info");
 }
 
+export function InjectRootPassword(id: string): $CancellablePromise<void> {
+    return $Call.ByName("main.App.InjectRootPassword", id);
+}
+
 export function MachineCall(id: string, target: string, operation: string, body: string): $CancellablePromise<gateway$0.DesktopReply> {
     return $Call.ByName("main.App.MachineCall", id, target, operation, body);
 }

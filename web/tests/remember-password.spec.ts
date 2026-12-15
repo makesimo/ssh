@@ -59,27 +59,31 @@ test('First setup requires password preservation confirmation',async({page})=>{
  await expect.poll(()=>setupCalls).toBe(1)
 })
 
-test('Restart requires manual password even when login is remembered',async({page})=>{
- let locked=true,unlocks=0,logins=0
+test('Restart prefills remembered password without auto-submitting',async({page,baseURL})=>{
+ const f=JSON.parse(readFileSync('.test-fixture/connection.json','utf8'))
+ let locked=true,unlocks=0,logins=0,cookie=''
  await desktopFixture(page,{
   Info:()=>({ready:true,needs_setup:false,data_dir:'/fictional-locked',settings:{},version:'test'}),
-  RememberedLogin:()=>({username:'ssh-admin',password:'remembered-unlock-password'}),
-  Call:(_method:string,path:string)=>{
+  RememberedLogin:()=>({username:'ssh-admin',password:f.admin_password}),
+  Call:async(method:string,path:string,body:string)=>{
    if(path==='/security')return {status:200,data:{enabled:true,locked}}
-   if(path==='/unlock'){unlocks++;locked=false;return {status:200,data:{enabled:true,locked:false}}}
-   if(path==='/login')logins++
-   return {status:401,data:{error:'Sign in'}}
+   if(path==='/unlock')unlocks++
+   if(path==='/login'){logins++;locked=false}
+   const response=await fetch(`${baseURL}/api${path}`,{method,headers:{'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},body:method==='GET'?undefined:body})
+   cookie=response.headers.get('set-cookie')?.split(';')[0]||cookie
+   return {status:response.status,data:await response.json()}
   },
  })
  await page.goto('/?lang=zh-CN')
- await expect(page.getByRole('heading',{name:'解锁服务器凭证'})).toBeVisible()
- await expect(page.getByLabel('管理员密码',{exact:true})).toHaveValue('')
- await expect(page.getByLabel('在本机记住密码',{exact:true})).toHaveCount(0)
- await page.getByLabel('管理员密码',{exact:true}).fill('manually-entered-password')
+ await expect(page.getByRole('heading',{name:'登录中转台'})).toBeVisible()
+ await expect(page.getByRole('status')).toContainText('服务已重启，需管理员登录一次解锁。')
+ await expect(page.getByLabel('管理员密码',{exact:true})).toHaveValue(f.admin_password)
+ await expect(page.getByLabel('在本机记住密码',{exact:true})).toBeChecked()
+ await expect(page.getByText(/密码保存在系统凭据库中/)).toHaveCount(0)
  expect(unlocks).toBe(0);expect(logins).toBe(0)
- await page.getByRole('button',{name:'解锁凭证 →',exact:true}).click()
- await expect(page.locator('#admin-password')).toHaveValue('manually-entered-password')
- expect(unlocks).toBe(1);expect(logins).toBe(0)
+ await page.locator('.login-button').click()
+ await expect(page.locator('.app-layout')).toBeVisible()
+ expect(unlocks).toBe(0);expect(logins).toBe(1)
 })
 
 test('Rejected remembered login can be forgotten',async({page})=>{

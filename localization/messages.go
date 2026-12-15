@@ -122,9 +122,23 @@ func MarshalError(err error) []byte {
 	if err == nil {
 		return nil
 	}
-	result, _ := json.Marshal(struct {
+	desc := Describe(err.Error())
+	detail := struct {
 		Error string `json:"error"`
 		Message
-	}{err.Error(), Describe(err.Error())})
+	}{err.Error(), desc}
+	result, _ := json.Marshal(struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+		Cause   any    `json:"cause"`
+		Key     string `json:"message_key,omitempty"`
+		Params  []any  `json:"message_params,omitempty"`
+	}{
+		Error:   detail.Error,
+		Message: detail.Error,
+		Cause:   detail,
+		Key:     desc.Key,
+		Params:  desc.Params,
+	})
 	return result
 }

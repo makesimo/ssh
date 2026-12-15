@@ -214,13 +214,13 @@ test('新终端窗口继承当前语言', async ({ page }) => {
   } finally { await popup.close() }
 })
 
-test('主密码解锁页可切换且保留输入', async ({ page }) => {
+test('主密码锁定登录页可切换且保留输入', async ({ page }) => {
   await page.route('**/api/security', route => route.fulfill({ json: { enabled: true, locked: true } }))
   await page.goto('/?lang=en')
-  await expect(page.getByRole('heading', { name: 'Unlock server credentials' })).toBeVisible()
+  await expect(page.getByRole('status')).toContainText('Service restarted. Administrator must sign in once to unlock.')
   await page.getByLabel('Administrator password', { exact: true }).fill('draft-master-password')
   await chooseLanguage(page, 'zh-CN')
-  await expect(page.getByRole('heading', { name: '解锁服务器凭证' })).toBeVisible()
+  await expect(page.getByRole('status')).toContainText('服务已重启，需管理员登录一次解锁。')
   await expect(page.getByLabel('管理员密码', { exact: true })).toHaveValue('draft-master-password')
   await rightCorner(page)
 })

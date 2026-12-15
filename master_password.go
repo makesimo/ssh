@@ -141,41 +141,52 @@ func (s *Store) credentialCipher() (cipher.AEAD, error) {
 	return s.aead, nil
 }
 
+func (s *Store) isUnifiedMasterKey() bool {
+	s.keyMu.RLock()
+	defer s.keyMu.RUnlock()
+	return len(unifiedAdminHash(s.keyFile)) > 0
+}
+
 func (s *Store) UnlockMasterPassword(password string) error {
+	_, _, err := s.unlockMasterPassword(password)
+	return err
+}
+
+func (s *Store) unlockMasterPassword(password string) (unlockedNow bool, unified bool, err error) {
 	s.keyMu.Lock()
 	defer s.keyMu.Unlock()
 	if s.aead != nil {
-		return nil
+		return false, len(unifiedAdminHash(s.keyFile)) > 0, nil
 	}
 	// 每次解锁都核对磁盘，避免另一个进程修改主密码后继续接受旧密码。
 	data, err := readSecret(filepath.Join(s.dir, "master.key"))
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	if !bytes.Equal(data, s.keyFile) {
-		return fmt.Errorf("主密钥文件已被其他进程修改，请重启后解锁")
+		return false, false, fmt.Errorf("主密钥文件已被其他进程修改，请重启后解锁")
 	}
 	key, err := unwrapMasterKey(data, password)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		clear(key)
-		return err
+		return false, false, err
 	}
 	aead, err := cipher.NewGCM(block)
 	if err != nil {
 		clear(key)
-		return err
+		return false, false, err
 	}
 	if err := s.migrateRelayPasswords(aead); err != nil {
 		clear(key)
-		return err
+		return false, false, err
 	}
 	s.dataKey, s.aead = key, aead
 	close(s.unlocked)
-	return nil
+	return true, len(unifiedAdminHash(s.keyFile)) > 0, nil
 }
 
 // ChangeMasterPassword 只重包裹数据密钥，不重写数据库中的凭证。

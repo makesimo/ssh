@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"ssh-gateway/localization"
 	"strings"
 	"sync"
@@ -163,6 +165,7 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("GET /api/targets/{id}/transfer", web.machineProtected(web.transfer))
 	mux.HandleFunc("PUT /api/targets/{id}/transfer", web.machineProtected(web.transfer))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { apiError(w, 404, "接口不存在") })
+	mux.HandleFunc("GET /downloads/{name}", web.downloadPackage)
 	mux.Handle("/", assetHandler())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, mappingProxyPrefix) {
@@ -195,13 +198,30 @@ func (web *Web) Handler() http.Handler {
 				apiError(w, 415, "请使用 application/json")
 				return
 			}
-			if web.store.MasterPasswordStatus().Locked && r.URL.Path != "/api/security" && r.URL.Path != "/api/unlock" && r.URL.Path != "/api/version" {
+			if web.store.MasterPasswordStatus().Locked && r.URL.Path != "/api/security" && r.URL.Path != "/api/unlock" && r.URL.Path != "/api/login" && r.URL.Path != "/api/version" {
 				apiError(w, 423, ErrMasterLocked.Error())
 				return
 			}
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (web *Web) downloadPackage(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) || (!strings.HasSuffix(name, ".zip") && !strings.HasSuffix(name, ".exe")) {
+		http.NotFound(w, r)
+		return
+	}
+	path := filepath.Join("dist", name)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, path)
 }
 
 func (web *Web) frameAncestors(r *http.Request) string {
@@ -337,6 +357,24 @@ func (web *Web) login(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, err.Error())
 		return
 	}
+	if web.store.MasterPasswordStatus().Locked {
+		if input.Username != adminUsername || !web.store.isUnifiedMasterKey() {
+			apiError(w, 423, ErrMasterLocked.Error())
+			return
+		}
+		if !web.allowMasterPasswordRequest(w, r) {
+			return
+		}
+		defer func() { <-web.masterSlots }()
+		if _, _, err := web.store.unlockMasterPassword(input.Password); err != nil {
+			web.store.logEvent("", sourceIP(r), "帐号登录失败")
+			apiError(w, 401, "用户名或密码不正确")
+			return
+		}
+		web.mu.Lock()
+		delete(web.attempts, "master:"+sourceIP(r))
+		web.mu.Unlock()
+	}
 	ip, now := sourceIP(r), time.Now()
 	web.mu.Lock()
 	for key, value := range web.attempts {
@@ -369,10 +407,24 @@ func (web *Web) login(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 401, "用户名或密码不正确")
 		return
 	}
+	if err := web.issueSession(w, r, userID, input.Username, hash, epoch); err != nil {
+		if errors.Is(err, errTooManySessions) {
+			apiError(w, 429, err.Error())
+			return
+		}
+		apiError(w, 500, err.Error())
+		return
+	}
+	jsonResponse(w, 200, map[string]bool{"ok": true})
+}
+
+var errTooManySessions = errors.New("登录会话过多，请先退出其他会话")
+
+func (web *Web) issueSession(w http.ResponseWriter, r *http.Request, userID, username string, hash []byte, epoch int64) error {
+	ip, now := sourceIP(r), time.Now()
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
-		apiError(w, 500, "创建登录会话失败")
-		return
+		return fmt.Errorf("创建登录会话失败")
 	}
 	value := base64.RawURLEncoding.EncodeToString(secret)
 	web.mu.Lock()
@@ -383,8 +435,7 @@ func (web *Web) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(web.sessions) >= 128 {
 		web.mu.Unlock()
-		apiError(w, 429, "登录会话过多，请先退出其他会话")
-		return
+		return errTooManySessions
 	}
 	if old, err := r.Cookie(cookieName); err == nil {
 		delete(web.sessions, old.Value)
@@ -393,8 +444,8 @@ func (web *Web) login(w http.ResponseWriter, r *http.Request) {
 	delete(web.attempts, ip)
 	web.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: value, Path: "/", HttpOnly: true, Secure: web.secureRequest(r), SameSite: http.SameSiteStrictMode, MaxAge: int(browserSessionLifetime / time.Second)})
-	web.store.logEvent("", ip, "帐号已登录："+input.Username)
-	jsonResponse(w, 200, map[string]bool{"ok": true})
+	web.store.logEvent("", ip, "帐号已登录："+username)
+	return nil
 }
 
 func (web *Web) logout(w http.ResponseWriter, r *http.Request) {

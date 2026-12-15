@@ -3,6 +3,7 @@ import { native } from './desktop'
 import { errorMessage, localizeReply } from './i18n'
 
 export type AIProtocol = 'openai-compat' | 'anthropic-compat' | 'gemini-compat'
+export type AIEngineMode = 'auto' | 'pi' | 'builtin'
 export type AIMode = 'chat' | 'readonly' | 'ask' | 'full'
 export type AIThinking = 'off' | 'low' | 'medium' | 'high'
 
@@ -28,6 +29,7 @@ export interface AIModelInput {
 }
 
 export interface AISettingsView {
+  engine_mode?: AIEngineMode
   pi_path: string
   pi_detected: boolean
   pi_version?: string
@@ -117,11 +119,12 @@ export function getAISettings() {
   return api<AISettingsView>('/ai/settings')
 }
 
-export function saveAISettings(input: { pi_path: string; deny_list: string[]; models: AIModelInput[] }) {
+export function saveAISettings(input: { engine_mode?: AIEngineMode; pi_path: string; deny_list: string[]; models: AIModelInput[] }) {
   return api<AISettingsView>('/ai/settings', 'PUT', input)
 }
 
 export function testAISettings(input: {
+  engine_mode?: AIEngineMode
   pi_path?: string
   protocol?: AIProtocol
   model?: string

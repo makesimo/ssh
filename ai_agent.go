@@ -1233,6 +1233,7 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 	runCtx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
 	defer cancel()
 	runReq := aiRunRequest{
+		EngineMode:   cfg.EngineMode,
 		PiPath:       cfg.PiPath,
 		Model:        resolvedModel,
 		Thinking:     effectiveThinking,
@@ -1486,6 +1487,7 @@ func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 			defer cancel()
 			summaryPrompt := fmt.Sprintf("The user approved and executed `%s`. Output:\n```\n%s\n```\nBriefly summarize the execution result and whether any follow-up verification is needed.", ap.Command, out)
 			if res, rerr := runAIRuntime(fCtx, aiRunRequest{
+				EngineMode:   cfg.EngineMode,
 				PiPath:       cfg.PiPath,
 				Model:        resolvedModel,
 				Thinking:     thinking,

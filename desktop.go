@@ -299,7 +299,7 @@ func (d *Desktop) Call(method, path, body string) (DesktopReply, error) {
 	}
 	response := &nativeResponse{header: make(http.Header)}
 	d.handler.ServeHTTP(response, d.request(method, path, body))
-	if path == "/unlock" && response.code == 200 && d.serverCancel == nil {
+	if (path == "/unlock" || path == "/login") && response.code == 200 && d.serverCancel == nil && !d.store.MasterPasswordStatus().Locked {
 		if _, err := d.store.adminHash(d.ctx); err == nil {
 			d.startLocked()
 		}

@@ -558,6 +558,25 @@ label {
   margin-bottom: 8px;
 }
 
+.login-card .password-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.login-card .password-label-row label {
+  margin-bottom: 0;
+}
+
+.login-card .password-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .login-button {
   width: 100%;
   margin-top: 20px;
@@ -570,6 +589,10 @@ label {
   margin-bottom: 0;
   text-align: center;
   overflow-wrap: anywhere;
+}
+
+.login-card .setup-reminder {
+  white-space: pre-line;
 }
 
 .login-footer {

@@ -66,15 +66,6 @@ func forgetRememberedLogin(dir string) error {
 func (a *App) RememberedLogin() (RememberedLogin, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.core != nil {
-		reply, err := a.core.Call("GET", "/security", "")
-		var status struct {
-			Locked bool `json:"locked"`
-		}
-		if err != nil || reply.Status != 200 || json.Unmarshal(reply.Data, &status) != nil || status.Locked {
-			return RememberedLogin{}, nil
-		}
-	}
 	return readRememberedLogin(a.dir)
 }
 func (a *App) SaveRememberedLogin(username, password string) error {

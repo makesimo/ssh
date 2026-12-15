@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"golang.org/x/crypto/bcrypt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -130,14 +132,141 @@ func TestDesktopUnifiedPasswordChangeAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply = desktopCall(t, d, "POST", "/unlock", map[string]string{"password": testAdminPassword}); reply.Status != 401 {
-		t.Fatal("old password unlocks", reply)
+	if reply = desktopCall(t, d, "POST", "/login", map[string]string{"username": "alice", "password": next}); reply.Status != 423 {
+		t.Fatal("non-admin login allowed while locked", reply)
 	}
-	if reply = desktopCall(t, d, "POST", "/unlock", map[string]string{"password": next}); reply.Status != 200 {
-		t.Fatal(reply)
+	if reply = desktopCall(t, d, "POST", "/login", map[string]string{"username": adminUsername, "password": testAdminPassword}); reply.Status != 401 {
+		t.Fatal("old password unlocked via login", reply)
 	}
 	if reply = desktopCall(t, d, "POST", "/login", map[string]string{"username": adminUsername, "password": next}); reply.Status != 200 {
 		t.Fatal(reply)
+	}
+	if d.Info().Listen == "" {
+		t.Fatal("desktop listener did not start after login unlock")
+	}
+	if reply = desktopCall(t, d, "GET", "/me", nil); reply.Status != 200 {
+		t.Fatal("login unlock did not sign in administrator", reply)
+	}
+}
+
+func TestUnifiedLoginUnlocksOnRestart(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetAdminPassword(ctx, testAdminPassword); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetCredentialProtection(ctx, testAdminPassword, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	web := NewWeb(ctx, s, testSigner(t), "127.0.0.1:2222")
+	handler := web.Handler()
+
+	postLogin := func(remote, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "http://localhost/api/login", strings.NewReader(body))
+		req.RemoteAddr = remote
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Non-admin user cannot log in while locked.
+	if rec := postLogin("127.0.0.1:10", `{"username":"alice","password":"any"}`); rec.Code != 423 {
+		t.Fatalf("expected 423 for non-admin while locked, got %d", rec.Code)
+	}
+	// Remote HTTP cannot unlock via login.
+	if rec := postLogin("192.0.2.1:10", `{"username":"ssh-admin","password":"`+testAdminPassword+`"}`); rec.Code != 403 {
+		t.Fatalf("expected 403 for remote HTTP login unlock, got %d", rec.Code)
+	}
+	// Wrong admin password fails and keeps vault locked.
+	if rec := postLogin("127.0.0.1:10", `{"username":"ssh-admin","password":"wrong-password"}`); rec.Code != 401 || !s.MasterPasswordStatus().Locked {
+		t.Fatalf("expected 401 and locked state, got %d locked=%v", rec.Code, s.MasterPasswordStatus().Locked)
+	}
+	// Correct admin password unlocks and signs in in one request.
+	rec := postLogin("127.0.0.1:10", `{"username":"ssh-admin","password":"`+testAdminPassword+`"}`)
+	if rec.Code != 200 || s.MasterPasswordStatus().Locked {
+		t.Fatalf("expected 200 and unlocked state, got %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Name != cookieName {
+		t.Fatalf("expected session cookie, got %v", cookies)
+	}
+	meReq := httptest.NewRequest("GET", "http://localhost/api/me", nil)
+	meReq.RemoteAddr = "127.0.0.1:10"
+	meReq.AddCookie(cookies[0])
+	meRec := httptest.NewRecorder()
+	handler.ServeHTTP(meRec, meReq)
+	if meRec.Code != 200 {
+		t.Fatalf("expected /api/me 200 after login unlock, got %d", meRec.Code)
+	}
+}
+
+func TestUnifiedUnlockIssuesAdminSessionOnce(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetAdminPassword(ctx, testAdminPassword); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetCredentialProtection(ctx, testAdminPassword, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	web := NewWeb(ctx, s, testSigner(t), "127.0.0.1:2222")
+	handler := web.Handler()
+
+	// Unlock with the unified administrator password signs in the administrator in one step.
+	req := httptest.NewRequest("POST", "http://localhost/api/unlock", strings.NewReader(`{"password":"`+testAdminPassword+`"}`))
+	req.RemoteAddr = "127.0.0.1:10"
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("unlock failed: %d %s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Name != cookieName {
+		t.Fatalf("expected session cookie on unified unlock, got %v", cookies)
+	}
+
+	meReq := httptest.NewRequest("GET", "http://localhost/api/me", nil)
+	meReq.RemoteAddr = "127.0.0.1:10"
+	meReq.AddCookie(cookies[0])
+	meRec := httptest.NewRecorder()
+	handler.ServeHTTP(meRec, meReq)
+	if meRec.Code != 200 {
+		t.Fatalf("expected /api/me to succeed after unified unlock, got %d %s", meRec.Code, meRec.Body.String())
+	}
+
+	// Once already unlocked, calling /api/unlock again must not issue a new session.
+	againReq := httptest.NewRequest("POST", "http://localhost/api/unlock", strings.NewReader(`{"password":"any-password"}`))
+	againReq.RemoteAddr = "127.0.0.1:10"
+	againReq.Header.Set("Content-Type", "application/json")
+	againRec := httptest.NewRecorder()
+	handler.ServeHTTP(againRec, againReq)
+	if againRec.Code != 200 {
+		t.Fatalf("second unlock failed: %d", againRec.Code)
+	}
+	if len(againRec.Result().Cookies()) != 0 {
+		t.Fatalf("already-unlocked /api/unlock issued a session cookie")
 	}
 }
 

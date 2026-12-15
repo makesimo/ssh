@@ -108,7 +108,7 @@ test('SSH 连接内的全局 IP 白名单添加、续期与删除', async ({ pag
   await dialog.getByRole('button', { name: '关闭全局 IP 白名单' }).click()
   await expect(dialog).not.toBeVisible()
   await expect(page.getByRole('textbox', { name: '搜索连接' })).toHaveValue('保留筛选')
-  await page.getByRole('button', { name: '切换黑色主题', exact: true }).click()
+  await page.getByRole('button', { name: '切换深色主题', exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('button', { name: '全局 IP 白名单', exact: true }).click()
   await expect(dialog).toBeVisible()

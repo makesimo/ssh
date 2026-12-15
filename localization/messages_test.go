@@ -30,7 +30,7 @@ func TestErrorMetadata(t *testing.T) {
 	}
 	err := fmt.Errorf("连接测试失败：%s", "目标 SSH 主机指纹不匹配")
 	var wire map[string]any
-	if json.Unmarshal(MarshalError(err), &wire) != nil || wire["error"] != err.Error() || wire["message_key"] == "" {
+	if json.Unmarshal(MarshalError(err), &wire) != nil || wire["error"] != err.Error() || wire["message"] != err.Error() || wire["message_key"] == "" || wire["cause"] == nil {
 		t.Fatalf("原始错误不兼容：%v", wire)
 	}
 }

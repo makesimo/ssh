@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func (web *Web) masterPasswordRoutes(mux *http.ServeMux) {
@@ -61,9 +63,19 @@ func (web *Web) unlockCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-web.masterSlots }()
-	if err := web.store.UnlockMasterPassword(in.Password); err != nil {
+	unlockedNow, unified, err := web.store.unlockMasterPassword(in.Password)
+	if err != nil {
 		apiError(w, 401, err.Error())
 		return
+	}
+	web.mu.Lock()
+	delete(web.attempts, "master:"+sourceIP(r))
+	web.mu.Unlock()
+	// 统一管理员密码在本次真正解锁时直接签发管理员会话，重启后只需输入一次密码。
+	if unlockedNow && unified {
+		if hash, epoch, err := web.store.accountCredential(r.Context(), ""); err == nil && bcrypt.CompareHashAndPassword(hash, []byte(in.Password)) == nil {
+			_ = web.issueSession(w, r, "", adminUsername, hash, epoch)
+		}
 	}
 	jsonResponse(w, 200, web.store.MasterPasswordStatus())
 }

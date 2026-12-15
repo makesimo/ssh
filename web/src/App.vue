@@ -18,7 +18,6 @@ import ImportTargets from './ImportTargets.vue'
 const importTargets=ref<InstanceType<typeof ImportTargets>>()
 import ProgramUpdate from './ProgramUpdate.vue'
 import LanguageSwitcher from './LanguageSwitcher.vue'
-const programUpdate = ref<InstanceType<typeof ProgramUpdate>>()
 import RelayCredentials from './RelayCredentials.vue'
 import NoteDialog from './NoteDialog.vue'
 const noteDialog = ref<InstanceType<typeof NoteDialog>>()
@@ -93,12 +92,29 @@ const desktopMenu = ref<HTMLElement>()
 const backupDialog = ref<HTMLDialogElement>()
 const backupPanel = ref<InstanceType<typeof BackupPanel>>()
 const vault = ref<MasterPasswordStatus>({ enabled: false, locked: false })
-const unlockPassword = ref(''), unlockError = ref('')
-const passwordSaved = ref(false), rememberPassword = ref(false)
+const passwordSaved = ref(false), rememberPassword = ref(false), showPassword = ref(false)
+function generateSetupPassword() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  const limit = 256 - (256 % alphabet.length)
+  const chars: string[] = []
+  const buf = new Uint8Array(32)
+  while (chars.length < 20) {
+    crypto.getRandomValues(buf)
+    for (const byte of buf) {
+      if (byte < limit) {
+        chars.push(alphabet[byte % alphabet.length])
+        if (chars.length === 20) break
+      }
+    }
+  }
+  password.value = chars.join('')
+  showPassword.value = true
+  loginError.value = ''
+}
 let rememberedDirectory = ''
 let rememberedLogin: {username:string;password:string}|undefined
-async function loadRememberedLogin() {
- if (!native || vault.value.locked || !desktopInfo.value?.ready || desktopInfo.value.needs_setup || rememberedDirectory === desktopInfo.value.data_dir) return
+async function loadRememberedLogin(force = false) {
+ if (!native || !desktopInfo.value?.ready || desktopInfo.value.needs_setup || (!force && rememberedDirectory === desktopInfo.value.data_dir)) return
  rememberedDirectory = desktopInfo.value.data_dir
  try {
   const saved = await native.RememberedLogin()
@@ -111,19 +127,13 @@ async function loadRememberedLogin() {
 async function changeRememberPassword() {
  if (!rememberPassword.value && native) {
   try { await native.ForgetRememberedLogin(); rememberedLogin = undefined }
-  catch { loginError.value = unlockError.value = msg('desktop.rememberRemoveFailed'); rememberPassword.value = true }
+  catch { loginError.value = msg('desktop.rememberRemoveFailed'); rememberPassword.value = true }
  }
 }
 async function persistRememberedLogin(account:string, secret:string) {
  if (!native || !rememberPassword.value) return
  try { await native.SaveRememberedLogin(account,secret); rememberedLogin={username:account,password:secret} }
  catch { notify(msg('desktop.rememberFailed'),true) }
-}
-async function unlockCredentials() {
-  busy.value = 'unlock'; unlockError.value = ''
-  try { if (masterTransportError) throw new Error(masterTransportError); vault.value = await api<MasterPasswordStatus>('/unlock', 'POST', { password: unlockPassword.value }); if (native) { username.value = 'ssh-admin'; password.value = unlockPassword.value }; unlockPassword.value = ''; await restore() }
-  catch (e) { unlockError.value = message(e); unlockPassword.value = '' }
-  finally { busy.value = '' }
 }
 function credentialsLocked() { vault.value.locked = true; clearSession() }
 
@@ -416,10 +426,14 @@ async function restore() {
   try {
     await updateDesktop()
     vault.value = await api<MasterPasswordStatus>('/security')
-    await loadRememberedLogin()
-    if (vault.value.locked) { me.value = null; return }
+    if (vault.value.locked) { me.value = null; await loadRememberedLogin(); return }
     if (desktopInfo.value && (!desktopInfo.value.ready || desktopInfo.value.needs_setup)) return
-    me.value = await api<Me>('/me')
+    try {
+      me.value = await api<Me>('/me')
+    } catch (error) {
+      await loadRememberedLogin()
+      throw error
+    }
     if (!me.value.is_admin && tab.value !== 'targets') tab.value = 'targets'
     await refresh()
     if (detached) {
@@ -445,9 +459,14 @@ async function login() {
       await api('/desktop/setup', 'POST', { password: password.value })
       await updateDesktop()
     }
-    await api('/login', 'POST', { username: desktopInfo.value?.needs_setup ? 'ssh-admin' : username.value, password: password.value })
+    if (vault.value.locked) {
+      if (masterTransportError) throw new Error(masterTransportError)
+      if (username.value.trim() !== 'ssh-admin') throw new Error(msg('login.lockedNotice'))
+    }
+    await api('/login', 'POST', { username: desktopInfo.value?.needs_setup ? 'ssh-admin' : username.value.trim(), password: password.value })
     const loginSecret = password.value, loginAccount = username.value
     password.value = ''
+    showPassword.value = false
     await restore()
     await persistRememberedLogin(loginAccount,loginSecret)
   } catch (error) {
@@ -460,7 +479,7 @@ async function login() {
 }
 
 function clearSession() {
-  unlockPassword.value = ''
+  showPassword.value = false
   terminal.value = null
   desktopDialog.value?.close()
   editor.value?.close()
@@ -481,7 +500,7 @@ function clearSession() {
 }
 
 async function logout() {
-  try { await api('/logout', 'POST', {}); clearSession() }
+  try { await api('/logout', 'POST', {}); clearSession(); await loadRememberedLogin(true) }
   catch (error) { notify(message(error), true) }
 }
 
@@ -617,7 +636,6 @@ const pageTitle = computed(() => {
   const brand = t('text.267e3e1a658d')
   if (terminal.value) return machineWindowTitle(terminal.value.name)
   if (loading.value) return brand
-  if (vault.value.locked) return formatSectionTitle(t('text.d23d6c9d746a'), brand)
   if (!me.value) {
     return formatSectionTitle(desktopInfo.value?.needs_setup ? t('text.f148eb4bd82e') : t('text.8f9e1c2781ed'), brand)
   }
@@ -635,17 +653,8 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
 </script>
 
 <template>
-  <div v-if="!(me && terminal) && (loading || vault.locked || !me || detached)" class="entry-language"><LanguageSwitcher /></div>
+  <div v-if="!(me && terminal) && (loading || !me || detached)" class="entry-language"><LanguageSwitcher /></div>
   <div v-if="loading" class="loading">{{ t('text.70b429a7bba7') }}</div>
-  <main v-else-if="vault.locked" class="login-page">
-    <div class="login-brand"><div class="brand-symbol">&gt;_</div><span>{{ t('text.267e3e1a658d') }}</span></div>
-    <form class="login-card" @submit.prevent="unlockCredentials">
-      <h1>{{ t('text.d23d6c9d746a') }}</h1>
-      <label>{{ t('text.c19091521d71') }}<input v-model="unlockPassword" type="password" autocomplete="off" maxlength="72" required autofocus /></label>
-      <p v-if="unlockError || masterTransportError" class="error" role="alert">{{ display(unlockError || masterTransportError) }}</p>
-      <button class="primary login-button" :disabled="!!busy || !!masterTransportError">{{ display(busy ? t('text.671b588e0774') : t('text.5f567907614e')) }}</button>
-    </form>
-  </main>
   <main v-else-if="!me" class="login-page">
     <div class="login-brand"><div class="brand-symbol">&gt;_</div><span>{{ t('text.267e3e1a658d') }}</span></div>
     <div class="login-layout">
@@ -661,16 +670,23 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
     <form class="login-card" @submit.prevent="login">
       <p class="eyebrow">{{ t('text.267e3e1a658d') }}</p><h2>{{ display(desktopInfo?.needs_setup ? t('text.f148eb4bd82e') : t('text.8f9e1c2781ed')) }}</h2>
       <p class="muted">{{ t('text.ebbc334fde39') }}</p>
+      <p v-if="vault.locked" class="error" role="status">{{ t('login.lockedNotice') }}</p>
       <label v-if="!desktopInfo?.needs_setup">{{ t('text.1a3f0617d6de') }}<input v-model="username" autocomplete="username" required :placeholder="t('text.201e3f1c1245')" /></label>
-      <p v-if="desktopInfo?.error" class="error" role="alert">{{ display(desktopInfo.error) }}</p><label for="admin-password">{{ display(desktopInfo?.needs_setup ? t('text.b5cbe49121fc') : username === 'ssh-admin' ? t('text.c19091521d71') : t('text.fb5bbea8d049')) }}</label>
-      <input id="admin-password" v-model="password" type="password" :autocomplete="desktopInfo?.needs_setup ? 'new-password' : 'current-password'" :placeholder="t('text.739d1cc26c30')" required autofocus />
+      <p v-if="desktopInfo?.error" class="error" role="alert">{{ display(desktopInfo.error) }}</p>
+      <div class="password-label-row">
+        <label for="admin-password">{{ display(desktopInfo?.needs_setup ? t('text.b5cbe49121fc') : username === 'ssh-admin' ? t('text.c19091521d71') : t('text.fb5bbea8d049')) }}</label>
+        <div v-if="desktopInfo?.needs_setup" class="password-actions">
+          <button type="button" class="inline-link" @click="generateSetupPassword">{{ t('setup.generatePassword') }}</button>
+          <button type="button" class="inline-link" @click="showPassword = !showPassword">{{ showPassword ? t('setup.hidePassword') : t('setup.showPassword') }}</button>
+        </div>
+      </div>
+      <input id="admin-password" v-model="password" :type="desktopInfo?.needs_setup && showPassword ? 'text' : 'password'" :autocomplete="desktopInfo?.needs_setup ? 'new-password' : 'current-password'" :placeholder="t('text.739d1cc26c30')" required autofocus />
 
-      <p v-if="desktopInfo?.needs_setup" class="hint">{{ t('desktop.savePasswordReminder') }}</p>
+      <p v-if="desktopInfo?.needs_setup" class="hint setup-reminder">{{ t('desktop.savePasswordReminder') }}</p>
       <label v-if="desktopInfo?.needs_setup" class="checkbox-label"><input v-model="passwordSaved" type="checkbox" required />{{ t('desktop.passwordSaved') }}</label>
       <label v-if="native" class="checkbox-label"><input v-model="rememberPassword" type="checkbox" @change="changeRememberPassword" />{{ t('desktop.rememberPassword') }}</label>
-      <p v-if="native && rememberPassword" class="hint">{{ t('desktop.rememberHint') }}</p>
-      <p v-if="loginError" class="error" role="alert">{{ display(loginError) }}</p>
-      <button class="primary login-button" :disabled="!!busy || (!!desktopInfo && !desktopInfo.ready)">{{ display(busy ? t('text.7281e973958f') : desktopInfo?.needs_setup ? t('text.abf777496746') : t('text.6f0c999a5a8a')) }}</button>
+      <p v-if="loginError || (vault.locked && masterTransportError)" class="error" role="alert">{{ display(loginError || masterTransportError) }}</p>
+      <button class="primary login-button" :disabled="!!busy || (!!desktopInfo && !desktopInfo.ready) || (vault.locked && (!!masterTransportError || username.trim() !== 'ssh-admin'))">{{ display(busy ? t('text.7281e973958f') : desktopInfo?.needs_setup ? t('text.abf777496746') : t('text.6f0c999a5a8a')) }}</button>
       <p v-if="!native" class="hint">{{ t('text.406095a22a9e') }}</p><template v-else><p class="hint">{{ t('text.d21682ed9a10') }}{{ display(desktopInfo?.data_dir) }}</p><button v-if="!desktopInfo?.ready || desktopInfo?.needs_setup" type="button" @click="chooseDirectory">{{ t('text.8c1692e1084b') }}</button></template>
     </form>
     </div>
@@ -699,7 +715,7 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
           <div v-if="externalRelayEntry" class="muted sidebar-external-relay" :title="display(formatEntryAddress(externalRelayEntry))">{{ t('relayEntry.shortExternal') }} {{ display(formatEntryAddress(externalRelayEntry)) }}</div>
           <button v-if="me.is_admin" class="muted relay-settings-link" @click="relayEndpointSettings?.show()">{{ t('text.7b83e4b10381') }}</button>
         </div>
-        <ProgramUpdate ref="programUpdate" :enabled="true" inline />
+        <ProgramUpdate :enabled="true" inline />
       </div>
     </aside>
     <div class="workspace">
@@ -771,7 +787,6 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
       <div class="dialog-heading"><h2>{{ t('text.108498328f97') }}</h2><button class="close-button" :aria-label="t('text.dba0ba2ff38e')" @click="desktopDialog?.close()">×</button></div>
       <div class="dialog-content">
         <p class="hint">{{ t('text.5f76b2bf82dd') }} {{ display(desktopInfo?.version) }} {{ t('text.5873159750ac') }}{{ display(desktopInfo?.data_dir) }}</p>
-        <button @click="programUpdate?.show()">{{ t('text.7f68ebad19ba') }}</button>
         <p>{{ t('text.62b258813eae') }}{{ display(desktopInfo?.listen || t('text.e6fc5eb8c3b8')) }} {{ t('text.660145f0a98c') }} {{ display(desktopInfo?.active) }}</p>
         <form @submit.prevent="saveDesktopSettings">
           <label class="checkbox-label"><input v-model="desktopSettings.external" type="checkbox" />{{ t('text.094c6ed0493b') }}</label>
@@ -788,7 +803,7 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
     <dialog ref="deleteDialog" class="small-dialog" @close="pendingDelete = null; deleteError = ''"><div class="dialog-heading"><h2>{{ t('text.92e11347ed70') }}</h2></div><div class="dialog-content"><p>{{ t('text.9fad3beb4471') }}{{ display(pendingDelete?.name) }}{{ t('text.18f62bfaba71') }}</p><p v-if="deleteError" class="error" role="alert">{{ display(deleteError) }}</p></div><div class="dialog-footer"><button @click="deleteDialog?.close()">{{ t('text.2cd0f3be8738') }}</button><button class="danger" :disabled="!!busy" @click="remove">{{ t('text.a3ea3c17b401') }}</button></div></dialog>
   </div>
   <MachinePage v-if="me && terminal" ref="machinePage" :key="terminal.id" :target="terminal" :jump-target-name="jumpTargetLabel(terminal.jump_target_id)" :tunnel-name="tunnelLabel(terminal.tunnel_id)" :tunnel-online="tunnelOptionByID(terminal.tunnel_id)?.online" :user-key="me.id || me.username" :detached="detached" :selection="params.get('connection') || ''" :can-manage="me.is_admin" @close="terminal = null" @edit="editFromMachine" />
-  <ProgramUpdate v-if="!detached && (loading || !me || vault.locked)" ref="programUpdate" :enabled="!!native || !!me" />
+  <ProgramUpdate v-if="!detached && (loading || !me || vault.locked)" :enabled="!!native || !!me" />
   <dialog v-if="native" ref="quitDialog" class="small-dialog" @cancel="native.CancelQuit()" @close="native.CancelQuit()">
     <div class="dialog-heading"><h2>{{ t('text.3f2097b8e990') }}</h2></div>
     <div class="dialog-content">{{ t('text.3e9f77854cb0') }}</div>

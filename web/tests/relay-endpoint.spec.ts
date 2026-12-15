@@ -33,7 +33,7 @@ test('全局中转地址入口、监听端口提示、保存及恢复自动识�
     await expect(dialog.getByLabel('监听端口', { exact: true })).toHaveValue(String(sshPort))
     await page.screenshot({ path: testInfo.outputPath('relay-settings-light.png') })
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
-    await page.getByRole('button', { name: '切换黑色主题', exact: true }).click()
+    await page.getByRole('button', { name: '切换深色主题', exact: true }).click()
     for (const key of ['Enter', 'Space']) {
       await sidebarEntry.focus()
       await expect(sidebarEntry).toBeFocused()

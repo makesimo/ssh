@@ -34,9 +34,21 @@ type storedAIModel struct {
 }
 
 type storedAISettings struct {
-	PiPath   string          `json:"pi_path"`
-	DenyList []string        `json:"deny_list"`
-	Models   []storedAIModel `json:"models"`
+	EngineMode string          `json:"engine_mode,omitempty"`
+	PiPath     string          `json:"pi_path"`
+	DenyList   []string        `json:"deny_list"`
+	Models     []storedAIModel `json:"models"`
+}
+
+func normalizeAIEngineMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "pi":
+		return "pi"
+	case "builtin":
+		return "builtin"
+	default:
+		return "auto"
+	}
 }
 
 // AIModelView 是管理员在全局设置页看到的模型配置（不含明文 Key）。
@@ -64,6 +76,7 @@ type AIModelInput struct {
 
 // AISettingsView 是管理员获取的全局 AI 设置视图。
 type AISettingsView struct {
+	EngineMode string        `json:"engine_mode"`
 	PiPath     string        `json:"pi_path"`
 	PiDetected bool          `json:"pi_detected"`
 	PiVersion  string        `json:"pi_version,omitempty"`
@@ -73,9 +86,10 @@ type AISettingsView struct {
 
 // AISettingsInput 是管理员更新全局 AI 设置的请求载荷。
 type AISettingsInput struct {
-	PiPath   string         `json:"pi_path"`
-	DenyList []string       `json:"deny_list"`
-	Models   []AIModelInput `json:"models"`
+	EngineMode string         `json:"engine_mode,omitempty"`
+	PiPath     string         `json:"pi_path"`
+	DenyList   []string       `json:"deny_list"`
+	Models     []AIModelInput `json:"models"`
 }
 
 // AIModelOption 是普通用户和管理员在单机对话框底部可选的模型摘要，不含 URL 和密钥。
@@ -440,9 +454,10 @@ func (s *Store) saveStoredAISettings(ctx context.Context, in AISettingsInput) (s
 	}
 
 	next := storedAISettings{
-		PiPath:   piPath,
-		DenyList: denyList,
-		Models:   models,
+		EngineMode: normalizeAIEngineMode(in.EngineMode),
+		PiPath:     piPath,
+		DenyList:   denyList,
+		Models:     models,
 	}
 	encoded, err := json.Marshal(next)
 	if err != nil {
@@ -529,6 +544,7 @@ func buildAISettingsView(cfg storedAISettings) AISettingsView {
 		})
 	}
 	return AISettingsView{
+		EngineMode: normalizeAIEngineMode(cfg.EngineMode),
 		PiPath:     cfg.PiPath,
 		PiDetected: detected,
 		PiVersion:  version,
@@ -597,8 +613,9 @@ type aiTestRequest struct {
 	Protocol string `json:"protocol"`
 	Model    string `json:"model"`
 	APIURL   string `json:"api_url"`
-	APIKey   string `json:"api_key"`
-	ModelID  string `json:"model_id"`
+	EngineMode string `json:"engine_mode"`
+	APIKey     string `json:"api_key"`
+	ModelID    string `json:"model_id"`
 }
 
 func (web *Web) testAISettings(w http.ResponseWriter, r *http.Request) {
@@ -653,8 +670,16 @@ func (web *Web) testAISettings(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, err)
 		return
 	}
+	engineMode := normalizeAIEngineMode(in.EngineMode)
+	if strings.TrimSpace(in.EngineMode) == "" {
+		engineMode = normalizeAIEngineMode(cfg.EngineMode)
+	}
 	engine := "builtin"
-	if piDetected && resolvedPi != "" {
+	if engineMode == "pi" && (!piDetected || resolvedPi == "") {
+		apiError(w, 400, "当前已选择仅使用 pi，但未检测到 pi 可执行文件；请先安装 pi 或切换为自动/内置引擎")
+		return
+	}
+	if engineMode != "builtin" && piDetected && resolvedPi != "" {
 		engine = "pi-rpc"
 	}
 	if model != "" && apiKey == "" && cleanedURL == "" {

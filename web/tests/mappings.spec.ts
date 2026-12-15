@@ -156,7 +156,7 @@ test('映射使用居中弹窗，关闭和 Escape 直接放弃编辑', async ({ 
     await dialog.getByLabel('名称', { exact: true }).fill('Escape 放弃改动')
     await page.keyboard.press('Escape')
     await expect(dialog).not.toBeVisible()
-    await page.getByRole('button', { name: '切换黑色主题' }).click()
+    await page.getByRole('button', { name: '切换深色主题' }).click()
     await row.getByRole('button', { name: '编辑', exact: true }).click()
     await page.screenshot({ path: 'test-results/mapping-dialog-dark.png' })
     await page.setViewportSize({ width: 390, height: 844 })

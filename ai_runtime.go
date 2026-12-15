@@ -149,6 +149,7 @@ type aiToolExecutor interface {
 }
 
 type aiRunRequest struct {
+	EngineMode   string
 	PiPath       string
 	Model        resolvedAIModel
 	Thinking     string
@@ -364,8 +365,15 @@ func defaultAPIURL(protocol string) string {
 }
 
 func runAIRuntime(ctx context.Context, req aiRunRequest) (aiRunResult, error) {
+	mode := normalizeAIEngineMode(req.EngineMode)
+	if mode == "builtin" {
+		return runBuiltinCompatRuntime(ctx, req)
+	}
 	if piBin, ok, _ := detectPiBinary(req.PiPath); ok && piBin != "" {
 		return runPiRPCRuntime(ctx, piBin, req)
+	}
+	if mode == "pi" {
+		return aiRunResult{}, fmt.Errorf("未检测到 pi 可执行文件，请先安装 pi 或切换为自动/内置引擎")
 	}
 	return runBuiltinCompatRuntime(ctx, req)
 }
