@@ -14,8 +14,10 @@ test('紧凑 SSH 编辑器：自动编号、标签、多账号绑定、自动凭
     await expect(editor.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'false')
   }
   const fpBox = (await editor.locator('[data-fingerprint]').boundingBox())!
+  const relayBox = (await editor.locator('[data-relays]').boundingBox())!
   const srcBox = (await editor.locator('[data-sources]').boundingBox())!
-  expect(fpBox.y).toBeLessThan(srcBox.y)
+  expect(srcBox.x).toBeGreaterThan(fpBox.x)
+  expect(relayBox.y).toBeLessThan(srcBox.y)
   await expect(editor.getByRole('button', { name: /^访问范围/ })).toHaveAttribute('aria-expanded', 'true')
   await expect(editor.getByRole('radio', { name: '仅内网', exact: true })).toHaveCount(0)
   const privateSources = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8']
@@ -23,7 +25,7 @@ test('紧凑 SSH 编辑器：自动编号、标签、多账号绑定、自动凭
   await expect(editor.getByRole('button', { name: '保存连接', exact: true })).toBeInViewport()
   await expect(editor.getByLabel('目标 ID', { exact: true })).toHaveCount(0)
   await editor.getByLabel('名称', { exact: true }).fill('多账号设计验收')
-  await editor.getByLabel('机器英文标识（可选）', { exact: true }).fill('multi-account-demo')
+  await expect(editor.getByLabel('机器英文标识（可选）', { exact: true })).toHaveCount(0)
   await editor.getByLabel('主机 IP / 域名').fill(target.host)
   await editor.getByLabel('SSH 端口').fill(String(target.port))
   await editor.getByLabel('机器标签', { exact: true }).fill('测试环境')
@@ -55,9 +57,8 @@ test('紧凑 SSH 编辑器：自动编号、标签、多账号绑定、自动凭
   const result = await response.json()
   expect(result.id).toMatch(/^ssh-/)
   expect(result.credentials).toHaveLength(2)
-  expect(result.target.slug).toBe('multi-account-demo')
-  expect(result.credentials[0].username).toMatch(/^relay-multi-account-demo-ubuntu-[a-f0-9]{16}$/)
-  expect(result.credentials[1].username).toMatch(/^relay-multi-account-demo-root-[a-f0-9]{16}$/)
+  expect(result.credentials[0].username).toMatch(/^relay-.+-ubuntu-[a-f0-9]{16}$/)
+  expect(result.credentials[1].username).toMatch(/^relay-.+-root-[a-f0-9]{16}$/)
   const connection = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: '中转连接参数' }) })
   await expect(connection).toBeVisible()
   await expect(connection.getByLabel('中转密码', { exact: true })).toHaveValue(result.credentials[0].password)
@@ -73,8 +74,7 @@ test('紧凑 SSH 编辑器：自动编号、标签、多账号绑定、自动凭
   await expect(editor.getByRole('button', { name: '✓ 测试环境', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(editor.getByRole('button', { name: /^高级信息/ })).toHaveCount(0)
   await expect(editor.getByLabel('目标 ID', { exact: true })).toHaveCount(0)
-  await expect(editor.getByLabel('机器英文标识（可选）', { exact: true })).toHaveValue('multi-account-demo')
-  await editor.getByLabel('机器英文标识（可选）', { exact: true }).fill('edited-demo')
+  await expect(editor.getByLabel('机器英文标识（可选）', { exact: true })).toHaveCount(0)
   await editor.getByRole('switch', { name: '机器是否有效' }).uncheck()
   await editor.getByRole('button', { name: '保存连接' }).click()
   await expect(editor).not.toBeVisible()
@@ -84,7 +84,6 @@ test('紧凑 SSH 编辑器：自动编号、标签、多账号绑定、自动凭
   expect(stored.logins.map((item: { user: string }) => item.user)).toEqual(['ubuntu', 'root'])
   expect(stored.relays.map((item: { enabled: boolean }) => item.enabled)).toEqual([true, false])
   expect(stored.user).toBe('root')
-  expect(stored.slug).toBe('edited-demo')
   expect(stored.relays.map((item: { username: string }) => item.username)).toEqual(result.credentials.map((item: { username: string }) => item.username))
   // 小屏编辑也只滚动内容区，底部操作保留在窗口内。
   await page.setViewportSize({ width: 390, height: 844 })
@@ -94,4 +93,83 @@ test('紧凑 SSH 编辑器：自动编号、标签、多账号绑定、自动凭
   await page.screenshot({ path: 'test-results/ssh-editor-mobile.png' })
   await editor.getByRole('button', { name: '取消', exact: true }).click()
   await page.request.delete(`/api/targets/${result.id}`, { data: {} })
+})
+
+test('连接编辑器支持测试连接并在未读取指纹时允许保存', async ({ page }) => {
+  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+  await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
+  await page.goto('/?lang=zh-CN')
+  await page.getByRole('button', { name: '＋ 添加 SSH', exact: true }).first().click()
+  const editor = page.locator('.target-editor')
+  await expect(editor).toBeVisible()
+
+  // 1. 测试连接按钮在「取消」左侧，错密码返回错误，正确密码测试成功并自动回填指纹。
+  const testButton = editor.getByRole('button', { name: '测试连接', exact: true })
+  await expect(testButton).toBeVisible()
+  await editor.getByLabel('名称', { exact: true }).fill('无指纹与测试验收')
+  await editor.getByLabel('主机 IP / 域名', { exact: true }).fill(fixture.target.host)
+  await editor.getByLabel('SSH 端口', { exact: true }).fill(String(fixture.target.port))
+  await editor.getByLabel('目标用户名', { exact: true }).fill(fixture.target.user)
+  await editor.getByLabel('目标密码', { exact: true }).fill('wrong-password-123')
+  await testButton.click()
+  await expect(editor.locator('.target-editor-footer .error')).toContainText('连接测试失败')
+
+  await editor.getByLabel('目标密码', { exact: true }).fill(fixture.target.target_password)
+  await testButton.click()
+  await expect(editor.locator('.target-editor-footer .test-success')).toContainText('连接测试成功')
+  await expect(editor.locator('[data-fingerprint]')).toContainText('已填写')
+
+  // 2. 清空指纹（模拟离线或未读到指纹），依然允许直接保存。
+  await editor.locator('[data-fingerprint] .fold-toggle').click()
+  await editor.getByLabel('目标主机指纹').fill('')
+  await expect(editor.locator('[data-fingerprint]')).toContainText('待读取核对')
+  const saveResponse = page.waitForResponse(res => res.url().endsWith('/api/targets') && res.request().method() === 'POST')
+  await editor.getByRole('button', { name: '保存连接', exact: true }).click()
+  const created = await (await saveResponse).json()
+  await expect(editor).not.toBeVisible()
+  expect(created.id).toBeTruthy()
+  const stored = await (await page.request.get(`/api/targets/${created.id}`)).json()
+  expect(stored.enabled).toBe(true)
+  expect(stored.host_fingerprint).toBe('')
+  await page.request.delete(`/api/targets/${created.id}`, { data: {} })
+})
+
+test('连接编辑器支持引用其他机器登录凭证并测试与保护删除', async ({ page }) => {
+  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+  await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
+  await page.goto('/?lang=zh-CN')
+  await page.getByRole('button', { name: '＋ 添加 SSH', exact: true }).first().click()
+  const editor = page.locator('.target-editor')
+  await expect(editor).toBeVisible()
+
+  await editor.getByLabel('名称', { exact: true }).fill('共用凭证引用验收')
+  await editor.getByLabel('主机 IP / 域名', { exact: true }).fill(fixture.target.host)
+  await editor.getByLabel('SSH 端口', { exact: true }).fill(String(fixture.target.port))
+  await editor.getByRole('combobox', { name: '认证方式', exact: true }).selectOption('shared')
+  await editor.getByRole('combobox', { name: '凭证来源机器', exact: true }).selectOption(fixture.target.id)
+  await expect(editor.getByLabel('目标用户名', { exact: true })).toHaveValue(fixture.target.user)
+
+  await editor.getByRole('button', { name: '测试连接', exact: true }).click()
+  await expect(editor.locator('.target-editor-footer .test-success')).toContainText('连接测试成功')
+
+  const saveResponse = page.waitForResponse(res => res.url().endsWith('/api/targets') && res.request().method() === 'POST')
+  await editor.getByRole('button', { name: '保存连接', exact: true }).click()
+  const created = await (await saveResponse).json()
+  await expect(editor).not.toBeVisible()
+  const connection = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: '中转连接参数' }) })
+  await expect(connection).toBeVisible()
+  await connection.getByRole('button', { name: '关闭', exact: true }).click()
+
+  // 被引用时删除来源机器应返回 409。
+  const deleteSource = await page.request.delete(`/api/targets/${fixture.target.id}`, { data: {} })
+  expect(deleteSource.status()).toBe(409)
+
+  // 重新打开编辑弹窗应回显「引用其他机器凭证」及来源机器。
+  const row = page.getByRole('row').filter({ hasText: '共用凭证引用验收' })
+  await row.getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(editor.getByRole('combobox', { name: '认证方式', exact: true })).toHaveValue('shared')
+  await expect(editor.getByRole('combobox', { name: '凭证来源机器', exact: true })).toHaveValue(fixture.target.id)
+  await editor.getByRole('button', { name: '取消', exact: true }).click()
+
+  await page.request.delete(`/api/targets/${created.id}`, { data: {} })
 })

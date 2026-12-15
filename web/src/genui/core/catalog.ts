@@ -68,16 +68,16 @@ const editable = { name: "editable", kind: "boolean", optional: true } as const;
 export const COMPONENTS = {
   Card: {
     group: "Layout",
-    params: [{ name: "title", kind: "string", nullable: true }, children],
+    params: [{ name: "title", kind: "string", nullable: true, optional: true }, children],
   },
   Row: {
     group: "Layout",
-    params: [children],
+    params: [children, { name: "gap", kind: "number", optional: true }],
     summary: "equal-width, wraps",
   },
   Stack: {
     group: "Layout",
-    params: [children],
+    params: [children, { name: "gap", kind: "number", optional: true }],
   },
   Grid: {
     group: "Layout",

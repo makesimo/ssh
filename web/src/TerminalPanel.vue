@@ -20,6 +20,7 @@ const emit = defineEmits<{
   connection: [info: TerminalConnectionInfo]
   close: []
   status: [message: string, connected: boolean]
+  notice: [message: string]
 }>()
 const errors = inject(connectionErrorsKey)
 const errorSource = `terminal:${Math.random()}`
@@ -74,6 +75,7 @@ function connect() {
     (type, message) => {
       if (disposed || current !== generation) return
       if (type === 'connection') { emit('connection', JSON.parse(message)); return }
+      if (type === 'notice') { emit('notice', message); return }
       if (type === 'error' || type === 'closed') errors?.report(errorSource, message || msg('text.2ab7d89557e7'))
       if (type === 'ready') errors?.recover(errorSource)
       setStatus(type === 'error' ? msg('text.89c4766afc85') : type === 'closed' ? msg('text.1f0ac6953e04') : message, type === 'ready')
@@ -125,11 +127,16 @@ function enterDirectory(path: string) {
   changeDirectory(path)
   terminal?.focus()
 }
+function injectRootPassword() {
+  if (!connected.value || props.active === false) return
+  connection?.injectRootPassword()
+  terminal?.focus()
+}
 function clear() {
   terminal?.clear()
   terminal?.focus()
 }
-defineExpose({ sendCommand, fillCommand, getRecentOutput, enterDirectory, clear, reconnect: connect })
+defineExpose({ sendCommand, fillCommand, injectRootPassword, getRecentOutput, enterDirectory, clear, reconnect: connect })
 onMounted(() => {
   terminal = new Terminal({
     cursorBlink: true,

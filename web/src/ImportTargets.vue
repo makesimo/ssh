@@ -48,8 +48,6 @@ defineExpose({show})
      <template v-if="row.selected&&!row.duplicate&&!row.blocked">
       <p class="hint">{{ t('feature.previewIssues') }}</p>
       <div class="import-fields"><label>{{ t('feature.name') }}<input v-model="row.input.name" required /></label><label>{{ t('feature.host') }}<input v-model="row.input.host" required @input="row.confirmed=false" /></label><label>{{ t('feature.port') }}<input v-model.number="row.input.port" type="number" min="1" max="65535" required @input="row.confirmed=false" /></label></div>
-      <label>{{ t('target.slug') }}<input v-model.trim="row.input.slug" maxlength="24" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,23}" placeholder="singapore-119" :aria-describedby="'import-slug-hint-'+index" /></label>
-      <p :id="'import-slug-hint-'+index" class="hint">{{ t('target.slugHint') }}</p>
       <p v-if="row.identity_file" class="hint">{{ t('feature.identityHint',[row.identity_file]) }}</p>
       <div v-for="(login,i) in accounts(row)" :key="i" class="import-fields">
        <label>{{ t('feature.user') }}<input v-model="login.user" required /></label>

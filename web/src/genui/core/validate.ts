@@ -22,6 +22,33 @@ import { defineClass } from "./define-class";
 export const COMPONENT_SPECS: ReadonlyMap<string, ComponentSpec> = new Map(Object.entries(COMPONENTS));
 export const ACTION_SPECS: ReadonlyMap<string, ComponentSpec> = new Map(Object.entries(ACTIONS));
 
+/**
+ * Tolerates variadic component children like `Stack(a, b, c)` or `Card("Title", a, b)`
+ * when a model omits the outer `[...]` around a `nodes` parameter.
+ */
+export function normalizeCatalogPositionalArgs(
+  args: readonly Expr[],
+  named: readonly { readonly name: string }[],
+  spec: ComponentSpec,
+): readonly Expr[] {
+  const nodesIndex = spec.params.findIndex((p) => p.kind === "nodes");
+  if (nodesIndex < 0 || args.length <= nodesIndex + 1) return args;
+  if (named.some((a) => a.name === spec.params[nodesIndex].name)) return args;
+  const firstNodeArg = args[nodesIndex];
+  if (firstNodeArg.type === "list") return args;
+  const isComponentCall = (e: Expr) => e.type === "call" && COMPONENT_SPECS.has(e.name);
+  const variadic =
+    args.length > spec.params.length ||
+    (isComponentCall(firstNodeArg) && args.slice(nodesIndex + 1).every(isComponentCall));
+  if (!variadic) return args;
+  const wrapped: Expr = {
+    type: "list",
+    items: args.slice(nodesIndex),
+    pos: firstNodeArg.pos,
+  };
+  return [...args.slice(0, nodesIndex), wrapped];
+}
+
 type MethodName = (typeof METHODS)[keyof typeof METHODS][number];
 
 /** Methods whose single argument is an arrow `(item, index?) => ...`. */
@@ -644,9 +671,10 @@ const Validator = defineClass(
       for (const arg of expr.args.filter(isSpread)) {
         this.diagnostics.report(arg.pos, `\`...\` cannot spread into ${expr.name}; pass the list or object itself`);
       }
-      const slots: (Expr | undefined)[] = spec.params.map((_, index) => expr.args[index]);
-      if (expr.args.length > spec.params.length) {
-        this.diagnostics.report(expr.args[spec.params.length].pos, `too many arguments: ${sig}`);
+      const posArgs = normalizeCatalogPositionalArgs(expr.args, expr.named, spec);
+      const slots: (Expr | undefined)[] = spec.params.map((_, index) => posArgs[index]);
+      if (posArgs.length > spec.params.length) {
+        this.diagnostics.report(posArgs[spec.params.length].pos, `too many arguments: ${sig}`);
       }
       for (const arg of expr.named) {
         const index = spec.params.findIndex((param) => param.name === arg.name);

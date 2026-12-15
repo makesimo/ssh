@@ -3,12 +3,14 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -338,7 +340,7 @@ func dialSSHConn(ctx context.Context, conn net.Conn, address, user string, auth 
 		User: user,
 		Auth: []ssh.AuthMethod{auth},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			if ssh.FingerprintSHA256(key) != fingerprint {
+			if fingerprint != "" && ssh.FingerprintSHA256(key) != fingerprint {
 				return fmt.Errorf("目标 SSH 主机指纹不匹配")
 			}
 			return nil
@@ -376,6 +378,199 @@ func (s *Store) CheckTarget(ctx context.Context, id string) error {
 		return err
 	}
 	return client.Close()
+}
+
+// DraftTestInput 描述连接编辑器中尚未保存（或已部分修改）的目标连接测试参数。
+type DraftTestInput struct {
+	TargetID            string `json:"target_id"`
+	LoginID             string `json:"login_id"`
+	Host                string `json:"host"`
+	Port                int    `json:"port"`
+	JumpTargetID        string `json:"jump_target_id"`
+	TunnelID            string `json:"tunnel_id"`
+	HostFingerprint     string `json:"host_fingerprint"`
+	User                string `json:"user"`
+	AuthType            string `json:"auth_type"`
+	CredentialTargetID  string `json:"credential_target_id"`
+	CredentialLoginID   string `json:"credential_login_id"`
+	TargetPassword      string `json:"target_password"`
+	TargetPrivateKey    string `json:"target_private_key"`
+	TargetKeyPassphrase string `json:"target_key_passphrase"`
+}
+
+func (s *Store) draftAuthMethod(ctx context.Context, in DraftTestInput) (ssh.AuthMethod, error) {
+	if strings.TrimSpace(in.CredentialTargetID) != "" {
+		sec, err := s.resolveReferencedSecret(ctx, in.CredentialTargetID, in.CredentialLoginID)
+		if err != nil {
+			return nil, err
+		}
+		if sec.AuthType == "password" {
+			if sec.Password == "" {
+				return nil, fmt.Errorf("所引用的来源机器密码无效")
+			}
+			return ssh.Password(sec.Password), nil
+		}
+		signer, err := parseTargetKey(sec.PrivateKey, sec.Passphrase)
+		if err != nil {
+			return nil, err
+		}
+		return ssh.PublicKeys(signer), nil
+	}
+	kind := authType(in.AuthType)
+	var saved *loginSecret
+	loadSaved := func() (*loginSecret, error) {
+		if saved != nil {
+			return saved, nil
+		}
+		if strings.TrimSpace(in.TargetID) == "" {
+			return nil, nil
+		}
+		rec, err := s.getRaw(ctx, "id", strings.TrimSpace(in.TargetID))
+		if err != nil {
+			return nil, err
+		}
+		sec, err := s.resolveLoginSecret(ctx, rec, strings.TrimSpace(in.LoginID))
+		if err != nil {
+			return nil, nil
+		}
+		copySec := sec
+		saved = &copySec
+		return saved, nil
+	}
+
+	switch kind {
+	case "password":
+		password := in.TargetPassword
+		if password == "" {
+			sec, err := loadSaved()
+			if err != nil {
+				return nil, err
+			}
+			if sec != nil && sec.AuthType == "password" {
+				password = sec.Password
+			}
+		}
+		if password == "" {
+			return nil, fmt.Errorf("请填写目标密码")
+		}
+		return ssh.Password(password), nil
+	case "private_key":
+		privateKey := strings.TrimSpace(in.TargetPrivateKey)
+		passphrase := in.TargetKeyPassphrase
+		if privateKey == "" {
+			sec, err := loadSaved()
+			if err != nil {
+				return nil, err
+			}
+			if sec != nil && sec.AuthType == "private_key" {
+				privateKey = sec.PrivateKey
+				if passphrase == "" {
+					passphrase = sec.Passphrase
+				}
+			}
+		}
+		if privateKey == "" {
+			return nil, fmt.Errorf("请填写目标私钥")
+		}
+		signer, err := parseTargetKey(privateKey, passphrase)
+		if err != nil {
+			return nil, err
+		}
+		return ssh.PublicKeys(signer), nil
+	default:
+		return nil, fmt.Errorf("不支持的目标认证方式")
+	}
+}
+
+// CheckTargetDraft 测试编辑器中的草稿连接配置（无需先保存），成功时返回探测到的主机指纹。
+func (s *Store) CheckTargetDraft(ctx context.Context, in DraftTestInput) (string, error) {
+	in.Host = strings.TrimSpace(in.Host)
+	in.User = strings.TrimSpace(in.User)
+	in.JumpTargetID = strings.TrimSpace(in.JumpTargetID)
+	in.TunnelID = strings.TrimSpace(in.TunnelID)
+	in.HostFingerprint = strings.TrimSpace(in.HostFingerprint)
+	if in.Host == "" || strings.ContainsAny(in.Host, " \t\r\n/[]") || in.Port < 1 || in.Port > 65535 {
+		return "", fmt.Errorf("请填写有效的主机和端口")
+	}
+	if in.User == "" {
+		return "", fmt.Errorf("请填写目标用户名")
+	}
+	if in.TunnelID != "" && in.JumpTargetID != "" {
+		return "", fmt.Errorf("反连通道和中转连接不能同时指定")
+	}
+	if in.JumpTargetID != "" && !identifier.MatchString(in.JumpTargetID) {
+		return "", fmt.Errorf("所选中转连接无效")
+	}
+	if in.TunnelID != "" && !identifier.MatchString(in.TunnelID) {
+		return "", fmt.Errorf("所选反连通道无效")
+	}
+	if in.HostFingerprint != "" {
+		fp, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(in.HostFingerprint, "SHA256:"))
+		if !strings.HasPrefix(in.HostFingerprint, "SHA256:") || err != nil || len(fp) != 32 {
+			return "", fmt.Errorf("目标主机指纹格式无效，应为 SHA256:...")
+		}
+	}
+	auth, err := s.draftAuthMethod(ctx, in)
+	if err != nil {
+		return "", err
+	}
+
+	address := net.JoinHostPort(in.Host, strconv.Itoa(in.Port))
+	var conn net.Conn
+	var cleanup func()
+	if in.TunnelID != "" {
+		conn, err = s.dialTunnelTCP(ctx, in.TunnelID, address)
+		if err != nil {
+			return "", err
+		}
+	} else if in.JumpTargetID != "" {
+		jumpClient, closeJump, jerr := s.dialJumpChain(ctx, strings.TrimSpace(in.TargetID), in.JumpTargetID)
+		if jerr != nil {
+			return "", jerr
+		}
+		conn, err = dialOverSSH(ctx, jumpClient, address)
+		if err != nil {
+			closeJump()
+			return "", err
+		}
+		cleanup = closeJump
+	} else {
+		dialer := net.Dialer{Timeout: handshakeTimeout}
+		conn, err = dialer.DialContext(ctx, "tcp", address)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	var observedFP string
+	config := &ssh.ClientConfig{
+		User: in.User,
+		Auth: []ssh.AuthMethod{auth},
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			observedFP = ssh.FingerprintSHA256(key)
+			if in.HostFingerprint != "" && observedFP != in.HostFingerprint {
+				return fmt.Errorf("目标 SSH 主机指纹不匹配")
+			}
+			return nil
+		},
+	}
+	clientConn, channels, requests, err := ssh.NewClientConn(conn, address, config)
+	if err != nil {
+		conn.Close()
+		if cleanup != nil {
+			cleanup()
+		}
+		return "", err
+	}
+	client := ssh.NewClient(clientConn, channels, requests)
+	_ = client.Close()
+	if cleanup != nil {
+		cleanup()
+	}
+	return observedFP, nil
 }
 
 func bridge(incoming ssh.NewChannel, client *ssh.Client) {

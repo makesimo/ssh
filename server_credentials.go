@@ -21,14 +21,9 @@ func (web *Web) serverCredentials(w http.ResponseWriter, r *http.Request) {
 		if login.ID != r.PathValue("login") {
 			continue
 		}
-		secrets, err := web.store.savedSecrets(target)
+		secret, err := web.store.resolveLoginSecret(r.Context(), target, login.ID)
 		if err != nil {
 			apiError(w, 500, "读取服务器凭证失败")
-			return
-		}
-		secret, ok := secrets.Logins[login.ID]
-		if !ok {
-			apiError(w, 404, "服务器凭证不存在")
 			return
 		}
 		web.store.logEvent(target.ID, sourceIP(r), "管理员读取服务器原始凭证："+login.User)

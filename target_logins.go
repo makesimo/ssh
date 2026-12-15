@@ -15,9 +15,11 @@ import (
 
 // 每台机器可以保存多个登录账号，中转凭证通过 LoginID 明确绑定目标账号。
 type TargetLogin struct {
-	ID       string `json:"id"`
-	User     string `json:"user"`
-	AuthType string `json:"auth_type"`
+	ID                 string `json:"id"`
+	User               string `json:"user"`
+	AuthType           string `json:"auth_type"`
+	CredentialTargetID string `json:"credential_target_id,omitempty"`
+	CredentialLoginID  string `json:"credential_login_id,omitempty"`
 }
 type TargetRelay struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
@@ -56,8 +58,9 @@ type loginSecret struct {
 	Passphrase string `json:"passphrase,omitempty"`
 }
 type targetSecrets struct {
-	Logins map[string]loginSecret `json:"logins"`
-	Relays map[string][]byte      `json:"relays"`
+	Logins       map[string]loginSecret `json:"logins"`
+	Relays       map[string][]byte      `json:"relays"`
+	RootPassword string                 `json:"root_password,omitempty"`
 }
 
 func newTargetID() string { return "ssh-" + uuid.NewString() }
@@ -136,7 +139,7 @@ func (s *Store) savedSecrets(old record) (targetSecrets, error) {
 	return result, nil
 }
 
-func (s *Store) prepareLogins(in *PutInput, old record, result *PutResult) ([]byte, []byte, error) {
+func (s *Store) prepareLogins(ctx context.Context, in *PutInput, old record, result *PutResult) ([]byte, []byte, error) {
 	saved, err := s.savedSecrets(old)
 	if err != nil {
 		return nil, nil, err
@@ -195,6 +198,33 @@ func (s *Store) prepareLogins(in *PutInput, old record, result *PutResult) ([]by
 			return nil, nil, fmt.Errorf("目标账号名称和编号不能重复")
 		}
 		users[input.User] = true
+		input.CredentialTargetID = strings.TrimSpace(input.CredentialTargetID)
+		input.CredentialLoginID = strings.TrimSpace(input.CredentialLoginID)
+		if input.CredentialTargetID != "" {
+			if input.TargetPassword != "" || input.TargetPrivateKey != "" || input.TargetKeyPassphrase != "" {
+				return nil, nil, fmt.Errorf("引用其他机器凭证时不能同时填写密码或私钥")
+			}
+			if input.CredentialTargetID == in.ID {
+				return nil, nil, fmt.Errorf("不能引用当前机器自身的登录凭证")
+			}
+			src, err := s.getRaw(ctx, "id", input.CredentialTargetID)
+			if err != nil {
+				return nil, nil, fail(400, "所引用的凭证来源机器不存在")
+			}
+			srcLogin, ok := findTargetLogin(src.Target, input.CredentialLoginID)
+			if !ok {
+				return nil, nil, fail(400, "所引用的来源机器账号不存在")
+			}
+			if srcLogin.CredentialTargetID != "" {
+				return nil, nil, fail(400, "不能链式引用其他机器的登录凭证，请选择使用独立凭证的机器账号")
+			}
+			input.CredentialLoginID = srcLogin.ID
+			input.AuthType = authType(srcLogin.AuthType)
+			in.Logins = append(in.Logins, input.TargetLogin)
+			next.Logins[input.ID] = loginSecret{AuthType: input.AuthType}
+			continue
+		}
+		input.CredentialLoginID = ""
 		previous, exists := saved.Logins[input.ID]
 		if input.AuthType == "" && exists {
 			input.AuthType = previous.AuthType
@@ -301,6 +331,31 @@ func (s *Store) prepareLogins(in *PutInput, old record, result *PutResult) ([]by
 			result.RelayPassword = credential.Password
 		}
 	}
+	if in.RootPasswordMode == "" {
+		if in.RootPassword != "" {
+			in.RootPasswordMode = "custom"
+		} else if old.RootPasswordMode != "" {
+			in.RootPasswordMode = old.RootPasswordMode
+		} else {
+			in.RootPasswordMode = "same_as_login"
+		}
+	}
+	switch in.RootPasswordMode {
+	case "same_as_login":
+		next.RootPassword = ""
+		in.HasRootPassword = false
+	case "custom":
+		next.RootPassword = in.RootPassword
+		if next.RootPassword == "" {
+			next.RootPassword = saved.RootPassword
+		}
+		if next.RootPassword == "" {
+			return nil, nil, fmt.Errorf("请填写独立的 root 密码")
+		}
+		in.HasRootPassword = true
+	default:
+		return nil, nil, fmt.Errorf("root 密码模式无效")
+	}
 	plain, err := json.Marshal(next)
 	if err != nil {
 		return nil, nil, err
@@ -328,4 +383,108 @@ func (s *Store) relayRecord(ctx context.Context, username string) (record, error
 
 func (r TargetRelay) Active() bool {
 	return r.Enabled && (r.ExpiresAt == nil || time.Now().Before(*r.ExpiresAt))
+}
+
+func targetLoginsList(t Target) []TargetLogin {
+	if len(t.Logins) > 0 {
+		return t.Logins
+	}
+	return []TargetLogin{{ID: "default", User: t.User, AuthType: authType(t.AuthType)}}
+}
+
+func findTargetLogin(t Target, loginID string) (TargetLogin, bool) {
+	logins := targetLoginsList(t)
+	if loginID == "" {
+		loginID = t.DefaultLoginID
+	}
+	if loginID == "" {
+		loginID = logins[0].ID
+	}
+	for _, login := range logins {
+		if login.ID == loginID {
+			return login, true
+		}
+	}
+	return TargetLogin{}, false
+}
+
+func (s *Store) resolveReferencedSecret(ctx context.Context, targetID, loginID string) (loginSecret, error) {
+	src, err := s.getRaw(ctx, "id", strings.TrimSpace(targetID))
+	if err != nil {
+		return loginSecret{}, fmt.Errorf("所引用的凭证来源机器不存在")
+	}
+	srcLogin, ok := findTargetLogin(src.Target, strings.TrimSpace(loginID))
+	if !ok {
+		return loginSecret{}, fmt.Errorf("所引用的来源机器账号不存在")
+	}
+	if srcLogin.CredentialTargetID != "" {
+		return loginSecret{}, fmt.Errorf("不能链式引用其他机器的登录凭证")
+	}
+	secrets, err := s.savedSecrets(src)
+	if err != nil {
+		return loginSecret{}, err
+	}
+	secret, ok := secrets.Logins[srcLogin.ID]
+	if !ok {
+		return loginSecret{}, fmt.Errorf("所引用的来源机器凭证无效")
+	}
+	return secret, nil
+}
+
+func (s *Store) resolveLoginSecret(ctx context.Context, r record, loginID string) (loginSecret, error) {
+	if len(r.Logins) > 0 {
+		login, ok := findTargetLogin(r.Target, loginID)
+		if !ok {
+			return loginSecret{}, fmt.Errorf("目标账号凭证无效")
+		}
+		if login.CredentialTargetID != "" {
+			return s.resolveReferencedSecret(ctx, login.CredentialTargetID, login.CredentialLoginID)
+		}
+		secrets, err := s.savedSecrets(r)
+		if err != nil {
+			return loginSecret{}, err
+		}
+		secret, ok := secrets.Logins[login.ID]
+		if !ok || secret.AuthType != login.AuthType {
+			return loginSecret{}, fmt.Errorf("目标账号凭证无效")
+		}
+		return secret, nil
+	}
+	secrets, err := s.savedSecrets(r)
+	if err != nil {
+		return loginSecret{}, err
+	}
+	secret, ok := secrets.Logins["default"]
+	if !ok {
+		return loginSecret{}, fmt.Errorf("目标账号凭证无效")
+	}
+	return secret, nil
+}
+
+func (s *Store) resolveRootPassword(ctx context.Context, targetID, loginID string) (string, error) {
+	if s.MasterPasswordStatus().Locked {
+		return "", fmt.Errorf("请先解锁凭证")
+	}
+	r, err := s.get(ctx, "id", targetID)
+	if err != nil {
+		return "", fmt.Errorf("目标不存在")
+	}
+	if r.RootPasswordMode == "custom" {
+		secrets, err := s.savedSecrets(r)
+		if err != nil {
+			return "", err
+		}
+		if secrets.RootPassword == "" {
+			return "", fmt.Errorf("未配置独立的 root 密码")
+		}
+		return secrets.RootPassword, nil
+	}
+	secret, err := s.resolveLoginSecret(ctx, r, loginID)
+	if err != nil {
+		return "", err
+	}
+	if secret.AuthType == "password" && secret.Password != "" {
+		return secret.Password, nil
+	}
+	return "", fmt.Errorf("当前登录账号未使用密码认证，请先在机器配置中单独设置 root 密码")
 }

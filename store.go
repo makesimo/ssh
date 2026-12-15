@@ -43,8 +43,11 @@ type Target struct {
 	RelayUser       string        `json:"relay_user"`
 	AllowedSources  []string      `json:"allowed_sources"`
 	SourceMode      string        `json:"source_mode"`
-	Enabled         bool          `json:"enabled"`
-	Revision        int64         `json:"revision"`
+	Enabled          bool          `json:"enabled"`
+	RootPasswordMode string        `json:"root_password_mode,omitempty"`
+	HasRootPassword  bool          `json:"has_root_password,omitempty"`
+	Revision         int64         `json:"revision"`
+	Seq              int64         `json:"seq,omitempty"`
 }
 
 // PutInput 更新时认证材料留空表示保留；替换私钥时必须同时提供该私钥的口令。
@@ -56,6 +59,7 @@ type PutInput struct {
 	TargetPassword      string             `json:"target_password"`
 	TargetPrivateKey    string             `json:"target_private_key"`
 	TargetKeyPassphrase string             `json:"target_key_passphrase"`
+	RootPassword        string             `json:"root_password,omitempty"`
 	RelayPassword       string             `json:"relay_password"`
 }
 
@@ -217,10 +221,6 @@ CREATE TABLE IF NOT EXISTS events (
 		db.Close()
 		return nil, err
 	}
-	if err := s.migrateAccessTokens(); err != nil {
-		db.Close()
-		return nil, err
-	}
 	if err := s.migrateShortcuts(); err != nil {
 		db.Close()
 		return nil, err
@@ -306,7 +306,7 @@ func validate(t Target) error {
 	if t.Port < 1 || t.Port > 65535 {
 		return fmt.Errorf("端口必须在 1～65535 之间")
 	}
-	if t.Enabled || t.HostFingerprint != "" {
+	if t.HostFingerprint != "" {
 		fp, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(t.HostFingerprint, "SHA256:"))
 		if !strings.HasPrefix(t.HostFingerprint, "SHA256:") || err != nil || len(fp) != 32 {
 			return fmt.Errorf("必须填写目标主机的 SHA256 SSH 指纹")
@@ -325,6 +325,9 @@ func validate(t Target) error {
 				return fmt.Errorf("仅内网模式只能填写私有或回环网段")
 			}
 		}
+	}
+	if t.RootPasswordMode != "" && t.RootPasswordMode != "same_as_login" && t.RootPasswordMode != "custom" {
+		return fmt.Errorf("root 密码模式无效")
 	}
 	return nil
 }
@@ -359,14 +362,16 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 	if !creating && in.Revision != 0 && in.Revision != old.Revision {
 		return result, fail(409, "配置已被修改，请刷新后重试")
 	}
+	in.RootPasswordMode = strings.TrimSpace(in.RootPasswordMode)
 	password, hash := old.password, old.hash
-	grouped := in.LoginInputs != nil || in.RelayInputs != nil || len(old.Logins) > 0
+	grouped := in.LoginInputs != nil || in.RelayInputs != nil || len(old.Logins) > 0 || in.RootPasswordMode == "custom" || in.RootPassword != ""
 	if grouped {
-		password, hash, err = s.prepareLogins(&in, old, &result)
+		password, hash, err = s.prepareLogins(ctx, &in, old, &result)
 		if err != nil {
 			return PutResult{}, err
 		}
 	} else {
+		in.HasRootPassword = false
 		if in.RelayUser == "" {
 			in.RelayUser = old.RelayUser
 			if in.RelayUser == "" {
@@ -463,6 +468,57 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 				return PutResult{}, err
 			}
 			nextID = hop.JumpTargetID
+		}
+	}
+	// 在同一个事务内校验跨机器登录凭证引用，防止并发删除或链式引用。
+	for _, login := range in.Logins {
+		if login.CredentialTargetID == "" {
+			continue
+		}
+		var srcConfig string
+		err = tx.QueryRowContext(ctx, `SELECT config FROM targets WHERE id=?`, login.CredentialTargetID).Scan(&srcConfig)
+		if errors.Is(err, sql.ErrNoRows) {
+			return PutResult{}, fail(400, "所引用的凭证来源机器不存在")
+		}
+		if err != nil {
+			return PutResult{}, err
+		}
+		var src Target
+		if err = json.Unmarshal([]byte(srcConfig), &src); err != nil {
+			return PutResult{}, err
+		}
+		srcLogin, ok := findTargetLogin(src, login.CredentialLoginID)
+		if !ok {
+			return PutResult{}, fail(400, "所引用的来源机器账号不存在")
+		}
+		if srcLogin.CredentialTargetID != "" {
+			return PutResult{}, fail(400, "不能链式引用其他机器的登录凭证，请选择使用独立凭证的机器账号")
+		}
+	}
+	if !creating {
+		refRows, qErr := tx.QueryContext(ctx, `SELECT DISTINCT COALESCE(json_extract(l.value,'$.credential_login_id'),'') FROM targets t, json_each(t.config,'$.logins') l WHERE t.id<>? AND json_extract(l.value,'$.credential_target_id')=?`, in.ID, in.ID)
+		if qErr != nil {
+			return PutResult{}, qErr
+		}
+		var refLogins []string
+		for refRows.Next() {
+			var lid string
+			if qErr = refRows.Scan(&lid); qErr != nil {
+				refRows.Close()
+				return PutResult{}, qErr
+			}
+			refLogins = append(refLogins, lid)
+		}
+		qErr = refRows.Err()
+		refRows.Close()
+		if qErr != nil {
+			return PutResult{}, qErr
+		}
+		for _, lid := range refLogins {
+			cur, ok := findTargetLogin(in.Target, lid)
+			if !ok || cur.CredentialTargetID != "" {
+				return PutResult{}, fail(409, "该机器的登录凭证正被其他机器引用，不能删除该账号或改为引用其他机器")
+			}
 		}
 	}
 	if creating {
@@ -605,6 +661,12 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	}
 	if referenced {
 		return fail(409, "该连接正被其他机器用作中转连接，请先解除引用")
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM targets WHERE id<>? AND EXISTS(SELECT 1 FROM json_each(config,'$.logins') WHERE json_extract(value,'$.credential_target_id')=?))`, id, id).Scan(&referenced); err != nil {
+		return err
+	}
+	if referenced {
+		return fail(409, "该机器的登录凭证正被其他机器引用，请先解除引用")
 	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM targets WHERE id=?`, id)
 	if err != nil {

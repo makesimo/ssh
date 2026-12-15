@@ -684,6 +684,7 @@ function openLocalNote() {
     saving: false,
     subscription: model.onDidChangeContent(() => revision.value++),
   }
+  textPreviewPaths.add(doc.path)
   documents.value = [doc, ...documents.value]
   activate(doc)
   void refreshDocument(doc)
@@ -763,6 +764,7 @@ async function open(entry: FileEntry, options: { background?: boolean; restoring
         saving: false,
       }
       documents.value = [...documents.value, doc]
+      if (textPreviewExtensions.test(data.path)) textPreviewPaths.add(data.path)
       if (!options.background && requestedPath === entry.path) activate(doc)
       revision.value++
     } catch (e) {
@@ -829,6 +831,7 @@ async function save(doc = active.value, overwrite = false): Promise<boolean> {
 function disposeDoc(doc: Document) {
   const index = documents.value.indexOf(doc)
   documents.value = documents.value.filter((d) => d !== doc)
+  textPreviewPaths.delete(doc.path)
   if (activePath.value === doc.path) {
     editor?.setModel(null)
     activePath.value = ''

@@ -8,6 +8,11 @@ type defaultAIShortcut struct {
 
 var defaultAIShortcuts = []defaultAIShortcut{
 	{
+		name:     "写笔记",
+		category: "笔记",
+		prompt:   "把上面内容整理后与原笔记合并",
+	},
+	{
 		name:     "安全体检",
 		category: "安全",
 		prompt:   "对当前机器做一次只读安全巡检：检查 SSH 登录策略、~/.ssh 与 authorized_keys 权限、非回环监听端口、待处理安全更新与异常进程，按风险高低给出结论和建议。",
@@ -76,6 +81,23 @@ func (s *Store) seedDefaultShortcuts() error {
 			if err != nil {
 				return err
 			}
+		}
+	}
+
+	aiNoteRes, err := tx.Exec("INSERT INTO settings(name,value) VALUES('default_ai_shortcuts_v2','1') ON CONFLICT(name) DO NOTHING")
+	if err != nil {
+		return err
+	}
+	if n, err := aiNoteRes.RowsAffected(); err != nil {
+		return err
+	} else if n > 0 {
+		noteItem := defaultAIShortcuts[0]
+		_, err = tx.Exec(
+			"INSERT INTO shortcuts(id,name,command,target_id,kind,category) SELECT lower(hex(randomblob(16))),?,?,'*','ai_prompt',? WHERE NOT EXISTS (SELECT 1 FROM shortcuts WHERE name=? AND target_id='*' AND kind='ai_prompt')",
+			noteItem.name, noteItem.prompt, noteItem.category, noteItem.name,
+		)
+		if err != nil {
+			return err
 		}
 	}
 	return tx.Commit()

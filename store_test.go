@@ -149,7 +149,7 @@ func TestStoreValidationAndAuthentication(t *testing.T) {
 		func(i *PutInput) { i.AllowedSources = nil },
 		func(i *PutInput) { i.AllowedSources = []string{"错误"} },
 		func(i *PutInput) { i.RelayPassword = "短密码" },
-		func(i *PutInput) { i.HostFingerprint = "" },
+		func(i *PutInput) { i.HostFingerprint = "SHA256:invalid" },
 		func(i *PutInput) { i.Port = -1 },
 	} {
 		bad := in

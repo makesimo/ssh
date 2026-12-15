@@ -1,7 +1,7 @@
 import { errorMessage, localizeReply } from './i18n'
 import { native } from './desktop'
 
-export interface TargetLogin { id: string; user: string; auth_type: 'password' | 'private_key' }
+export interface TargetLogin { id: string; user: string; auth_type: 'password' | 'private_key'; credential_target_id?: string; credential_login_id?: string }
 export interface TargetRelay { expires_at?: string | null; id: string; username: string; login_id: string; enabled: boolean }
 export interface RelayCredential { id: string; username: string; login_id: string; password: string }
 export interface PutResult { target?: Target; id: string; relay_user: string; relay_password: string; credentials?: RelayCredential[] }
@@ -27,10 +27,13 @@ export interface Target {
   allowed_sources: string[]
   source_mode: string
   enabled: boolean
+  root_password_mode?: 'same_as_login' | 'custom'
+  has_root_password?: boolean
   revision: number
+  seq?: number
 }
 
-export type TargetOption = Pick<Target, 'id' | 'name' | 'host' | 'tags' | 'enabled' | 'jump_target_id' | 'tunnel_id'>
+export type TargetOption = Pick<Target, 'id' | 'name' | 'host' | 'tags' | 'enabled' | 'jump_target_id' | 'tunnel_id' | 'default_login_id' | 'logins'>
 
 export interface Event {
   id: number

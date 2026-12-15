@@ -834,10 +834,10 @@ defineExpose({ close, refresh })
               autocomplete="off"
             />
             <button type="button" @click="showToken = !showToken">
-              {{ display(showToken ? t('token.hideToken') : t('token.showToken')) }}
+              {{ display(showToken ? t('tunnel.hideToken') : t('tunnel.showToken')) }}
             </button>
             <button type="button" @click="copyValue(revealedToken, 'tunnel.tokenCopied')">
-              {{ t('token.copyToken') }}
+              {{ t('tunnel.copyToken') }}
             </button>
             <button type="button" :disabled="!!busy" @click="rotateToken(selectedItem)">
               {{ t('tunnel.rotateToken') }}

@@ -297,7 +297,7 @@ func diagnoseSSHConn(ctx context.Context, j *diagnosticJob, conn net.Conn, addre
 	config := &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		hostSeen = true
 		j.step("ssh", "passed", "ok", start)
-		matched = ssh.FingerprintSHA256(key) == fingerprint
+		matched = fingerprint == "" || ssh.FingerprintSHA256(key) == fingerprint
 		if !matched {
 			j.step("fingerprint", "failed", "fingerprint_mismatch", start)
 			return fmt.Errorf("主机指纹不匹配")

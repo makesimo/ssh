@@ -114,6 +114,11 @@ func (s *Store) migrateAI() error {
  thinking TEXT NOT NULL DEFAULT 'medium',
  mode TEXT NOT NULL DEFAULT 'readonly',
  genui_enabled INTEGER NOT NULL DEFAULT 1,
+ input_tokens INTEGER NOT NULL DEFAULT 0,
+ output_tokens INTEGER NOT NULL DEFAULT 0,
+ total_tokens INTEGER NOT NULL DEFAULT 0,
+ context_tokens INTEGER NOT NULL DEFAULT 0,
+ context_summary TEXT NOT NULL DEFAULT '',
  created_at TEXT NOT NULL,
  updated_at TEXT NOT NULL
 );
@@ -143,7 +148,7 @@ CREATE TRIGGER IF NOT EXISTS delete_ai_session_messages AFTER DELETE ON ai_sessi
 	if err != nil {
 		return err
 	}
-	hasGenUI := false
+	hasGenUI, hasInputTokens, hasOutputTokens, hasTotalTokens, hasContextTokens, hasContextSummary := false, false, false, false, false, false
 	for sessRows.Next() {
 		var cid, notnull, pk int
 		var name, colType string
@@ -152,8 +157,19 @@ CREATE TRIGGER IF NOT EXISTS delete_ai_session_messages AFTER DELETE ON ai_sessi
 			sessRows.Close()
 			return err
 		}
-		if name == "genui_enabled" {
+		switch name {
+		case "genui_enabled":
 			hasGenUI = true
+		case "input_tokens":
+			hasInputTokens = true
+		case "output_tokens":
+			hasOutputTokens = true
+		case "total_tokens":
+			hasTotalTokens = true
+		case "context_tokens":
+			hasContextTokens = true
+		case "context_summary":
+			hasContextSummary = true
 		}
 	}
 	err = sessRows.Err()
@@ -163,6 +179,31 @@ CREATE TRIGGER IF NOT EXISTS delete_ai_session_messages AFTER DELETE ON ai_sessi
 	}
 	if !hasGenUI {
 		if _, err = s.db.Exec(`ALTER TABLE ai_sessions ADD COLUMN genui_enabled INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return err
+		}
+	}
+	if !hasInputTokens {
+		if _, err = s.db.Exec(`ALTER TABLE ai_sessions ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !hasOutputTokens {
+		if _, err = s.db.Exec(`ALTER TABLE ai_sessions ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !hasTotalTokens {
+		if _, err = s.db.Exec(`ALTER TABLE ai_sessions ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !hasContextTokens {
+		if _, err = s.db.Exec(`ALTER TABLE ai_sessions ADD COLUMN context_tokens INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !hasContextSummary {
+		if _, err = s.db.Exec(`ALTER TABLE ai_sessions ADD COLUMN context_summary TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}

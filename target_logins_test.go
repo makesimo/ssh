@@ -310,3 +310,117 @@ func TestLegacyTargetBecomesMultipleLogins(t *testing.T) {
 		t.Fatal("迁移后中转认证失败")
 	}
 }
+
+func TestSharedCredentialReferenceAndGuardrails(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	// 1. 创建目标 B，引用目标 A 的登录凭证，同时保持 root 密码与登录密码一致。
+	refInput := testInput(t)
+	refInput.ID = "ref-target-b"
+	refInput.Name = "引用凭证目标 B"
+	refInput.Host = f.input.Host
+	refInput.Port = f.input.Port
+	refInput.HostFingerprint = f.input.HostFingerprint
+	refInput.User = f.input.User
+	refInput.TargetPassword = ""
+	refInput.LoginInputs = []TargetLoginInput{{
+		TargetLogin: TargetLogin{
+			ID:                 "shared-login",
+			User:               f.input.User,
+			CredentialTargetID: f.input.ID,
+		},
+	}}
+	refInput.RelayInputs = []TargetRelayInput{{
+		TargetRelay: TargetRelay{ID: "relay-b", LoginID: "shared-login", Enabled: true},
+	}}
+	if _, err := f.store.PutTarget(ctx, refInput); err != nil {
+		t.Fatalf("保存引用凭证目标失败：%v", err)
+	}
+
+	// 2. 引用目标认证、草稿测试和 root 密码回退均应成功。
+	if err := f.store.CheckTarget(ctx, refInput.ID); err != nil {
+		t.Fatalf("引用凭证认证失败：%v", err)
+	}
+	if _, err := f.store.draftAuthMethod(ctx, DraftTestInput{
+		User:               f.input.User,
+		CredentialTargetID: f.input.ID,
+		CredentialLoginID:  "default",
+	}); err != nil {
+		t.Fatalf("引用凭证草稿测试失败：%v", err)
+	}
+	pw, err := f.store.resolveRootPassword(ctx, refInput.ID, "")
+	if err != nil || pw != f.input.TargetPassword {
+		t.Fatalf("引用凭证 root 密码回退失败：%q %v", pw, err)
+	}
+
+	// 3. 禁止链式引用（C -> B -> A）与自引用、禁止同时提交明文密码。
+	chainInput := testInput(t)
+	chainInput.ID = "chain-target-c"
+	chainInput.TargetPassword = ""
+	chainInput.LoginInputs = []TargetLoginInput{{
+		TargetLogin: TargetLogin{ID: "c-login", User: f.input.User, CredentialTargetID: refInput.ID, CredentialLoginID: "shared-login"},
+	}}
+	chainInput.RelayInputs = []TargetRelayInput{{
+		TargetRelay: TargetRelay{ID: "relay-c", LoginID: "c-login", Enabled: true},
+	}}
+	if _, err := f.store.PutTarget(ctx, chainInput); err == nil {
+		t.Fatal("链式引用未被拒绝")
+	}
+
+	selfInput := chainInput
+	selfInput.LoginInputs = []TargetLoginInput{{
+		TargetLogin: TargetLogin{ID: "c-login", User: f.input.User, CredentialTargetID: selfInput.ID},
+	}}
+	if _, err := f.store.PutTarget(ctx, selfInput); err == nil {
+		t.Fatal("自引用未被拒绝")
+	}
+
+	mixedInput := chainInput
+	mixedInput.LoginInputs = []TargetLoginInput{{
+		TargetLogin:    TargetLogin{ID: "c-login", User: f.input.User, CredentialTargetID: f.input.ID},
+		TargetPassword: "should-not-allow",
+	}}
+	if _, err := f.store.PutTarget(ctx, mixedInput); err == nil {
+		t.Fatal("同时提交引用和明文密码未被拒绝")
+	}
+
+	// 4. 来源机器被引用时不能删除，也不能删除被引用的账号；但可以修改密码并立即生效。
+	if err := f.store.Delete(ctx, f.input.ID); err == nil {
+		t.Fatal("被引用中的来源机器被误删")
+	}
+	sourceTarget, err := f.store.Get(ctx, f.input.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropLogin := PutInput{
+		Target: sourceTarget,
+		LoginInputs: []TargetLoginInput{{
+			TargetLogin:    TargetLogin{ID: "other-login", User: "other", AuthType: "password"},
+			TargetPassword: "other-password-123",
+		}},
+		RelayInputs: []TargetRelayInput{{
+			TargetRelay: TargetRelay{ID: "default", Username: sourceTarget.RelayUser, LoginID: "other-login", Enabled: true},
+		}},
+	}
+	if _, err := f.store.PutTarget(ctx, dropLogin); err == nil {
+		t.Fatal("被引用中的来源账号被误删")
+	}
+
+	rotateSource := PutInput{Target: sourceTarget, TargetPassword: "rotated-secret-password"}
+	if _, err := f.store.PutTarget(ctx, rotateSource); err != nil {
+		t.Fatalf("轮换来源机器密码失败：%v", err)
+	}
+	pw, err = f.store.resolveRootPassword(ctx, refInput.ID, "")
+	if err != nil || pw != "rotated-secret-password" {
+		t.Fatalf("轮换来源密码后引用方未立即生效：%q %v", pw, err)
+	}
+
+	// 5. 删除引用方 B 后，来源机器 A 可以正常删除。
+	if err := f.store.Delete(ctx, refInput.ID); err != nil {
+		t.Fatalf("删除引用方失败：%v", err)
+	}
+	if err := f.store.Delete(ctx, f.input.ID); err != nil {
+		t.Fatalf("解除引用后删除来源机器失败：%v", err)
+	}
+}

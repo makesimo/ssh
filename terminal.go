@@ -14,12 +14,15 @@ import (
 
 // TerminalSession 共用于浏览器和桌面；调用者负责管理员认证。
 type TerminalSession struct {
-	session *ssh.Session
-	client  *ssh.Client
-	input   io.WriteCloser
-	cancel  context.CancelFunc
-	once    sync.Once
-	untrack func()
+	store    *Store
+	targetID string
+	loginID  string
+	session  *ssh.Session
+	client   *ssh.Client
+	input    io.WriteCloser
+	cancel   context.CancelFunc
+	once     sync.Once
+	untrack  func()
 }
 
 func (s *Store) OpenTerminal(parent context.Context, id string, source net.Addr, output io.Writer, selection ...string) (*TerminalSession, error) {
@@ -89,7 +92,14 @@ func (s *Store) openTerminal(parent context.Context, id string, source net.Addr,
 		client.Close()
 		return nil, err
 	}
-	term := &TerminalSession{session: session, client: client, input: input, cancel: cancel}
+	loginID := r.loginID
+	if loginID == "" {
+		loginID = r.DefaultLoginID
+	}
+	if loginID == "" {
+		loginID = "default"
+	}
+	term := &TerminalSession{store: s, targetID: r.ID, loginID: loginID, session: session, client: client, input: input, cancel: cancel}
 	session.Stdout, session.Stderr = output, output
 	if err := session.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{ssh.ECHO: 1}); err != nil {
 		term.Close()
@@ -108,6 +118,16 @@ func (s *Store) openTerminal(parent context.Context, id string, source net.Addr,
 func (t *TerminalSession) Write(data string) error {
 	_, err := io.WriteString(t.input, data)
 	return err
+}
+func (t *TerminalSession) InjectRootPassword(ctx context.Context) error {
+	if t.store == nil {
+		return fmt.Errorf("终端未关联目标配置")
+	}
+	password, err := t.store.resolveRootPassword(ctx, t.targetID, t.loginID)
+	if err != nil {
+		return err
+	}
+	return t.Write(password + "\r")
 }
 func (t *TerminalSession) Resize(columns, rows int) error {
 	if columns < 1 || columns > 500 || rows < 1 || rows > 300 {

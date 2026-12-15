@@ -32,6 +32,13 @@ test('支持同源及同域不同端口 iframe 嵌入，并保持弹窗打开终
   await sameOriginFrame.getByLabel('管理员密码').fill(fixture.admin_password)
   await sameOriginFrame.getByRole('button', { name: '进入中转台' }).click()
   await expect(sameOriginFrame.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
+  // 在 iframe 中切换到其他菜单页后刷新宿主页面，应保持在原菜单页而不是回到第 1 页。
+  await sameOriginFrame.getByRole('button', { name: '端口映射', exact: true }).click()
+  await expect(sameOriginFrame.getByRole('heading', { name: '端口映射', exact: true })).toBeVisible()
+  await page.reload()
+  await expect(sameOriginFrame.getByRole('heading', { name: '端口映射', exact: true })).toBeVisible()
+  await sameOriginFrame.getByRole('button', { name: 'SSH 连接', exact: true }).click()
+  await expect(sameOriginFrame.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
   await page.unroute('/__iframe-host')
 
   // 2. 同域不同端口 iframe（127.0.0.1:<不同端口> 嵌入 127.0.0.1:<网关端口>）
@@ -46,7 +53,7 @@ test('支持同源及同域不同端口 iframe 嵌入，并保持弹窗打开终
     const popup = await popupPromise
     try {
       await expect(popup).toHaveURL(new RegExp(`machine=${fixture.target.id}.*window=1`))
-      await expect(popup).toHaveTitle('SSH-' + fixture.target.name + ' — WebSSH')
+      await expect(popup).toHaveTitle('H-' + fixture.target.name + ' — WebSSH')
       await expect(popup.locator('.terminal-tab.active i.online')).toBeVisible()
     } finally {
       await popup.close()
@@ -65,7 +72,7 @@ test('支持同源及同域不同端口 iframe 嵌入，并保持弹窗打开终
       await subFrame.getByRole('row').filter({ hasText: fixture.target.name }).getByRole('button', { name: '连接终端', exact: true }).click()
       const subPopup = await subPopupPromise
       try {
-        await expect(subPopup).toHaveTitle('SSH-' + fixture.target.name + ' — WebSSH')
+        await expect(subPopup).toHaveTitle('H-' + fixture.target.name + ' — WebSSH')
         await expect(subPopup.locator('.terminal-tab.active i.online')).toBeVisible()
       } finally {
         await subPopup.close()

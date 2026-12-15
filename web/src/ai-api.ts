@@ -59,7 +59,7 @@ export interface AIToolTrace {
 }
 
 export interface AIBlock {
-  type: 'text' | 'tool'
+  type: 'text' | 'thinking' | 'tool'
   text?: string
   tool?: AIToolTrace
 }
@@ -71,6 +71,8 @@ export interface AIApproval {
   impact: string
   tool_name: string
   command: string
+  target_id?: string
+  target_name?: string
   output?: string
   decided_at?: string
 }
@@ -83,6 +85,10 @@ export interface AISession {
   thinking: AIThinking
   mode: AIMode
   genui: boolean
+  input_tokens?: number
+  output_tokens?: number
+  total_tokens?: number
+  context_tokens?: number
   created_at: string
   updated_at: string
 }
@@ -176,6 +182,7 @@ export function sendAIMessage(
 export interface AIStreamHandlers {
   onUser?: (data: { session: AISession; user_message: AIMessage }) => void
   onTool?: (trace: AIToolTrace) => void
+  onThinking?: (delta: string) => void
   onDelta?: (delta: string) => void
   onDone?: (data: { session: AISession; user_message: AIMessage; assistant_msg: AIMessage; engine: string }) => void
 }
@@ -261,6 +268,11 @@ export async function sendAIMessageStream(
         break
       case 'tool':
         handlers.onTool?.(localizeReply(parsed) as AIToolTrace)
+        break
+      case 'thinking':
+        if (typeof parsed?.delta === 'string' && parsed.delta) {
+          handlers.onThinking?.(parsed.delta)
+        }
         break
       case 'delta':
         if (typeof parsed?.delta === 'string' && parsed.delta) {

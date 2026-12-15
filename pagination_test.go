@@ -322,7 +322,7 @@ func TestMappingStatusPaginationAndUnfilteredSummary(t *testing.T) {
 	}
 }
 
-func TestTargetsOrderedByNameAcrossPages(t *testing.T) {
+func TestTargetsOrderedBySeqAcrossPages(t *testing.T) {
 	f := newWebFixture(t)
 	f.login(t)
 	seedPagination(t, f, 4)
@@ -331,8 +331,9 @@ func TestTargetsOrderedByNameAcrossPages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// 名称顺序与编号、创建顺序不同；同名使用编号保持跨页稳定。
-	want := []string{"page-001", "page-003", "page-002", "page-000"}
+	// 默认按序号（seq / rowid）升序排列，与名称字母顺序无关，跨页保持稳定。
+	want := []string{"page-000", "page-001", "page-002", "page-003"}
+	var prevSeq int64
 	for page := 1; page <= 2; page++ {
 		got := getPage[Target](t, f, fmt.Sprintf("/api/targets?q=page-&page=%d&page_size=2", page))
 		if got.Total != 4 || len(got.Items) != 2 {
@@ -342,13 +343,39 @@ func TestTargetsOrderedByNameAcrossPages(t *testing.T) {
 			if item.ID != want[(page-1)*2+i] {
 				t.Fatalf("第 %d 页顺序错误：%s", page, item.ID)
 			}
+			if item.Seq <= prevSeq {
+				t.Fatalf("第 %d 页序号未递增：prev=%d got=%d", page, prevSeq, item.Seq)
+			}
+			prevSeq = item.Seq
 		}
 	}
-	if _, err := f.store.db.Exec(`UPDATE targets SET config=json_set(config,'$.name','Aardvark') WHERE id='page-000'`); err != nil {
+	if _, err := f.store.db.Exec(`UPDATE targets SET config=json_set(config,'$.name','Aardvark') WHERE id='page-003'`); err != nil {
 		t.Fatal(err)
 	}
 	got := getPage[Target](t, f, "/api/targets?q=page-&page_size=2")
 	if got.Items[0].ID != "page-000" {
-		t.Fatal("重命名后未重新排序")
+		t.Fatal("重命名后不应改变默认序号排序")
+	}
+
+	// 支持按分组（tag）排序：有标签的按首标签字母序排前，无标签排后，同分组内按序号升序。
+	for id, tags := range map[string]string{
+		"page-000": `["z-group"]`,
+		"page-001": `[]`,
+		"page-002": `["a-group"]`,
+		"page-003": `["a-group"]`,
+	} {
+		if _, err := f.store.db.Exec(`UPDATE targets SET config=json_set(config,'$.tags',json(?)) WHERE id=?`, tags, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	byGroup := getPage[Target](t, f, "/api/targets?q=page-&sort=tag&page_size=10")
+	wantGroup := []string{"page-002", "page-003", "page-000", "page-001"}
+	if len(byGroup.Items) != 4 {
+		t.Fatalf("按分组排序总数错误：%d", len(byGroup.Items))
+	}
+	for i, id := range wantGroup {
+		if byGroup.Items[i].ID != id {
+			t.Fatalf("按分组排序第 %d 项错误：got=%s want=%s", i, byGroup.Items[i].ID, id)
+		}
 	}
 }

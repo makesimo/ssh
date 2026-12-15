@@ -80,15 +80,16 @@ function dragTree(event: PointerEvent) {
   handle.addEventListener('pointerup', stopTreeDrag, { once: true })
   handle.addEventListener('pointercancel', stopTreeDrag, { once: true })
 }
-type RightLayoutState = { open?: boolean; tab?: 'info' | 'ai'; width?: number }
+type RightLayoutState = { open?: boolean; tab?: 'info' | 'ai'; width?: number; treeOpen?: boolean }
 const rightLayoutCookieName = 'ssh-gateway-right-layouts'
 const rightLayoutKey = (id: string) => `ssh-gateway:right-layout:${id}`
-const showTree = ref(window.innerWidth >= 900)
-const showInfo = ref(window.innerWidth >= 1200)
-const rightTab = ref<'info' | 'ai'>('info')
+const showTree = ref(false)
+const showInfo = ref(window.innerWidth >= 900)
+const rightTab = ref<'info' | 'ai'>('ai')
 const computeRightMaxWidth = () => Math.max(320, Math.floor((window.innerWidth * 2) / 3))
+const computeDefaultRightWidth = () => Math.max(280, Math.min(computeRightMaxWidth(), Math.round(window.innerWidth / 2)))
 const rightMaxWidth = ref(computeRightMaxWidth())
-const rightWidth = ref(Math.min(400, rightMaxWidth.value))
+const rightWidth = ref(computeDefaultRightWidth())
 
 function readRightLayoutCookieMap(): Record<string, RightLayoutState> {
   try {
@@ -146,17 +147,23 @@ function applyMachineRightLayout(id: string) {
   const maxWidth = computeRightMaxWidth()
   rightMaxWidth.value = maxWidth
   const saved = readMachineRightLayout(id)
-  showInfo.value = typeof saved.open === 'boolean' ? saved.open : window.innerWidth >= 1200
-  rightTab.value = saved.tab === 'ai' || saved.tab === 'info' ? saved.tab : 'info'
+  showTree.value = typeof saved.treeOpen === 'boolean' ? saved.treeOpen : false
+  showInfo.value = typeof saved.open === 'boolean' ? saved.open : window.innerWidth >= 900
+  rightTab.value = saved.tab === 'ai' || saved.tab === 'info' ? saved.tab : 'ai'
   const savedWidth = Number(saved.width)
   rightWidth.value =
     Number.isFinite(savedWidth) && savedWidth >= 280
       ? Math.min(maxWidth, Math.round(savedWidth))
-      : Math.min(400, maxWidth)
+      : computeDefaultRightWidth()
 }
 
 watch(() => props.target.id, id => applyMachineRightLayout(id), { immediate: true })
 
+function setTreeOpen(open: boolean) {
+  showTree.value = open
+  writeMachineRightLayout(props.target.id, { treeOpen: open })
+  window.dispatchEvent(new Event('resize'))
+}
 function setRightOpen(open: boolean) {
   showInfo.value = open
   writeMachineRightLayout(props.target.id, { open })
@@ -256,8 +263,7 @@ function toggleEditorPane() {
 }
 function openTreePane() {
   if (!showTree.value) {
-    showTree.value = true
-    window.dispatchEvent(new Event('resize'))
+    setTreeOpen(true)
   }
 }
 const sessions = ref<
@@ -393,6 +399,23 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('resize', resize)
 })
+async function requestRootPassword() {
+  if (!active.value?.connected) return
+  const custom = props.target.root_password_mode === 'custom'
+  const answer = await ask({
+    title: msg('machine.rootPasswordConfirmTitle'),
+    message: msg(custom ? 'machine.rootPasswordConfirmCustom' : 'machine.rootPasswordConfirmLogin'),
+    choices: [msg('machine.rootPasswordConfirmSubmit')],
+  })
+  if (answer.choice === 0) terminalRefs.get(activeID.value)?.injectRootPassword()
+}
+function showTerminalNotice(message: string) {
+  void ask({
+    title: msg('machine.rootPasswordNoticeTitle'),
+    message,
+    choices: [msg('text.de32e20193ad')],
+  })
+}
 defineExpose({ leave })
 </script>
 <template>
@@ -425,7 +448,7 @@ defineExpose({ leave })
           class="sidebar-toggle"
           :aria-pressed="showTree"
           :title="t('text.4bb57cf05bdc')"
-          @click="showTree = !showTree"
+          @click="setTreeOpen(!showTree)"
         >
           <svg class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8" /><path d="M6 2.5v11" /></svg></button
         ><button
@@ -550,6 +573,12 @@ defineExpose({ leave })
           </div>
           <div class="terminal-tabs-actions">
             <button
+              class="terminal-root-password-button"
+              :title="t('machine.rootPasswordHint')"
+              :disabled="!active?.connected"
+              @click="requestRootPassword()"
+            >{{ t('machine.rootPassword') }}</button>
+            <button
               class="terminal-clear-button"
               :title="t('machine.clearTerminalHint')"
               :disabled="!active?.connected"
@@ -575,6 +604,7 @@ defineExpose({ leave })
           :initial-directory="session.initialDirectory"
           :theme="theme"
           @connection="session.connection = $event"
+          @notice="showTerminalNotice"
           @status="
             (status, connected) => {
               session.status = status

@@ -132,7 +132,6 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/relay-endpoint", web.administrator(web.relayEndpointSettings))
 	web.mappingRoutes(mux)
 	web.userRoutes(mux)
-	web.accessTokenRoutes(mux)
 	web.tunnelRoutes(mux)
 	mux.HandleFunc("POST /api/login", web.login)
 	mux.HandleFunc("POST /api/logout", web.protected(web.logout))
@@ -146,6 +145,7 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("POST /api/targets", web.administrator(web.put))
 	mux.HandleFunc("PUT /api/targets/{id}", web.administrator(web.put))
 	mux.HandleFunc("DELETE /api/targets/{id}", web.administrator(web.remove))
+	mux.HandleFunc("POST /api/targets/test-draft", web.administrator(web.testDraft))
 	mux.HandleFunc("POST /api/targets/{id}/test", web.administrator(web.test))
 	mux.HandleFunc("POST /api/targets/{id}/relays/{relay}/credentials", web.machineProtected(web.relayCredentials))
 	mux.HandleFunc("POST /api/targets/{id}/logins/{login}/credentials", web.administrator(web.serverCredentials))
@@ -486,6 +486,22 @@ func (web *Web) test(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 
+func (web *Web) testDraft(w http.ResponseWriter, r *http.Request) {
+	var input DraftTestInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		apiError(w, 400, "请填写有效的连接配置")
+		return
+	}
+	fp, err := web.store.CheckTargetDraft(r.Context(), input)
+	if err != nil {
+		web.store.logEvent(strings.TrimSpace(input.TargetID), sourceIP(r), "目标连接测试失败")
+		apiError(w, 400, "连接测试失败："+err.Error())
+		return
+	}
+	web.store.logEvent(strings.TrimSpace(input.TargetID), sourceIP(r), "目标连接测试成功")
+	jsonResponse(w, 200, map[string]any{"ok": true, "fingerprint": fp})
+}
+
 func (web *Web) probe(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Host         string `json:"host"`
@@ -638,6 +654,16 @@ func (web *Web) terminal(w http.ResponseWriter, r *http.Request) {
 					if err := term.Resize(input.Columns, input.Rows); err != nil {
 						return
 					}
+				case "inject_root_password":
+					if !web.canAccess(r.WithContext(ctx), selected.ID) {
+						send("error", "配置或登录状态已变化，连接已断开")
+						return
+					}
+					if err := term.InjectRootPassword(ctx); err != nil {
+						send("notice", err.Error())
+						continue
+					}
+					web.store.logEvent(selected.ID, sourceIP(r), "WebSSH 输入 root 密码")
 				default:
 					return
 				}

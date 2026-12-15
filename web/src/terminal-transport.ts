@@ -17,6 +17,11 @@ export function connectTerminal(target: string, output: (data: Uint8Array, ack: 
     void native!.OpenTerminalConnection(id, target, selection).catch(error => { if (!closed) status('error', String(error)) })
     return {
       input(data: string) { void native!.TerminalInput(id, data, 0, 0).catch(error => status('error', String(error))) },
+      injectRootPassword() {
+        const invoke = native!.InjectRootPassword
+        if (!invoke) { status('notice', msg('machine.rootPasswordNoticeTitle')); return }
+        void invoke(id).catch(error => status('notice', String(error)))
+      },
       resize(columns: number, rows: number) { void native!.TerminalInput(id, '', columns, rows).catch(error => status('error', String(error))) },
       close() { if (closed) return; closed = true; unsubscribe(); void native!.CloseTerminal(id).catch(() => {}) },
     }
@@ -29,8 +34,8 @@ export function connectTerminal(target: string, output: (data: Uint8Array, ack: 
     if (event.data instanceof ArrayBuffer) output(new Uint8Array(event.data), () => {})
     else {
       const message = JSON.parse(event.data)
-      if (message.type !== 'ready' && message.type !== 'connection') finalMessage = true
-      status(message.type, ['error', 'closed', 'ready'].includes(message.type) && message.message_key ? errorMessage(message) : message.message)
+      if (message.type !== 'ready' && message.type !== 'connection' && message.type !== 'notice') finalMessage = true
+      status(message.type, ['error', 'closed', 'ready', 'notice'].includes(message.type) && message.message_key ? errorMessage(message) : message.message)
     }
   }
   socket.onerror = () => { finalMessage = true; if (!closed) status('error', msg('text.2c7ace236424')) }
@@ -38,6 +43,7 @@ export function connectTerminal(target: string, output: (data: Uint8Array, ack: 
   const send = (data: unknown) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data)) }
   return {
     input(data: string) { send({ type: 'input', data }) },
+    injectRootPassword() { send({ type: 'inject_root_password' }) },
     resize(columns: number, rows: number) { send({ type: 'resize', columns, rows }) },
     close() { if (closed) return; closed = true; socket.close() },
   }

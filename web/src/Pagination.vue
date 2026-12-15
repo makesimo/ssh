@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import { msg, t, display, formatNumber } from './i18n'
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import type { PageChange } from './pagination'
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(defineProps<{ page: number; pageSize: number; total: number; loading?: boolean; label?: string }>(), { label: msg('text.bf6e7b32c721'), loading: false })
 const emit = defineEmits<{ change: [value: PageChange] }>()
 const last = computed(() => Math.max(1, Math.ceil(props.total / props.pageSize)))
-const jump = ref(String(props.page))
-watch(() => props.page, value => { jump.value = String(value) })
 const pages = computed(() => {
   const values = new Set([1, last.value])
   for (let n = Math.max(1, props.page - 2); n <= Math.min(last.value, props.page + 2); n++) values.add(n)
@@ -26,7 +24,6 @@ function go(page: number, pageSize = props.pageSize) {
   if (!Number.isInteger(page) || props.loading) return
   emit('change', { page: Math.max(1, Math.min(last.value, page)), pageSize })
 }
-function submit() { const n = Number(jump.value); if (String(jump.value).trim() && Number.isInteger(n)) go(n); else jump.value = String(props.page) }
 </script>
 <template>
   <nav class="pagination" :aria-label="display(label)" :aria-busy="loading">
@@ -37,7 +34,6 @@ function submit() { const n = Number(jump.value); if (String(jump.value).trim() 
       <template v-for="n in pages" :key="n"><button v-if="typeof n === 'number'" type="button" :aria-label="display(t('text.94289aa33f49', [n]))" :aria-current="n === page ? 'page' : undefined" :disabled="loading || !total" @click="go(n)">{{ display(n) }}</button><span v-else aria-hidden="true">…</span></template>
       <button type="button" :disabled="loading || !total || page >= last" :aria-label="t('text.8a8542f69648')" @click="go(page + 1)">{{ t('text.8a8542f69648') }}</button>
     </div>
-    <form class="pagination-jump" @submit.prevent="submit"><label>{{ t('text.fa96079c3b2f') }} <input v-model="jump" :aria-label="t('text.e6944bbd76f0')" type="number" min="1" :max="last" step="1" :disabled="loading || !total" /> {{ t('text.d24d3c99460c') }}</label><button type="submit" :disabled="loading || !total">{{ t('text.afd0b9482dfa') }}</button></form>
   </nav>
 </template>
 <style scoped>

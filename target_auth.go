@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -101,17 +102,13 @@ func (s *Store) prepareCredentials(in PutInput, old record, creating bool) ([]by
 
 func (s *Store) targetAuth(r record) (ssh.AuthMethod, error) {
 	if len(r.Logins) > 0 {
-		secrets, err := s.savedSecrets(r)
-		if err != nil {
-			return nil, err
-		}
 		id := r.loginID
 		if id == "" {
 			id = r.DefaultLoginID
 		}
-		secret, ok := secrets.Logins[id]
-		if !ok || secret.AuthType != r.AuthType {
-			return nil, fmt.Errorf("目标账号凭证无效")
+		secret, err := s.resolveLoginSecret(context.Background(), r, id)
+		if err != nil {
+			return nil, err
 		}
 		if secret.AuthType == "password" {
 			return ssh.Password(secret.Password), nil

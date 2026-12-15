@@ -64,11 +64,65 @@ const streamEl = ref<HTMLElement>()
 const stickToBottom = ref(true)
 const showScrollBottomBtn = ref(false)
 const SCROLL_BOTTOM_THRESHOLD = 32
+const COMPOSER_MIN_HEIGHT = 40
+const COMPOSER_DEFAULT_HEIGHT = 48
+const composerHeightKey = (id: string) => `ssh-gateway:ai-composer-height:${id}`
+const computeComposerMaxHeight = () => Math.max(160, Math.floor(window.innerHeight * 0.55))
+const composerMaxHeight = ref(computeComposerMaxHeight())
+const composerHeight = ref(COMPOSER_DEFAULT_HEIGHT)
+
+function readComposerHeight(id: string): number {
+  const maxH = computeComposerMaxHeight()
+  composerMaxHeight.value = maxH
+  if (!id) return COMPOSER_DEFAULT_HEIGHT
+  try {
+    const raw = localStorage.getItem(composerHeightKey(id))
+    const n = Number(raw)
+    if (Number.isFinite(n) && n >= COMPOSER_MIN_HEIGHT) {
+      return Math.min(maxH, Math.round(n))
+    }
+  } catch {}
+  return COMPOSER_DEFAULT_HEIGHT
+}
+
+function setComposerHeight(value: number) {
+  const maxH = computeComposerMaxHeight()
+  composerMaxHeight.value = maxH
+  const next = Math.max(COMPOSER_MIN_HEIGHT, Math.min(maxH, Math.round(value)))
+  composerHeight.value = next
+  try {
+    localStorage.setItem(composerHeightKey(props.target.id), String(next))
+  } catch {}
+}
+
+let stopComposerDrag: (() => void) | undefined
+function dragComposerHeight(event: PointerEvent) {
+  if (event.button !== 0) return
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  const startY = event.clientY
+  const startHeight = composerHeight.value
+  const move = (next: PointerEvent) => setComposerHeight(startHeight + (startY - next.clientY))
+  stopComposerDrag?.()
+  stopComposerDrag = () => {
+    handle.removeEventListener('pointermove', move)
+    handle.removeEventListener('pointerup', stopComposerDrag!)
+    handle.removeEventListener('pointercancel', stopComposerDrag!)
+  }
+  handle.addEventListener('pointermove', move)
+  handle.addEventListener('pointerup', stopComposerDrag, { once: true })
+  handle.addEventListener('pointercancel', stopComposerDrag, { once: true })
+}
 
 const activeModel = computed(() => models.value.find(m => m.id === selectedModelId.value) || models.value[0])
 const thinkingSupported = computed(() => !!activeModel.value?.supports_thinking)
-const visibleAIShortcuts = computed(() => aiShortcuts.value.slice(0, 4))
-const overflowAIShortcuts = computed(() => aiShortcuts.value.slice(4))
+const orderedAIShortcuts = computed(() => {
+  const isNoteShortcut = (item: { name: string; category?: string }) =>
+    item.name === '写笔记' || item.name === '记笔记' || item.category === '笔记'
+  return [...aiShortcuts.value].sort((a, b) => Number(isNoteShortcut(b)) - Number(isNoteShortcut(a)))
+})
+const visibleAIShortcuts = computed(() => orderedAIShortcuts.value.slice(0, 4))
+const overflowAIShortcuts = computed(() => orderedAIShortcuts.value.slice(4))
 
 function buildQuery() {
   const q = new URLSearchParams()
@@ -113,32 +167,56 @@ function messageBlocks(m: AIMessage): AIBlock[] {
   return out
 }
 
+type ToolGroupItem =
+  | { kind: 'tool'; tool: AIToolTrace }
+  | { kind: 'thinking'; text: string }
+
 type DisplayBlock =
   | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string }
   | { type: 'tool'; tool: AIToolTrace }
-  | { type: 'tool-group'; tools: AIToolTrace[] }
+  | { type: 'tool-group'; items: ToolGroupItem[]; tools: AIToolTrace[]; thinkingCount: number }
 
 function displayBlocks(m: AIMessage): DisplayBlock[] {
   const raw = messageBlocks(m)
-  const out: DisplayBlock[] = []
-  let pendingTools: AIToolTrace[] = []
-  const flushTools = () => {
-    if (pendingTools.length === 1) {
-      out.push({ type: 'tool', tool: pendingTools[0] })
-    } else if (pendingTools.length > 1) {
-      out.push({ type: 'tool-group', tools: pendingTools })
-    }
-    pendingTools = []
-  }
+  const processItems: ToolGroupItem[] = []
+  const textBlocks: DisplayBlock[] = []
   for (const b of raw) {
     if (b.type === 'tool' && b.tool) {
-      pendingTools.push(b.tool)
+      processItems.push({ kind: 'tool', tool: b.tool })
+    } else if (b.type === 'thinking' && b.text) {
+      const last = processItems[processItems.length - 1]
+      if (last && last.kind === 'thinking') {
+        last.text += b.text
+      } else {
+        processItems.push({ kind: 'thinking', text: b.text })
+      }
     } else if (b.type === 'text' && b.text) {
-      flushTools()
-      out.push({ type: 'text', text: b.text })
+      textBlocks.push({ type: 'text', text: b.text })
     }
   }
-  flushTools()
+  const out: DisplayBlock[] = []
+  if (processItems.length > 0) {
+    const tools = processItems
+      .filter((item): item is { kind: 'tool'; tool: AIToolTrace } => item.kind === 'tool')
+      .map(item => item.tool)
+    const thinkingItems = processItems.filter(
+      (item): item is { kind: 'thinking'; text: string } => item.kind === 'thinking',
+    )
+    if (tools.length === 0) {
+      out.push({ type: 'thinking', text: thinkingItems.map(item => item.text).join('\n\n') })
+    } else if (tools.length === 1 && thinkingItems.length === 0) {
+      out.push({ type: 'tool', tool: tools[0] })
+    } else {
+      out.push({
+        type: 'tool-group',
+        items: processItems,
+        tools,
+        thinkingCount: thinkingItems.length,
+      })
+    }
+  }
+  out.push(...textBlocks)
   return out
 }
 
@@ -485,6 +563,21 @@ async function send(overridePrompt?: string) {
           }
           void scrollToBottom()
         },
+        onThinking(delta: string) {
+          if (!streamingMsg.value) return
+          const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
+          const last = prevBlocks[prevBlocks.length - 1]
+          if (last && last.type === 'thinking') {
+            prevBlocks[prevBlocks.length - 1] = { type: 'thinking', text: (last.text || '') + delta }
+          } else {
+            prevBlocks.push({ type: 'thinking', text: delta })
+          }
+          streamingMsg.value = {
+            ...streamingMsg.value,
+            blocks: prevBlocks,
+          }
+          void scrollToBottom()
+        },
         onDelta(delta: string) {
           if (!streamingMsg.value) return
           const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
@@ -563,6 +656,62 @@ function toggleTool(key: string) {
   openTools.value = { ...openTools.value, [key]: !openTools.value[key] }
 }
 
+const activeSession = computed(() => sessions.value.find(s => s.id === activeSessionId.value) || null)
+const tokensPopoverOpen = ref(false)
+const tokensPopoverStyle = ref<Record<string, string>>({})
+const composerBoxEl = ref<HTMLElement>()
+const activeContextTokens = computed(() => {
+  const s = activeSession.value
+  if (!s) return 0
+  const ctx = Math.max(0, Math.round(Number(s.context_tokens) || 0))
+  if (ctx > 0) return ctx
+  return Math.max(0, Math.round(Number(s.total_tokens) || 0))
+})
+const activeContextLimit = computed(() => 400_000)
+const activeContextRemaining = computed(() => Math.max(0, activeContextLimit.value - activeContextTokens.value))
+const activeContextPct = computed(() => {
+  const limit = activeContextLimit.value
+  if (!limit) return 0
+  return Math.min(100, Math.round((activeContextTokens.value / limit) * 100))
+})
+function formatTokensK(n?: number) {
+  const value = Math.max(0, Math.round(Number(n) || 0))
+  if (value === 0) return '0k'
+  const k = Math.max(0.1, value / 1000)
+  return `${k.toFixed(1).replace(/\.0$/, '')}k`
+}
+const sessionTokensTitle = computed(() => {
+  const s = activeSession.value
+  const ctx = `${formatTokensK(activeContextTokens.value)} / ${formatTokensK(activeContextLimit.value)}`
+  const total = formatTokensK(s?.total_tokens)
+  const input = formatTokensK(s?.input_tokens)
+  const output = formatTokensK(s?.output_tokens)
+  return t('ai.sessionTokensTooltip', [ctx, total, input, output])
+})
+function toggleTokensPopover(event: MouseEvent) {
+  if (tokensPopoverOpen.value) {
+    tokensPopoverOpen.value = false
+    return
+  }
+  const anchor = composerBoxEl.value || (event.currentTarget as HTMLElement | null)
+  if (anchor) {
+    const rect = anchor.getBoundingClientRect()
+    const bottom = Math.max(12, window.innerHeight - rect.top + 8)
+    const right = Math.max(12, window.innerWidth - rect.right)
+    tokensPopoverStyle.value = { bottom: `${Math.round(bottom)}px`, right: `${Math.round(right)}px` }
+  }
+  tokensPopoverOpen.value = true
+}
+function onGlobalTokensPopoverClick(event: MouseEvent) {
+  if (!tokensPopoverOpen.value) return
+  const el = event.target as HTMLElement | null
+  if (el?.closest('.ai-tokens-wrap')) return
+  tokensPopoverOpen.value = false
+}
+function onGlobalTokensPopoverKey(event: KeyboardEvent) {
+  if (event.key === 'Escape' && tokensPopoverOpen.value) tokensPopoverOpen.value = false
+}
+
 function onInputKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
@@ -577,22 +726,31 @@ async function submitPrompt(prompt: string) {
   await send(prompt)
 }
 
-watch(() => props.target.id, () => {
+watch(() => props.target.id, (id) => {
   activeAbort?.abort()
   pendingImages.value = []
   morePromptsOpen.value = false
+  tokensPopoverOpen.value = false
+  composerHeight.value = readComposerHeight(id)
   void loadWorkspace()
 })
 
 watch(() => props.active, (isActive) => {
   if (isActive) void refreshModels()
+  else tokensPopoverOpen.value = false
 })
 
 onMounted(() => {
+  composerHeight.value = readComposerHeight(props.target.id)
+  window.addEventListener('click', onGlobalTokensPopoverClick)
+  window.addEventListener('keydown', onGlobalTokensPopoverKey)
   void loadWorkspace()
 })
 
 onBeforeUnmount(() => {
+  stopComposerDrag?.()
+  window.removeEventListener('click', onGlobalTokensPopoverClick)
+  window.removeEventListener('keydown', onGlobalTokensPopoverKey)
   activeAbort?.abort()
 })
 
@@ -666,24 +824,39 @@ defineExpose({ submitPrompt, refreshModels })
                     @click="toggleToolGroup(`${m.id}:${bIdx}`)"
                   >
                     <span class="ai-tool-group-chevron" aria-hidden="true">{{ openToolGroups[`${m.id}:${bIdx}`] ? '▾' : '▸' }}</span>
-                    <span class="ai-tool-group-label">{{ display(t('ai.toolGroupSummary', [block.tools.length])) }}</span>
+                    <span class="ai-tool-group-label">{{
+                      display(
+                        block.thinkingCount > 0
+                          ? t('ai.toolGroupWithThinking', [block.tools.length])
+                          : t('ai.toolGroupSummary', [block.tools.length]),
+                      )
+                    }}</span>
                     <span class="ai-pill" :class="toolGroupHasError(block.tools) ? 'danger' : 'ok'">
                       {{ display(openToolGroups[`${m.id}:${bIdx}`] ? t('ai.collapseTools') : t('ai.expandTools')) }}
                     </span>
                   </button>
                   <div v-if="openToolGroups[`${m.id}:${bIdx}`]" class="ai-tool-group-body">
-                    <div v-for="(tool, tIdx) in block.tools" :key="tIdx" class="ai-tool-card">
-                      <button
-                        type="button"
-                        class="ai-tool-head"
-                        :aria-expanded="!!openTools[`${m.id}:${bIdx}:${tIdx}`]"
-                        @click="toggleTool(`${m.id}:${bIdx}:${tIdx}`)"
-                      >
-                        <span class="ai-tool-cmd">{{ display(tool.name) }} · {{ display(tool.command) }}</span>
-                        <span class="ai-pill" :class="tool.write ? 'danger' : tool.redacted ? 'accent' : 'ok'">{{ display(tool.status) }}</span>
-                      </button>
-                      <pre v-if="openTools[`${m.id}:${bIdx}:${tIdx}`]" class="ai-tool-out">{{ display(tool.output) }}</pre>
-                    </div>
+                    <template v-for="(item, tIdx) in block.items" :key="tIdx">
+                      <details v-if="item.kind === 'thinking'" class="ai-thinking-block in-group">
+                        <summary class="ai-thinking-summary">
+                          <span class="ai-thinking-label">{{ t('ai.thinkingBlockTitle') }}</span>
+                          <span class="ai-thinking-chars">{{ display(t('ai.thinkingBlockChars', [item.text.length])) }}</span>
+                        </summary>
+                        <pre class="ai-thinking-body">{{ display(item.text) }}</pre>
+                      </details>
+                      <div v-else class="ai-tool-card">
+                        <button
+                          type="button"
+                          class="ai-tool-head"
+                          :aria-expanded="!!openTools[`${m.id}:${bIdx}:${tIdx}`]"
+                          @click="toggleTool(`${m.id}:${bIdx}:${tIdx}`)"
+                        >
+                          <span class="ai-tool-cmd">{{ display(item.tool.name) }} · {{ display(item.tool.command) }}</span>
+                          <span class="ai-pill" :class="item.tool.write ? 'danger' : item.tool.redacted ? 'accent' : 'ok'">{{ display(item.tool.status) }}</span>
+                        </button>
+                        <pre v-if="openTools[`${m.id}:${bIdx}:${tIdx}`]" class="ai-tool-out">{{ display(item.tool.output) }}</pre>
+                      </div>
+                    </template>
                   </div>
                 </div>
                 <div v-else-if="block.type === 'tool'" class="ai-tool-card">
@@ -704,6 +877,13 @@ defineExpose({ submitPrompt, refreshModels })
                     <pre class="ai-tool-out">{{ display(block.tool.output) }}</pre>
                   </div>
                 </div>
+                <details v-else-if="block.type === 'thinking' && block.text" class="ai-thinking-block">
+                  <summary class="ai-thinking-summary">
+                    <span class="ai-thinking-label">{{ t('ai.thinkingBlockTitle') }}</span>
+                    <span class="ai-thinking-chars">{{ display(t('ai.thinkingBlockChars', [block.text.length])) }}</span>
+                  </summary>
+                  <pre class="ai-thinking-body">{{ display(block.text) }}</pre>
+                </details>
                 <AIMessageText
                   v-else-if="block.type === 'text' && block.text"
                   :text="block.text"
@@ -722,6 +902,9 @@ defineExpose({ submitPrompt, refreshModels })
           <div v-if="m.approval" class="ai-approval-card" :class="m.approval.state">
             <div class="ai-approval-head">
               <strong>{{ display(m.approval.title) }}</strong>
+              <span v-if="m.approval.target_id && m.approval.target_id !== props.target.id" class="ai-pill neutral">
+                {{ display(m.approval.target_name || m.approval.target_id) }}
+              </span>
               <span class="ai-pill" :class="m.approval.state === 'approved' ? 'ok' : m.approval.state === 'rejected' ? 'neutral' : 'warn'">
                 {{
                   display(
@@ -746,6 +929,7 @@ defineExpose({ submitPrompt, refreshModels })
                 @click="handleApproval(m.id, 'approve')"
               >{{ display(decidingId === m.id ? t('ai.executing') : t('ai.approveRun')) }}</button>
               <button
+                v-if="!m.approval.target_id || m.approval.target_id === props.target.id"
                 type="button"
                 :disabled="decidingId === m.id"
                 @click="emit('fillTerminal', m.approval.command)"
@@ -776,24 +960,39 @@ defineExpose({ submitPrompt, refreshModels })
                   @click="toggleToolGroup(`${streamingMsg.id}:${bIdx}`)"
                 >
                   <span class="ai-tool-group-chevron" aria-hidden="true">{{ openToolGroups[`${streamingMsg.id}:${bIdx}`] ? '▾' : '▸' }}</span>
-                  <span class="ai-tool-group-label">{{ display(t('ai.toolGroupSummary', [block.tools.length])) }}</span>
+                  <span class="ai-tool-group-label">{{
+                    display(
+                      block.thinkingCount > 0
+                        ? t('ai.toolGroupWithThinking', [block.tools.length])
+                        : t('ai.toolGroupSummary', [block.tools.length]),
+                    )
+                  }}</span>
                   <span class="ai-pill" :class="toolGroupHasError(block.tools) ? 'danger' : 'ok'">
                     {{ display(openToolGroups[`${streamingMsg.id}:${bIdx}`] ? t('ai.collapseTools') : t('ai.expandTools')) }}
                   </span>
                 </button>
                 <div v-if="openToolGroups[`${streamingMsg.id}:${bIdx}`]" class="ai-tool-group-body">
-                  <div v-for="(tool, tIdx) in block.tools" :key="tIdx" class="ai-tool-card">
-                    <button
-                      type="button"
-                      class="ai-tool-head"
-                      :aria-expanded="!!openTools[`${streamingMsg.id}:${bIdx}:${tIdx}`]"
-                      @click="toggleTool(`${streamingMsg.id}:${bIdx}:${tIdx}`)"
-                    >
-                      <span class="ai-tool-cmd">{{ display(tool.name) }} · {{ display(tool.command) }}</span>
-                      <span class="ai-pill" :class="tool.write ? 'danger' : tool.redacted ? 'accent' : 'ok'">{{ display(tool.status) }}</span>
-                    </button>
-                    <pre v-if="openTools[`${streamingMsg.id}:${bIdx}:${tIdx}`]" class="ai-tool-out">{{ display(tool.output) }}</pre>
-                  </div>
+                  <template v-for="(item, tIdx) in block.items" :key="tIdx">
+                    <details v-if="item.kind === 'thinking'" class="ai-thinking-block in-group is-live">
+                      <summary class="ai-thinking-summary">
+                        <span class="ai-thinking-label">{{ t('ai.thinkingBlockTitle') }}</span>
+                        <span class="ai-thinking-chars">{{ display(t('ai.thinkingBlockChars', [item.text.length])) }}</span>
+                      </summary>
+                      <pre class="ai-thinking-body">{{ display(item.text) }}</pre>
+                    </details>
+                    <div v-else class="ai-tool-card">
+                      <button
+                        type="button"
+                        class="ai-tool-head"
+                        :aria-expanded="!!openTools[`${streamingMsg.id}:${bIdx}:${tIdx}`]"
+                        @click="toggleTool(`${streamingMsg.id}:${bIdx}:${tIdx}`)"
+                      >
+                        <span class="ai-tool-cmd">{{ display(item.tool.name) }} · {{ display(item.tool.command) }}</span>
+                        <span class="ai-pill" :class="item.tool.write ? 'danger' : item.tool.redacted ? 'accent' : 'ok'">{{ display(item.tool.status) }}</span>
+                      </button>
+                      <pre v-if="openTools[`${streamingMsg.id}:${bIdx}:${tIdx}`]" class="ai-tool-out">{{ display(item.tool.output) }}</pre>
+                    </div>
+                  </template>
                 </div>
               </div>
               <div v-else-if="block.type === 'tool'" class="ai-tool-card">
@@ -814,6 +1013,13 @@ defineExpose({ submitPrompt, refreshModels })
                   <pre class="ai-tool-out">{{ display(block.tool.output) }}</pre>
                 </div>
               </div>
+              <details v-else-if="block.type === 'thinking' && block.text" class="ai-thinking-block is-live">
+                <summary class="ai-thinking-summary">
+                  <span class="ai-thinking-label">{{ t('ai.thinkingBlockStreaming') }}</span>
+                  <span class="ai-thinking-chars">{{ display(t('ai.thinkingBlockChars', [block.text.length])) }}</span>
+                </summary>
+                <pre class="ai-thinking-body">{{ display(block.text) }}</pre>
+              </details>
               <AIMessageText
                 v-else-if="block.type === 'text' && block.text"
                 :text="block.text"
@@ -847,6 +1053,20 @@ defineExpose({ submitPrompt, refreshModels })
     </div>
 
     <p v-if="error" class="ai-error" role="alert">{{ display(error) }}</p>
+
+    <div
+      class="ai-composer-resize-handle"
+      role="separator"
+      tabindex="0"
+      aria-orientation="horizontal"
+      :aria-label="t('ai.resizeComposer')"
+      :aria-valuenow="composerHeight"
+      :aria-valuemin="COMPOSER_MIN_HEIGHT"
+      :aria-valuemax="composerMaxHeight"
+      @pointerdown.prevent="dragComposerHeight"
+      @keydown.up.prevent="setComposerHeight(composerHeight + 20)"
+      @keydown.down.prevent="setComposerHeight(composerHeight - 20)"
+    />
 
     <div class="ai-composer">
       <div v-if="aiShortcuts.length || mode === 'full'" class="ai-composer-top">
@@ -887,7 +1107,7 @@ defineExpose({ submitPrompt, refreshModels })
           </div>
         </div>
       </div>
-      <div class="ai-composer-box">
+      <div ref="composerBoxEl" class="ai-composer-box">
         <div v-if="pendingImages.length" class="ai-pending-images">
           <div v-for="img in pendingImages" :key="img.id" class="ai-pending-thumb">
             <img :src="img.preview" :alt="display(img.name || t('ai.imageAlt'))" />
@@ -898,6 +1118,7 @@ defineExpose({ submitPrompt, refreshModels })
           <textarea
             v-model="input"
             class="ai-composer-input"
+            :style="{ height: `${composerHeight}px` }"
             :aria-label="t('ai.inputLabel')"
             :placeholder="t('ai.inputPlaceholder')"
             rows="2"
@@ -978,6 +1199,46 @@ defineExpose({ submitPrompt, refreshModels })
             <button type="button" class="ai-attach-btn" :title="t('ai.attachImageHint')" :disabled="sending || pendingImages.length >= 4" @click="imageInputEl?.click()">
               {{ t('ai.attachImageBtn') }}
             </button>
+            <div v-if="activeSession" class="ai-tokens-wrap">
+              <button
+                type="button"
+                class="ai-context-tokens-btn"
+                :aria-expanded="tokensPopoverOpen"
+                :title="display(sessionTokensTitle)"
+                @click.stop="toggleTokensPopover($event)"
+              >{{ display(formatTokensK(activeContextTokens)) }} / {{ display(formatTokensK(activeContextLimit)) }}</button>
+              <div v-if="tokensPopoverOpen" class="ai-tokens-popover" :style="tokensPopoverStyle" role="dialog" :aria-label="t('ai.contextTokensTitle')" @click.stop>
+                <div class="ai-tokens-popover-title">
+                  <span>{{ t('ai.contextTokensTitle') }}</span>
+                  <span class="ai-tokens-pct">{{ display(activeContextPct) }}%</span>
+                </div>
+                <div class="ai-tokens-bar" aria-hidden="true">
+                  <div class="ai-tokens-bar-fill" :class="{ warn: activeContextPct >= 70, bad: activeContextPct >= 90 }" :style="{ width: `${activeContextPct}%` }" />
+                </div>
+                <div class="ai-tokens-row">
+                  <span>{{ t('ai.contextTokensCurrent') }}</span>
+                  <strong>{{ display(formatTokensK(activeContextTokens)) }} / {{ display(formatTokensK(activeContextLimit)) }}</strong>
+                </div>
+                <div class="ai-tokens-row">
+                  <span>{{ t('ai.contextTokensRemaining') }}</span>
+                  <strong>{{ display(formatTokensK(activeContextRemaining)) }}</strong>
+                </div>
+                <div class="ai-tokens-divider" />
+                <div class="ai-tokens-row">
+                  <span>{{ t('ai.contextTokensTotal') }}</span>
+                  <span>{{ display(formatTokensK(activeSession.total_tokens)) }}</span>
+                </div>
+                <div class="ai-tokens-row">
+                  <span>{{ t('ai.contextTokensInput') }}</span>
+                  <span>{{ display(formatTokensK(activeSession.input_tokens)) }}</span>
+                </div>
+                <div class="ai-tokens-row">
+                  <span>{{ t('ai.contextTokensOutput') }}</span>
+                  <span>{{ display(formatTokensK(activeSession.output_tokens)) }}</span>
+                </div>
+                <div class="ai-tokens-hint">{{ t('ai.contextAutoCompactHint') }}</div>
+              </div>
+            </div>
           </div>
         </div>
       </div>

@@ -90,7 +90,7 @@ type AIToolTrace struct {
 }
 
 type AIBlock struct {
-	Type string       `json:"type"` // "text" | "tool"
+	Type string       `json:"type"` // "text" | "thinking" | "tool"
 	Text string       `json:"text,omitempty"`
 	Tool *AIToolTrace `json:"tool,omitempty"`
 }
@@ -106,6 +106,17 @@ func appendTextBlock(blocks *[]AIBlock, delta string) {
 	*blocks = append(*blocks, AIBlock{Type: "text", Text: delta})
 }
 
+func appendThinkingBlock(blocks *[]AIBlock, delta string) {
+	if delta == "" {
+		return
+	}
+	if n := len(*blocks); n > 0 && (*blocks)[n-1].Type == "thinking" {
+		(*blocks)[n-1].Text += delta
+		return
+	}
+	*blocks = append(*blocks, AIBlock{Type: "thinking", Text: delta})
+}
+
 func appendToolBlock(blocks *[]AIBlock, trace AIToolTrace) {
 	if trace.Name == "" {
 		return
@@ -115,14 +126,16 @@ func appendToolBlock(blocks *[]AIBlock, trace AIToolTrace) {
 }
 
 type AIApproval struct {
-	Kind      string `json:"kind"`      // "readonly" | "write"
-	State     string `json:"state"`     // "pending" | "approved" | "rejected"
-	Title     string `json:"title"`
-	Impact    string `json:"impact"`
-	ToolName  string `json:"tool_name"`
-	Command   string `json:"command"`
-	Output    string `json:"output,omitempty"`
-	DecidedAt string `json:"decided_at,omitempty"`
+	Kind       string `json:"kind"`      // "readonly" | "write"
+	State      string `json:"state"`     // "pending" | "approved" | "rejected"
+	Title      string `json:"title"`
+	Impact     string `json:"impact"`
+	ToolName   string `json:"tool_name"`
+	Command    string `json:"command"`
+	TargetID   string `json:"target_id,omitempty"`
+	TargetName string `json:"target_name,omitempty"`
+	Output     string `json:"output,omitempty"`
+	DecidedAt  string `json:"decided_at,omitempty"`
 }
 
 type aiTurnMessage struct {
@@ -145,7 +158,77 @@ type aiRunRequest struct {
 	Images       []AIImage
 	Executor     aiToolExecutor
 	OnDelta      func(delta string)
+	OnThinking   func(delta string)
 	OnTool       func(trace AIToolTrace)
+}
+
+type AITokenUsage struct {
+	InputTokens   int64 `json:"input_tokens"`
+	OutputTokens  int64 `json:"output_tokens"`
+	TotalTokens   int64 `json:"total_tokens"`
+	ContextTokens int64 `json:"context_tokens"`
+}
+
+func (u *AITokenUsage) Add(in, out, total int64) {
+	if in < 0 {
+		in = 0
+	}
+	if out < 0 {
+		out = 0
+	}
+	if total <= 0 && (in > 0 || out > 0) {
+		total = in + out
+	}
+	u.InputTokens += in
+	u.OutputTokens += out
+	u.TotalTokens += total
+	if total > 0 {
+		u.ContextTokens = total
+	}
+}
+
+func jsonInt64(m map[string]any, keys ...string) int64 {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			switch n := v.(type) {
+			case float64:
+				if n > 0 {
+					return int64(n)
+				}
+			case int64:
+				if n > 0 {
+					return n
+				}
+			case int:
+				if n > 0 {
+					return int64(n)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func extractPiMsgUsage(m map[string]any) AITokenUsage {
+	var u AITokenUsage
+	if m == nil {
+		return u
+	}
+	raw, ok := m["usage"].(map[string]any)
+	if !ok || raw == nil {
+		return u
+	}
+	in := jsonInt64(raw, "input", "inputTokens", "input_tokens", "prompt_tokens", "promptTokenCount")
+	cacheRead := jsonInt64(raw, "cacheRead", "cache_read_input_tokens", "cacheReadInputTokens")
+	cacheWrite := jsonInt64(raw, "cacheWrite", "cache_creation_input_tokens", "cacheCreationInputTokens")
+	out := jsonInt64(raw, "output", "outputTokens", "output_tokens", "completion_tokens", "candidatesTokenCount")
+	total := jsonInt64(raw, "totalTokens", "total_tokens", "totalTokenCount")
+	effectiveIn := in + cacheRead + cacheWrite
+	if total <= 0 {
+		total = effectiveIn + out
+	}
+	u.Add(effectiveIn, out, total)
+	return u
 }
 
 type aiRunResult struct {
@@ -154,6 +237,7 @@ type aiRunResult struct {
 	Blocks   []AIBlock
 	Approval *AIApproval
 	Engine   string
+	Usage    AITokenUsage
 }
 
 var (
@@ -385,22 +469,40 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
   }
   const tools = [
     {
+      name: "list_authorized_targets",
+      label: "List Authorized Servers",
+      description: "List SSH target servers authorized for the current account in SSH Gateway (returns id, seq, name, host, port, user, tags, remark, enabled, current). Use target_id from this list with remote_* or machine_note_* tools to inspect or coordinate across multiple servers.",
+      parameters: { type: "object", properties: { query: { type: "string", description: "Optional keyword filter on name, host, remark, tags, or id" }, tag: { type: "string", description: "Optional exact tag filter" } } }
+    },
+    {
       name: "remote_inspect",
       label: "Remote Read-Only Inspect",
-      description: "Run a read-only diagnostic command on the target Linux host via SSH Gateway.",
-      parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] }
+      description: "Run a read-only diagnostic command on the current or another authorized Linux host via SSH Gateway. Always provide a concise Chinese purpose explaining what the command does.",
+      parameters: { type: "object", properties: { command: { type: "string" }, purpose: { type: "string", description: "Short explanation of what this command checks or does" }, target_id: { type: "string", description: "Optional authorized target server ID (defaults to current machine)" } }, required: ["command"] }
     },
     {
       name: "remote_read_file",
       label: "Remote Read File",
-      description: "Read a text file from the target host (sensitive paths blocked, secrets redacted).",
-      parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] }
+      description: "Read a text file from the current or another authorized host (sensitive paths blocked, secrets redacted).",
+      parameters: { type: "object", properties: { path: { type: "string" }, purpose: { type: "string", description: "Short explanation of why this file is being read" }, target_id: { type: "string", description: "Optional authorized target server ID (defaults to current machine)" } }, required: ["path"] }
     },
     {
       name: "remote_exec",
       label: "Remote Execute Action",
-      description: "Execute or propose a modifying command on the target host (requires approval unless full mode).",
-      parameters: { type: "object", properties: { command: { type: "string" }, title: { type: "string" }, impact: { type: "string" } }, required: ["command"] }
+      description: "Execute or propose a modifying command on the current or another authorized host (requires approval unless full mode). Always provide title (what it does) and impact.",
+      parameters: { type: "object", properties: { command: { type: "string" }, title: { type: "string", description: "Clear summary of what this command does" }, impact: { type: "string", description: "Expected impact and rollback notes" }, target_id: { type: "string", description: "Optional authorized target server ID (defaults to current machine)" } }, required: ["command"] }
+    },
+    {
+      name: "machine_note_read",
+      label: "Read Machine Note",
+      description: "Read the saved operational note for the current or another authorized machine in SSH Gateway.",
+      parameters: { type: "object", properties: { target_id: { type: "string", description: "Optional authorized target server ID (defaults to current machine)" } } }
+    },
+    {
+      name: "machine_note_write",
+      label: "Write Machine Note",
+      description: "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note for the current or another authorized machine in SSH Gateway (mode='replace' default or 'append'). Keep notes concise and strictly fact-only (hosts/ports, paths, versions, configs, conclusions); never record troubleshooting steps, command logs, or process narration—deduplicate outdated entries instead.",
+      parameters: { type: "object", properties: { content: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] }, target_id: { type: "string", description: "Optional authorized target server ID (defaults to current machine)" } }, required: ["content"] }
     }
   ];
   for (const tool of tools) {
@@ -436,10 +538,11 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 		baseURL = strings.TrimSuffix(baseURL, "/messages")
 	}
 	modelEntry := map[string]any{
-		"id":        req.Model.Model,
-		"name":      req.Model.Name,
-		"reasoning": req.Model.SupportsThinking,
-		"input":     []string{"text", "image"},
+		"id":            req.Model.Model,
+		"name":          req.Model.Name,
+		"reasoning":     req.Model.SupportsThinking,
+		"contextWindow": aiDefaultContextWindow,
+		"input":         []string{"text", "image"},
 	}
 	if req.Model.Protocol == "openai-compat" {
 		lowerURL := strings.ToLower(baseURL)
@@ -452,6 +555,14 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 			}
 			if strings.Contains(lowerURL, "deepseek") || strings.Contains(lowerModel, "deepseek") {
 				compat["supportsReasoningEffort"] = false
+				if req.Model.SupportsThinking && !strings.Contains(lowerModel, "reasoner") {
+					modelEntry["samplingParamsByThinkingLevel"] = map[string]any{
+						"off":    map[string]any{"thinking": map[string]any{"type": "disabled"}},
+						"low":    map[string]any{"thinking": map[string]any{"type": "enabled"}},
+						"medium": map[string]any{"thinking": map[string]any{"type": "enabled"}},
+						"high":   map[string]any{"thinking": map[string]any{"type": "enabled"}},
+					}
+				}
 			}
 			modelEntry["compat"] = compat
 		}
@@ -461,7 +572,7 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 			"gateway": map[string]any{
 				"baseUrl": baseURL,
 				"api":     piAPI,
-				"apiKey":  "GATEWAY_AI_API_KEY",
+				"apiKey":  "$GATEWAY_AI_API_KEY",
 				"models":  []map[string]any{modelEntry},
 			},
 		},
@@ -586,7 +697,11 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 	}
 
 	var textOut strings.Builder
+	var thinkingSeen bool
 	var lastError string
+	var msgEndUsage AITokenUsage
+	var agentEndUsage AITokenUsage
+	hasAgentEndUsage := false
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	doneReading := false
@@ -603,7 +718,8 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 		switch evType {
 		case "message_update":
 			if ame, ok := ev["assistantMessageEvent"].(map[string]any); ok {
-				if ame["type"] == "text_delta" {
+				switch ame["type"] {
+				case "text_delta":
 					if delta, ok := ame["delta"].(string); ok && delta != "" {
 						textOut.WriteString(delta)
 						mu.Lock()
@@ -613,6 +729,26 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 							req.OnDelta(delta)
 						}
 					}
+				case "thinking_delta":
+					if delta, ok := ame["delta"].(string); ok && delta != "" {
+						thinkingSeen = true
+						mu.Lock()
+						appendThinkingBlock(&blocks, delta)
+						mu.Unlock()
+						if req.OnThinking != nil {
+							req.OnThinking(delta)
+						}
+					}
+				}
+			}
+		case "thinking_delta":
+			if delta, ok := ev["delta"].(string); ok && delta != "" {
+				thinkingSeen = true
+				mu.Lock()
+				appendThinkingBlock(&blocks, delta)
+				mu.Unlock()
+				if req.OnThinking != nil {
+					req.OnThinking(delta)
 				}
 			}
 		case "text_delta":
@@ -629,6 +765,10 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 			if m, ok := ev["message"].(map[string]any); ok {
 				if em := extractPiMsgError(m); em != "" {
 					lastError = em
+				}
+				if evType == "message_end" && m["role"] == "assistant" {
+					u := extractPiMsgUsage(m)
+					msgEndUsage.Add(u.InputTokens, u.OutputTokens, u.TotalTokens)
 				}
 			}
 		case "response":
@@ -648,6 +788,17 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 			}
 		case "agent_end":
 			if msgs, ok := ev["messages"].([]any); ok {
+				for _, item := range msgs {
+					m, ok := item.(map[string]any)
+					if !ok || m["role"] != "assistant" {
+						continue
+					}
+					u := extractPiMsgUsage(m)
+					if u.TotalTokens > 0 || u.InputTokens > 0 || u.OutputTokens > 0 {
+						agentEndUsage.Add(u.InputTokens, u.OutputTokens, u.TotalTokens)
+						hasAgentEndUsage = true
+					}
+				}
 				for i := len(msgs) - 1; i >= 0; i-- {
 					m, ok := msgs[i].(map[string]any)
 					if !ok || m["role"] != "assistant" {
@@ -655,6 +806,26 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 					}
 					if em := extractPiMsgError(m); em != "" && lastError == "" {
 						lastError = em
+					}
+					if !thinkingSeen {
+						if parts, ok := m["content"].([]any); ok {
+							var thinkBuf strings.Builder
+							for _, part := range parts {
+								if pm, ok := part.(map[string]any); ok && pm["type"] == "thinking" {
+									if th, ok := pm["thinking"].(string); ok && th != "" {
+										thinkBuf.WriteString(th)
+									} else if th, ok := pm["text"].(string); ok && th != "" {
+										thinkBuf.WriteString(th)
+									}
+								}
+							}
+							if thinkBuf.Len() > 0 {
+								thinkingSeen = true
+								mu.Lock()
+								appendThinkingBlock(&blocks, thinkBuf.String())
+								mu.Unlock()
+							}
+						}
 					}
 					if textOut.Len() == 0 {
 						var extracted strings.Builder
@@ -700,12 +871,17 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 		}
 		return aiRunResult{}, fmt.Errorf("pi 执行失败：%w", waitErr)
 	}
+	finalUsage := msgEndUsage
+	if hasAgentEndUsage {
+		finalUsage = agentEndUsage
+	}
 	return aiRunResult{
 		Text:     strings.TrimSpace(textOut.String()),
 		Tools:    traces,
 		Blocks:   blocks,
 		Approval: approval,
 		Engine:   "pi-rpc",
+		Usage:    finalUsage,
 	}, nil
 }
 
@@ -731,9 +907,9 @@ func runBuiltinCompatRuntime(ctx context.Context, req aiRunRequest) (aiRunResult
 	case "gemini-compat":
 		return runGeminiCompat(ctx, req)
 	default:
-		text, tr, blks, ap, err := runOpenAICompat(ctx, req)
+		text, tr, blks, ap, usage, err := runOpenAICompat(ctx, req)
 		traces, approval = tr, ap
-		return aiRunResult{Text: text, Tools: traces, Blocks: blks, Approval: approval, Engine: "builtin"}, err
+		return aiRunResult{Text: text, Tools: traces, Blocks: blks, Approval: approval, Engine: "builtin", Usage: usage}, err
 	}
 }
 
@@ -746,12 +922,28 @@ func openAIToolDefinitions() []map[string]any {
 		{
 			"type": "function",
 			"function": map[string]any{
-				"name":        "remote_inspect",
-				"description": "Run a read-only diagnostic shell command on the target Linux host via SSH Gateway.",
+				"name":        "list_authorized_targets",
+				"description": "List SSH target servers authorized for the current account in SSH Gateway (id, seq, name, host, port, user, tags, remark, enabled, current).",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"command": map[string]any{"type": "string", "description": "Read-only command to execute"},
+						"query": map[string]any{"type": "string", "description": "Optional keyword filter on name, host, remark, tags, or id"},
+						"tag":   map[string]any{"type": "string", "description": "Optional exact tag filter"},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "remote_inspect",
+				"description": "Run a read-only diagnostic shell command on the current or another authorized Linux host via SSH Gateway. Provide a concise purpose explaining what the command does.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"command":   map[string]any{"type": "string", "description": "Read-only command to execute"},
+						"purpose":   map[string]any{"type": "string", "description": "Short explanation of what this command checks or does"},
+						"target_id": map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
 					},
 					"required": []string{"command"},
 				},
@@ -761,11 +953,13 @@ func openAIToolDefinitions() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "remote_read_file",
-				"description": "Read a text file on the target host via SFTP (sensitive files are blocked and secrets redacted).",
+				"description": "Read a text file on the current or another authorized host via SFTP (sensitive files are blocked and secrets redacted).",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"path": map[string]any{"type": "string", "description": "Absolute or ~/ file path"},
+						"path":      map[string]any{"type": "string", "description": "Absolute or ~/ file path"},
+						"purpose":   map[string]any{"type": "string", "description": "Short explanation of why this file is being read"},
+						"target_id": map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
 					},
 					"required": []string{"path"},
 				},
@@ -775,22 +969,52 @@ func openAIToolDefinitions() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "remote_exec",
-				"description": "Execute or propose a modifying/remediation command on the target host.",
+				"description": "Execute or propose a modifying/remediation command on the current or another authorized host.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"command": map[string]any{"type": "string", "description": "Shell command to run"},
-						"title":   map[string]any{"type": "string", "description": "Short human-readable summary"},
-						"impact":  map[string]any{"type": "string", "description": "Expected impact and rollback notes"},
+						"command":   map[string]any{"type": "string", "description": "Shell command to run"},
+						"title":     map[string]any{"type": "string", "description": "Short human-readable summary"},
+						"impact":    map[string]any{"type": "string", "description": "Expected impact and rollback notes"},
+						"target_id": map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
 					},
 					"required": []string{"command"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "machine_note_read",
+				"description": "Read the saved operational note for the current or another authorized machine in SSH Gateway.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"target_id": map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "machine_note_write",
+				"description": "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note for the current or another authorized machine in SSH Gateway (mode: replace or append). Keep notes concise and strictly fact-only (hosts/ports, paths, versions, configs, conclusions); omit troubleshooting steps, command logs, or process narration.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"content":   map[string]any{"type": "string", "description": "Note content to write (UTF-8 text)"},
+						"mode":      map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace (default) or append"},
+						"target_id": map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
+					},
+					"required": []string{"content"},
 				},
 			},
 		},
 	}
 }
 
-func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTrace, []AIBlock, *AIApproval, error) {
+func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTrace, []AIBlock, *AIApproval, AITokenUsage, error) {
 	baseURL := req.Model.APIURL
 	if baseURL == "" {
 		baseURL = defaultAPIURL("openai-compat")
@@ -824,6 +1048,7 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 	var traces []AIToolTrace
 	var blocks []AIBlock
 	var approval *AIApproval
+	var usage AITokenUsage
 	client := aiHTTPClient()
 
 	for round := 0; round < aiMaxToolRounds; round++ {
@@ -836,15 +1061,26 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 		}
 		if req.OnDelta != nil {
 			body["stream"] = true
+			body["stream_options"] = map[string]any{"include_usage": true}
 		}
 		isDeepSeek := strings.Contains(strings.ToLower(baseURL), "deepseek") || strings.Contains(strings.ToLower(req.Model.Model), "deepseek")
-		if req.Model.SupportsThinking && req.Thinking != "" && req.Thinking != "off" && !isDeepSeek {
-			body["reasoning_effort"] = req.Thinking
+		if req.Model.SupportsThinking {
+			if isDeepSeek {
+				if !strings.Contains(strings.ToLower(req.Model.Model), "reasoner") {
+					if req.Thinking != "" && req.Thinking != "off" {
+						body["thinking"] = map[string]any{"type": "enabled"}
+					} else {
+						body["thinking"] = map[string]any{"type": "disabled"}
+					}
+				}
+			} else if req.Thinking != "" && req.Thinking != "off" {
+				body["reasoning_effort"] = req.Thinking
+			}
 		}
 		rawBody, _ := json.Marshal(body)
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 		if err != nil {
-			return "", traces, blocks, approval, err
+			return "", traces, blocks, approval, usage, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		if req.Model.APIKey != "" {
@@ -852,12 +1088,12 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 		}
 		resp, err := client.Do(httpReq)
 		if err != nil {
-			return "", traces, blocks, approval, fmt.Errorf("调用 AI 接口失败：%w", err)
+			return "", traces, blocks, approval, usage, fmt.Errorf("调用 AI 接口失败：%w", err)
 		}
 		if resp.StatusCode >= 400 {
 			respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 			resp.Body.Close()
-			return "", traces, blocks, approval, fmt.Errorf("AI 接口返回错误（%d）：%s", resp.StatusCode, compactAPIError(respBody))
+			return "", traces, blocks, approval, usage, fmt.Errorf("AI 接口返回错误（%d）：%s", resp.StatusCode, compactAPIError(respBody))
 		}
 		type openAIToolCall struct {
 			ID       string `json:"id"`
@@ -888,6 +1124,11 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 					continue
 				}
 				var chunk struct {
+					Usage *struct {
+						PromptTokens     int64 `json:"prompt_tokens"`
+						CompletionTokens int64 `json:"completion_tokens"`
+						TotalTokens      int64 `json:"total_tokens"`
+					} `json:"usage"`
 					Choices []struct {
 						Delta struct {
 							Content          string `json:"content"`
@@ -904,7 +1145,13 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 						} `json:"delta"`
 					} `json:"choices"`
 				}
-				if err := json.Unmarshal([]byte(data), &chunk); err != nil || len(chunk.Choices) == 0 {
+				if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+					continue
+				}
+				if chunk.Usage != nil {
+					usage.Add(chunk.Usage.PromptTokens, chunk.Usage.CompletionTokens, chunk.Usage.TotalTokens)
+				}
+				if len(chunk.Choices) == 0 {
 					continue
 				}
 				d := chunk.Choices[0].Delta
@@ -916,6 +1163,10 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 				}
 				if d.ReasoningContent != "" {
 					reasonBuf.WriteString(d.ReasoningContent)
+					appendThinkingBlock(&blocks, d.ReasoningContent)
+					if req.OnThinking != nil {
+						req.OnThinking(d.ReasoningContent)
+					}
 				}
 				for _, tc := range d.ToolCalls {
 					existing, ok := tcMap[tc.Index]
@@ -948,6 +1199,11 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 			respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 			resp.Body.Close()
 			var parsed struct {
+				Usage *struct {
+					PromptTokens     int64 `json:"prompt_tokens"`
+					CompletionTokens int64 `json:"completion_tokens"`
+					TotalTokens      int64 `json:"total_tokens"`
+				} `json:"usage"`
 				Choices []struct {
 					Message struct {
 						Role             string           `json:"role"`
@@ -958,12 +1214,21 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 				} `json:"choices"`
 			}
 			if err := json.Unmarshal(respBody, &parsed); err != nil || len(parsed.Choices) == 0 {
-				return "", traces, blocks, approval, fmt.Errorf("AI 接口返回格式无法解析")
+				return "", traces, blocks, approval, usage, fmt.Errorf("AI 接口返回格式无法解析")
+			}
+			if parsed.Usage != nil {
+				usage.Add(parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, parsed.Usage.TotalTokens)
 			}
 			msg := parsed.Choices[0].Message
 			msgText = extractOpenAIContentText(msg.Content)
 			reasoningContent = strings.TrimSpace(msg.ReasoningContent)
 			toolCalls = msg.ToolCalls
+			if reasoningContent != "" {
+				appendThinkingBlock(&blocks, reasoningContent)
+				if req.OnThinking != nil {
+					req.OnThinking(reasoningContent)
+				}
+			}
 			if msgText != "" && req.OnDelta != nil {
 				req.OnDelta(msgText)
 			}
@@ -978,7 +1243,7 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 			appendTextBlock(&blocks, msgText)
 		}
 		if len(toolCalls) == 0 || req.Executor == nil {
-			return msgText, traces, blocks, approval, nil
+			return msgText, traces, blocks, approval, usage, nil
 		}
 
 		assistantMsg := map[string]any{"role": "assistant", "content": msgText, "tool_calls": toolCalls}
@@ -1014,12 +1279,12 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 		}
 		if stopForApproval {
 			if msgText != "" {
-				return msgText, traces, blocks, approval, nil
+				return msgText, traces, blocks, approval, usage, nil
 			}
-			return "该操作需要你的确认后才会执行，请核对下方命令预览。", traces, blocks, approval, nil
+			return "该操作需要你的确认后才会执行，请核对下方命令预览。", traces, blocks, approval, usage, nil
 		}
 	}
-	return "已完成本轮工具分析，请查看工具输出详情。", traces, blocks, approval, nil
+	return "已完成本轮工具分析，请查看工具输出详情。", traces, blocks, approval, usage, nil
 }
 
 func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error) {
@@ -1060,25 +1325,41 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 
 	tools := []map[string]any{
 		{
+			"name":         "list_authorized_targets",
+			"description":  "List SSH target servers authorized for the current account in SSH Gateway.",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "tag": map[string]any{"type": "string"}}},
+		},
+		{
 			"name":         "remote_inspect",
-			"description":  "Run a read-only diagnostic shell command on the target Linux host via SSH Gateway.",
-			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}, "required": []string{"command"}},
+			"description":  "Run a read-only diagnostic shell command on the current or another authorized Linux host via SSH Gateway.",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}, "purpose": map[string]any{"type": "string"}, "target_id": map[string]any{"type": "string"}}, "required": []string{"command"}},
 		},
 		{
 			"name":         "remote_read_file",
-			"description":  "Read a text file on the target host via SFTP (sensitive files blocked, secrets redacted).",
-			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}, "required": []string{"path"}},
+			"description":  "Read a text file on the current or another authorized host via SFTP (sensitive files blocked, secrets redacted).",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "purpose": map[string]any{"type": "string"}, "target_id": map[string]any{"type": "string"}}, "required": []string{"path"}},
 		},
 		{
 			"name":         "remote_exec",
-			"description":  "Execute or propose a modifying command on the target host.",
-			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "impact": map[string]any{"type": "string"}}, "required": []string{"command"}},
+			"description":  "Execute or propose a modifying command on the current or another authorized host.",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "impact": map[string]any{"type": "string"}, "target_id": map[string]any{"type": "string"}}, "required": []string{"command"}},
+		},
+		{
+			"name":         "machine_note_read",
+			"description":  "Read the saved operational note for the current or another authorized machine in SSH Gateway.",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"target_id": map[string]any{"type": "string"}}},
+		},
+		{
+			"name":         "machine_note_write",
+			"description":  "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note (mode: replace or append), keeping it concise and strictly fact-only without troubleshooting steps, command logs, or process narration.",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"content": map[string]any{"type": "string"}, "mode": map[string]any{"type": "string", "enum": []string{"replace", "append"}}, "target_id": map[string]any{"type": "string"}}, "required": []string{"content"}},
 		},
 	}
 
 	var traces []AIToolTrace
 	var blocks []AIBlock
 	var approval *AIApproval
+	var usage AITokenUsage
 	client := aiHTTPClient()
 
 	for round := 0; round < aiMaxToolRounds; round++ {
@@ -1118,6 +1399,10 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 			return aiRunResult{Tools: traces, Approval: approval, Engine: "builtin"}, fmt.Errorf("AI 接口返回错误（%d）：%s", resp.StatusCode, compactAPIError(respBody))
 		}
 		var parsed struct {
+			Usage *struct {
+				InputTokens  int64 `json:"input_tokens"`
+				OutputTokens int64 `json:"output_tokens"`
+			} `json:"usage"`
 			Content []struct {
 				Type  string         `json:"type"`
 				Text  string         `json:"text"`
@@ -1127,7 +1412,10 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 			} `json:"content"`
 		}
 		if err := json.Unmarshal(respBody, &parsed); err != nil {
-			return aiRunResult{Tools: traces, Approval: approval, Engine: "builtin"}, fmt.Errorf("AI 接口返回格式无法解析")
+			return aiRunResult{Tools: traces, Approval: approval, Engine: "builtin", Usage: usage}, fmt.Errorf("AI 接口返回格式无法解析")
+		}
+		if parsed.Usage != nil {
+			usage.Add(parsed.Usage.InputTokens, parsed.Usage.OutputTokens, 0)
 		}
 		var textParts []string
 		var toolUses []struct {
@@ -1157,7 +1445,7 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 			}
 		}
 		if len(toolUses) == 0 || req.Executor == nil {
-			return aiRunResult{Text: roundText, Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin"}, nil
+			return aiRunResult{Text: roundText, Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin", Usage: usage}, nil
 		}
 
 		messages = append(messages, map[string]any{"role": "assistant", "content": parsed.Content})
@@ -1191,10 +1479,10 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 			if text == "" {
 				text = "该操作需要你的确认后才会执行，请核对下方命令预览。"
 			}
-			return aiRunResult{Text: text, Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin"}, nil
+			return aiRunResult{Text: text, Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin", Usage: usage}, nil
 		}
 	}
-	return aiRunResult{Text: "已完成本轮工具分析，请查看工具输出详情。", Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin"}, nil
+	return aiRunResult{Text: "已完成本轮工具分析，请查看工具输出详情。", Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin", Usage: usage}, nil
 }
 
 func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error) {
@@ -1229,25 +1517,41 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 
 	toolDecls := []map[string]any{
 		{
+			"name":        "list_authorized_targets",
+			"description": "List SSH target servers authorized for the current account in SSH Gateway.",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"query": map[string]any{"type": "STRING"}, "tag": map[string]any{"type": "STRING"}}},
+		},
+		{
 			"name":        "remote_inspect",
-			"description": "Run a read-only diagnostic shell command on the target Linux host.",
-			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"command": map[string]any{"type": "STRING"}}, "required": []string{"command"}},
+			"description": "Run a read-only diagnostic shell command on the current or another authorized Linux host.",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"command": map[string]any{"type": "STRING"}, "purpose": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"command"}},
 		},
 		{
 			"name":        "remote_read_file",
-			"description": "Read a text file on the target host (sensitive files blocked, secrets redacted).",
-			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"path": map[string]any{"type": "STRING"}}, "required": []string{"path"}},
+			"description": "Read a text file on the current or another authorized host (sensitive files blocked, secrets redacted).",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"path": map[string]any{"type": "STRING"}, "purpose": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"path"}},
 		},
 		{
 			"name":        "remote_exec",
-			"description": "Execute or propose a modifying command on the target host.",
-			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"command": map[string]any{"type": "STRING"}, "title": map[string]any{"type": "STRING"}, "impact": map[string]any{"type": "STRING"}}, "required": []string{"command"}},
+			"description": "Execute or propose a modifying command on the current or another authorized host.",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"command": map[string]any{"type": "STRING"}, "title": map[string]any{"type": "STRING"}, "impact": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"command"}},
+		},
+		{
+			"name":        "machine_note_read",
+			"description": "Read the saved operational note for the current or another authorized machine in SSH Gateway.",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"target_id": map[string]any{"type": "STRING"}}},
+		},
+		{
+			"name":        "machine_note_write",
+			"description": "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note (mode: replace or append), keeping it concise and strictly fact-only without troubleshooting steps, command logs, or process narration.",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"content": map[string]any{"type": "STRING"}, "mode": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"content"}},
 		},
 	}
 
 	var traces []AIToolTrace
 	var blocks []AIBlock
 	var approval *AIApproval
+	var usage AITokenUsage
 	client := aiHTTPClient()
 
 	for round := 0; round < aiMaxToolRounds; round++ {
@@ -1282,6 +1586,11 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 			return aiRunResult{Tools: traces, Approval: approval, Engine: "builtin"}, fmt.Errorf("AI 接口返回错误（%d）：%s", resp.StatusCode, compactAPIError(respBody))
 		}
 		var parsed struct {
+			UsageMetadata *struct {
+				PromptTokenCount     int64 `json:"promptTokenCount"`
+				CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+				TotalTokenCount      int64 `json:"totalTokenCount"`
+			} `json:"usageMetadata"`
 			Candidates []struct {
 				Content struct {
 					Parts []struct {
@@ -1295,7 +1604,10 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 			} `json:"candidates"`
 		}
 		if err := json.Unmarshal(respBody, &parsed); err != nil || len(parsed.Candidates) == 0 {
-			return aiRunResult{Tools: traces, Approval: approval, Engine: "builtin"}, fmt.Errorf("AI 接口返回格式无法解析")
+			return aiRunResult{Tools: traces, Approval: approval, Engine: "builtin", Usage: usage}, fmt.Errorf("AI 接口返回格式无法解析")
+		}
+		if parsed.UsageMetadata != nil {
+			usage.Add(parsed.UsageMetadata.PromptTokenCount, parsed.UsageMetadata.CandidatesTokenCount, parsed.UsageMetadata.TotalTokenCount)
 		}
 		var textParts []string
 		var calls []builtinToolCall
@@ -1315,7 +1627,7 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 			}
 		}
 		if len(calls) == 0 || req.Executor == nil {
-			return aiRunResult{Text: roundText, Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin"}, nil
+			return aiRunResult{Text: roundText, Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin", Usage: usage}, nil
 		}
 
 		contents = append(contents, map[string]any{"role": "model", "parts": parsed.Candidates[0].Content.Parts})
@@ -1350,10 +1662,10 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 			if text == "" {
 				text = "该操作需要你的确认后才会执行，请核对下方命令预览。"
 			}
-			return aiRunResult{Text: text, Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin"}, nil
+			return aiRunResult{Text: text, Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin", Usage: usage}, nil
 		}
 	}
-	return aiRunResult{Text: "已完成本轮工具分析，请查看工具输出详情。", Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin"}, nil
+	return aiRunResult{Text: "已完成本轮工具分析，请查看工具输出详情。", Tools: traces, Blocks: blocks, Approval: approval, Engine: "builtin", Usage: usage}, nil
 }
 
 func pingAIModel(ctx context.Context, model resolvedAIModel) error {

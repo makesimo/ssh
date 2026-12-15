@@ -8,20 +8,75 @@ test('连接列表精简操作，编辑详情内确认删除，取消保留编�
   await page.getByRole('button', { name: '进入中转台' }).click()
   await expect(page.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
   const id = 'compact-connection-actions'
-  expect((await page.request.post('/api/targets', { data: { ...fixture.multi_target, id, name: '精简连接验收', tags: ['界面验收'] } })).ok()).toBe(true)
+  const secondID = 'compact-connection-actions-second'
+  expect((await page.request.post('/api/targets', { data: { ...fixture.multi_target, id, name: '精简连接验收', tags: ['z-验收分组', '界面验收'] } })).ok()).toBe(true)
+  expect((await page.request.post('/api/targets', { data: { ...fixture.multi_target, id: secondID, name: '000-后建按序号排后面', relay_user: 'relay-seq-second', tags: ['a-验收分组', '界面验收'] } })).ok()).toBe(true)
   try {
     await page.reload()
     await page.getByLabel('筛选机器标签').selectOption('界面验收')
+    await expect(page.locator('.ssh-connections-table thead th').nth(0)).toContainText('序号')
+    await expect(page.locator('.ssh-connections-table thead th').nth(1)).toContainText('标签')
+    await expect(page.locator('.ssh-connections-table thead th').nth(2)).toContainText('目标服务器')
+    const dataRows = page.locator('.ssh-connections-table tbody tr')
+    await expect(dataRows).toHaveCount(2)
+    // 默认按序号升序排序：先创建的排在前面，即使后创建的名称字母更靠前。
+    await expect(dataRows.nth(0)).toContainText('精简连接验收')
+    await expect(dataRows.nth(1)).toContainText('000-后建按序号排后面')
+    const seq1 = Number((await dataRows.nth(0).locator('.seq-cell').textContent())?.trim())
+    const seq2 = Number((await dataRows.nth(1).locator('.seq-cell').textContent())?.trim())
+    expect(seq1).toBeGreaterThan(0)
+    expect(seq2).toBeGreaterThan(seq1)
+
+    // 切换按分组排序：a-验收分组 排在 z-验收分组 前面；切回按序号排序恢复原序。
+    await page.getByLabel('排序方式').selectOption('tag')
+    await expect(dataRows.nth(0)).toContainText('000-后建按序号排后面')
+    await expect(dataRows.nth(1)).toContainText('精简连接验收')
+    await page.getByLabel('排序方式').selectOption('seq')
+    await expect(dataRows.nth(0)).toContainText('精简连接验收')
+
+    // 默认每页 50 条，不显示跳转输入框。
+    const pagination = page.getByRole('navigation', { name: '连接分页', exact: true })
+    await expect(pagination.getByLabel('每页条数')).toHaveValue('50')
+    await expect(pagination.getByRole('button', { name: '跳转', exact: true })).toHaveCount(0)
+
+    // 「不显示标签」支持多选、显示隐藏数量并在刷新后保留。
+    const hideTrigger = page.getByRole('button', { name: /不显示标签/ })
+    await hideTrigger.click()
+    const hidePopover = page.getByRole('group', { name: '不显示标签', exact: true })
+    await hidePopover.getByLabel('a-验收分组', { exact: true }).check()
+    await expect(hideTrigger).toContainText('1')
+    await expect(dataRows).toHaveCount(1)
+    await expect(dataRows.nth(0)).toContainText('精简连接验收')
+    await hidePopover.getByRole('button', { name: '清空', exact: true }).click()
+    await expect(dataRows).toHaveCount(2)
+
     const row = page.getByRole('row').filter({ hasText: '精简连接验收' })
     await expect(row).toBeVisible()
-    for (const name of ['连接参数', '禁用', '测试', '删除']) {
+    // 点击行选中后具有明显选中态，且仅当前行被选中。
+    await row.locator('.seq-cell').click()
+    await expect(row).toHaveClass(/\bis-selected\b/)
+    await expect(row).toHaveAttribute('aria-selected', 'true')
+    await expect(dataRows.nth(1)).not.toHaveClass(/\bis-selected\b/)
+    for (const name of ['连接参数', '禁用', '测试', '删除', '笔记', '复制']) {
       await expect(row.getByRole('button', { name, exact: true })).toHaveCount(0)
     }
+    const copyBtn = row.getByRole('button', { name: '复制连接信息', exact: true })
+    await expect(copyBtn).toBeVisible()
+    await expect(copyBtn).not.toHaveClass(/\bprimary\b/)
+    await expect(row.getByRole('button', { name: '连接终端', exact: true })).toBeVisible()
+    await expect(row.getByRole('button', { name: '编辑', exact: true })).toBeVisible()
     await expect(row.locator('.connection-account-select')).toBeVisible()
+    await expect(row.locator('.connection-account-select')).toContainText('原始凭证 ·')
     await expect(row.locator('.connection-channel-select')).toBeVisible()
     await page.screenshot({ path: 'test-results/compact-list-light.png' })
     await page.getByRole('button', { name: /切换黑色主题/ }).click()
     await page.screenshot({ path: 'test-results/compact-list-dark.png' })
+    await row.getByRole('button', { name: '更多操作', exact: true }).click()
+    const menu = page.getByRole('menu', { name: '更多操作', exact: true })
+    await expect(menu.getByRole('menuitem', { name: '笔记', exact: true })).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: '复制', exact: true })).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: '删除', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
     await row.getByRole('button', { name: '编辑', exact: true }).click()
     const editor = page.getByRole('dialog', { name: '编辑 SSH 连接' })
     await editor.getByLabel('名称', { exact: true }).fill('未保存草稿')
@@ -37,5 +92,26 @@ test('连接列表精简操作，编辑详情内确认删除，取消保留编�
     await confirm.getByRole('button', { name: '确认删除', exact: true }).click()
     await expect(editor).not.toBeVisible()
     await expect(row).toHaveCount(0)
-  } finally { await page.request.delete(`/api/targets/${id}`, { data: {} }) }
+
+    // 通过列表「···」菜单删除：先弹确认框，取消保留，确认后真正删除。
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const secondRow = page.getByRole('row').filter({ hasText: '000-后建按序号排后面' })
+    await expect(secondRow).toBeVisible()
+    await secondRow.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menu', { name: '更多操作', exact: true }).getByRole('menuitem', { name: '删除', exact: true }).click()
+    await expect(confirm).toBeVisible()
+    await expect(confirm).toContainText('000-后建按序号排后面')
+    await confirm.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(confirm).not.toBeVisible()
+    await expect(secondRow).toBeVisible()
+    await secondRow.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('menu', { name: '更多操作', exact: true }).getByRole('menuitem', { name: '删除', exact: true }).click()
+    await expect(confirm).toBeVisible()
+    await confirm.getByRole('button', { name: '确认删除', exact: true }).click()
+    await expect(confirm).not.toBeVisible()
+    await expect(secondRow).toHaveCount(0)
+  } finally {
+    await page.request.delete(`/api/targets/${id}`, { data: {} })
+    await page.request.delete(`/api/targets/${secondID}`, { data: {} })
+  }
 })

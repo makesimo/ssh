@@ -2,7 +2,7 @@ import { msg, locale } from './i18n'
 import { native } from './desktop'
 
 export function machineWindowTitle(name: string) {
-  return `SSH-${name} — WebSSH`
+  return `H-${name} — WebSSH`
 }
 
 export async function openMachineWindow(targetID: string, selection = '') {

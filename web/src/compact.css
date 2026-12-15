@@ -218,6 +218,38 @@
   padding: 14px;
 }
 
+#app .target-editor .editor-link {
+  padding: 2px 6px;
+  min-height: 22px;
+  font-size: 11.5px;
+}
+
+#app .target-editor .tag-input-box input {
+  padding: 2px 0;
+  min-height: 24px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+#app .target-editor .tag-add-button {
+  padding: 2px 9px;
+  min-height: 24px;
+  font-size: 11.5px;
+}
+
+#app .target-editor .tag-chip {
+  padding: 3px 8px;
+  min-height: 22px;
+  font-size: 11.5px;
+}
+
+#app .target-editor .tag-choice {
+  padding: 4px 10px;
+  min-height: 26px;
+  font-size: 11.5px;
+}
+
 #app .compact-menu {
   padding: 5px;
 }
@@ -527,10 +559,67 @@
 
 /* Connection Table Access Cell & Column Proportions */
 #app .connection-list .target-address {
-  display: block;
+  display: inline-block;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  color: var(--text-primary, var(--text));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+#app .connection-list .target-address .target-port {
+  color: var(--text-secondary, var(--muted));
+  font-weight: 500;
+}
+
+#app .connection-list .target-primary-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+#app .connection-list .target-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+#app .connection-list .target-meta-row .target-name {
+  margin-top: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary, var(--muted));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+}
+
+#app .connection-list .target-meta-row .target-tunnel,
+#app .connection-list .target-meta-row .target-jump {
+  margin-top: 0;
+  padding: 0 6px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+
+#app .connection-list .target-meta-row .target-remark {
+  margin-top: 0;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 2;
 }
 
 #app .connection-list .inline-link {
@@ -541,9 +630,10 @@
 
 #app .target-status-mappings {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 #app .target-status-mappings .inline-link {
@@ -563,8 +653,8 @@
 }
 
 #app .connection-list .connection-access-cell .account-select {
-  max-width: 168px;
-  width: 100%;
+  max-width: 132px;
+  width: 132px;
 }
 
 #app .connection-list .connection-access-cell .account-select select,
@@ -585,12 +675,12 @@
 }
 
 #app .connection-list .relay-channel-select {
-  width: 100%;
-  max-width: 124px;
+  width: 78px;
+  max-width: 78px;
 }
 
 #app .connection-list .relay-channel-select select {
-  font-family: var(--font-mono);
+  font-family: inherit;
 }
 
 #app .relay-config-link {
@@ -605,9 +695,219 @@
   line-height: 1.3;
 }
 
+#app .ssh-connections-table th {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+#app .ssh-connections-table td {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+#app .ssh-connections-table .table-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#app .ssh-connections-table .table-sort-btn:hover,
+#app .ssh-connections-table .table-sort-btn.active {
+  color: var(--accent-text, var(--accent));
+}
+
+#app .connection-filters .sort-filter-select select {
+  min-width: 110px;
+  padding-right: 28px;
+}
+
+#app .hidden-tags-picker {
+  position: relative;
+}
+
+#app .hidden-tags-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--text-primary);
+  background: var(--bg-input-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#app .hidden-tags-trigger.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--accent));
+}
+
+#app .hidden-tags-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+#app .hidden-tags-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 168px;
+  max-width: 240px;
+  padding: 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+}
+
+#app .hidden-tags-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+#app .hidden-tags-option {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 5px 7px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#app .hidden-tags-option:hover {
+  background: var(--bg-subtle);
+}
+
+#app .hidden-tags-option input {
+  width: 14px;
+  height: 14px;
+  min-height: 14px;
+  margin: 0;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+#app .hidden-tags-empty {
+  margin: 0;
+  padding: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+#app .hidden-tags-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+#app .ssh-connections-table .seq-heading,
+#app .ssh-connections-table .seq-cell {
+  width: 52px;
+  min-width: 48px;
+  text-align: center;
+  padding-left: 8px;
+  padding-right: 8px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted, var(--muted));
+  white-space: nowrap;
+}
+
+/* Global table row hover & selection contrast across the entire application */
+#app table tbody tr {
+  transition: background-color 120ms ease;
+}
+
+#app table tbody tr:hover td {
+  background: rgba(59, 91, 253, 0.065);
+}
+
+#app table tbody tr.is-selected td,
+#app table tbody tr.selected td,
+#app table tbody tr[aria-selected="true"] td {
+  background: rgba(59, 91, 253, 0.14);
+}
+
+#app table tbody tr.is-selected:hover td,
+#app table tbody tr.selected:hover td,
+#app table tbody tr[aria-selected="true"]:hover td {
+  background: rgba(59, 91, 253, 0.18);
+}
+
+#app table tbody tr.is-selected td:first-child,
+#app table tbody tr.selected td:first-child,
+#app table tbody tr[aria-selected="true"] td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent, #3b5bfd);
+}
+
+:root[data-theme="dark"] #app table tbody tr:hover td {
+  background: rgba(110, 142, 255, 0.14);
+}
+
+:root[data-theme="dark"] #app table tbody tr.is-selected td,
+:root[data-theme="dark"] #app table tbody tr.selected td,
+:root[data-theme="dark"] #app table tbody tr[aria-selected="true"] td {
+  background: rgba(110, 142, 255, 0.24);
+}
+
+:root[data-theme="dark"] #app table tbody tr.is-selected:hover td,
+:root[data-theme="dark"] #app table tbody tr.selected:hover td,
+:root[data-theme="dark"] #app table tbody tr[aria-selected="true"]:hover td {
+  background: rgba(110, 142, 255, 0.29);
+}
+
+#app .ssh-connections-table .tag-heading,
+#app .ssh-connections-table .tag-cell {
+  white-space: nowrap;
+  min-width: 76px;
+}
+
+#app .row-action-menu button.danger-text {
+  color: var(--danger-text);
+}
+
+#app .row-action-menu button.danger-text:hover:not(:disabled) {
+  background: var(--danger-bg);
+}
+
 #app .ssh-connections-table .row-actions {
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 #app .ssh-connections-table .row-actions button {
@@ -616,6 +916,50 @@
   min-height: 25px;
   line-height: 1.3;
   border-radius: 6px;
+}
+
+#app .ssh-connections-table .row-actions .row-more-button {
+  min-width: 26px;
+  padding: 3px 6px;
+  letter-spacing: 1px;
+  color: var(--text-secondary, var(--muted));
+}
+
+.row-action-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 112px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default, var(--border));
+  background: var(--bg-surface, var(--panel));
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row-action-menu button {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary, var(--text));
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.3;
+  min-height: 28px;
+  cursor: pointer;
+}
+
+.row-action-menu button:hover:not(:disabled) {
+  background: var(--bg-hover, var(--subtle));
+}
+
+.row-action-menu button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 @media (min-width: 761px) {
@@ -668,14 +1012,24 @@
     font-size: 11.5px;
   }
   #app .connection-list :is(th, td) {
-    padding: 10px 10px;
+    padding: 8px 10px;
   }
-  #app .connection-list th:nth-child(1) { width: 21%; }
-  #app .connection-list th:nth-child(2) { width: 8%; }
-  #app .connection-list th:nth-child(3) { width: 10%; }
-  #app .connection-list th:nth-child(4) { width: 16%; }
-  #app .connection-list th:nth-child(5) { width: 21%; }
-  #app .connection-list th:nth-child(6) { width: 24%; }
+  #app .connection-list .ssh-connections-table {
+    table-layout: auto;
+  }
+  #app .connection-list .ssh-connections-table th {
+    padding: 7px 10px;
+  }
+  #app .connection-list .ssh-connections-table td {
+    padding: 6px 10px;
+  }
+  #app .connection-list .ssh-connections-table th:nth-child(1) { width: 52px; }
+  #app .connection-list .ssh-connections-table th:nth-child(2) { width: 1%; min-width: 76px; }
+  #app .connection-list .ssh-connections-table th:nth-child(3) { width: auto; }
+  #app .connection-list .ssh-connections-table th:nth-child(4) { width: 1%; }
+  #app .connection-list .ssh-connections-table th:nth-child(5) { width: 1%; }
+  #app .connection-list .ssh-connections-table th:nth-child(6) { width: 1%; }
+  #app .connection-list .ssh-connections-table th:nth-child(7) { width: 1%; }
   #app .connection-list .tunnel-table {
     table-layout: fixed;
     min-width: 960px;

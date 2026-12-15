@@ -515,6 +515,10 @@ label {
   background: var(--bg-surface);
 }
 
+.isolation-note + .isolation-note {
+  margin-top: 10px;
+}
+
 .isolation-note strong {
   display: block;
   color: var(--text-primary);
@@ -1303,20 +1307,26 @@ tbody tr:last-child td {
 }
 
 .target-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 80px;
-  max-width: 190px;
-  white-space: normal;
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .target-tags .badge {
   margin: 0;
-  padding: 2px 7px;
-  font-size: 10.5px;
+  padding: 0;
+  font-size: 12px;
   font-weight: 550;
-  border-radius: var(--radius-full);
+  color: var(--text-primary);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
   overflow-wrap: anywhere;
   max-width: 100%;
 }
@@ -1357,13 +1367,13 @@ tbody tr:last-child td {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 550;
   color: var(--success-text);
-  background: var(--success-bg);
-  border: 1px solid var(--success-border);
-  padding: 2px 8px;
-  border-radius: var(--radius-full);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
   line-height: 1.45;
   white-space: nowrap;
 }
@@ -1371,16 +1381,16 @@ tbody tr:last-child td {
 .status-pill i {
   display: inline-block;
   background: currentColor;
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
 .status-pill.disabled {
-  background: var(--neutral-pill-bg);
+  background: transparent;
   color: var(--neutral-pill-text);
-  border-color: var(--neutral-pill-border);
+  border-color: transparent;
 }
 
 .connection-account-select {

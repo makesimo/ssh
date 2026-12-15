@@ -48,6 +48,7 @@ type TerminalEvent struct {
 	Message string `json:"message,omitempty"`
 }
 type nativeTerminal struct {
+	target  string
 	cancel  context.CancelFunc
 	session *TerminalSession
 	credit  chan struct{}
@@ -392,7 +393,7 @@ func (d *Desktop) OpenTerminal(id, target string, emit func(TerminalEvent), sele
 		return fmt.Errorf("终端已存在或数量达到上限")
 	}
 	ctx, cancel := context.WithCancel(d.ctx)
-	state := &nativeTerminal{cancel: cancel, credit: make(chan struct{}, 16)}
+	state := &nativeTerminal{target: target, cancel: cancel, credit: make(chan struct{}, 16)}
 	d.terminals[id] = state
 	d.terminalMu.Unlock()
 	selected, err := d.store.terminalRecord(ctx, target, selection, endpoint != nil)
@@ -472,6 +473,28 @@ func (d *Desktop) TerminalInput(id, data string, columns, rows int) error {
 		return session.Resize(columns, rows)
 	}
 	return session.Write(data)
+}
+func (d *Desktop) InjectRootPassword(id string) error {
+	d.terminalMu.Lock()
+	state := d.terminals[id]
+	var session *TerminalSession
+	var target string
+	if state != nil {
+		session = state.session
+		target = state.target
+	}
+	d.terminalMu.Unlock()
+	if session == nil {
+		return fmt.Errorf("终端已断开")
+	}
+	if !d.web.canAccess(d.request("GET", "/me", ""), target) {
+		return ErrDenied
+	}
+	if err := session.InjectRootPassword(d.ctx); err != nil {
+		return err
+	}
+	d.store.logEvent(target, "127.0.0.1", "桌面终端输入 root 密码")
+	return nil
 }
 func (d *Desktop) AckTerminal(id string) {
 	d.terminalMu.Lock()

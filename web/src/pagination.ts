@@ -4,8 +4,8 @@ import { api } from './api'
 
 export interface PageResult<T> { items: T[]; total: number; page: number; page_size: number }
 export interface PageChange { page: number; pageSize: number }
-export function useServerPage<T, R extends PageResult<T> = PageResult<T>>(path: string, query: () => Record<string, string> = () => ({}), accepted?: (result: R) => void) {
-  const state = shallowReactive({ items: [] as T[], total: 0, page: 1, pageSize: 20, loading: false, refreshing: false, loaded: false, error: '' })
+export function useServerPage<T, R extends PageResult<T> = PageResult<T>>(path: string, query: () => Record<string, string> = () => ({}), accepted?: (result: R) => void, defaultPageSize = 20) {
+  const state = shallowReactive({ items: [] as T[], total: 0, page: 1, pageSize: defaultPageSize, loading: false, refreshing: false, loaded: false, error: '' })
   let generation = 0, alive = true
   let pending: PageChange | undefined
   async function load(page = state.page, pageSize = state.pageSize, background = false) {
@@ -30,7 +30,7 @@ export function useServerPage<T, R extends PageResult<T> = PageResult<T>>(path: 
   }
   function reset() {
     generation++; pending = undefined
-    Object.assign(state, { items: [], total: 0, page: 1, pageSize: 20, loading: false, refreshing: false, loaded: false, error: '' })
+    Object.assign(state, { items: [], total: 0, page: 1, pageSize: defaultPageSize, loading: false, refreshing: false, loaded: false, error: '' })
   }
   onBeforeUnmount(() => { alive = false; generation++ })
   return Object.assign(state, {

@@ -23,6 +23,10 @@ export function relayLabel(target: Target, relay: TargetRelay) {
   const user = target.logins?.find(login => login.id === relay.login_id)?.user || target.user
   return `${user} · ${relay.username}${!relay.enabled ? msg('text.5b341a32d2a1') : !relayActive(relay) ? ' · ' + msg('feature.expired') : relay.expires_at ? ' · ' + formatDate(relay.expires_at) : ''}`
 }
+export function shortRelayLabel(target: Target, relay: TargetRelay) {
+  const user = target.logins?.find(login => login.id === relay.login_id)?.user || target.user
+  return `${user}${!relay.enabled ? msg('text.5b341a32d2a1') : !relayActive(relay) ? ' · ' + msg('feature.expired') : ''}`
+}
 export async function fetchRelayAccess(target: Target, relayID: string) {
   const data = await api<RelayAccess>(`/targets/${encodeURIComponent(target.id)}/relays/${encodeURIComponent(relayID)}/credentials`, 'POST', {})
   return { data }

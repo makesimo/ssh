@@ -163,21 +163,6 @@ provide(genUIRuntimeKey, {
 
 <template>
   <div class="genui-block" :class="{ 'is-streaming': !complete }">
-    <div class="genui-block-toolbar">
-      <span class="genui-block-tag">
-        ✦ {{ complete ? t('ai.genuiLabel') : t('ai.genuiStreaming') }}
-      </span>
-      <div class="genui-block-tools">
-        <span v-if="feedback" class="genui-block-toast" role="status">{{ feedback }}</span>
-        <button
-          type="button"
-          class="genui-mini-btn"
-          :aria-pressed="showSource"
-          @click="showSource = !showSource"
-        >{{ showSource ? t('ai.genuiView') : t('ai.genuiSource') }}</button>
-      </div>
-    </div>
-
     <template v-if="showSource">
       <pre class="genui-code-pre genui-source-pre"><code>{{ code }}</code></pre>
     </template>
@@ -205,5 +190,16 @@ provide(genUIRuntimeKey, {
         <pre class="genui-code-pre genui-source-pre"><code>{{ code }}</code></pre>
       </div>
     </template>
+
+    <div class="genui-block-footer">
+      <span v-if="!complete" class="genui-block-tag">✦ {{ t('ai.genuiStreaming') }}</span>
+      <span v-if="feedback" class="genui-block-toast" role="status">{{ feedback }}</span>
+      <button
+        type="button"
+        class="genui-mini-btn"
+        :aria-pressed="showSource"
+        @click="showSource = !showSource"
+      >{{ showSource ? t('ai.genuiView') : t('ai.genuiSource') }}</button>
+    </div>
   </div>
 </template>

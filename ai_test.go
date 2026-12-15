@@ -531,6 +531,12 @@ func TestPiRPCRuntimeRealBinaryIfInstalled(t *testing.T) {
 	var reqCount atomic.Int32
 	var forceError atomic.Bool
 	mockSSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gotAuth := r.Header.Get("Authorization"); gotAuth != "Bearer sk-real-pi-mock-key-12345" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(401)
+			_, _ = w.Write([]byte(`{"error":{"message":"Authentication Fails, unexpected authorization header: ` + gotAuth + `"}}`))
+			return
+		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if forceError.Load() {
@@ -849,5 +855,329 @@ func TestAIChatOnlyModeDoesNotExposeToolsOrDialSSH(t *testing.T) {
 	}
 	if !strings.Contains(sysText, "CHAT-ONLY MODE") {
 		t.Fatalf("expected CHAT-ONLY MODE policy in system prompt, got: %s", sysText)
+	}
+}
+
+func TestAIMachineNoteToolsReadAndWrite(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	var round atomic.Int32
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		n := round.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch n {
+		case 1:
+			// Verify note tools are advertised.
+			rawTools, _ := json.Marshal(body["tools"])
+			if !strings.Contains(string(rawTools), "machine_note_read") || !strings.Contains(string(rawTools), "machine_note_write") {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"message":"missing machine_note tools"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_note_1", "type": "function",
+							"function": map[string]any{"name": "machine_note_write", "arguments": `{"content":"line1: nginx 443","mode":"replace"}`},
+						}},
+					},
+				}},
+			})
+		case 2:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_note_2", "type": "function",
+							"function": map[string]any{"name": "machine_note_write", "arguments": `{"content":"line2: checked ok","mode":"append"}`},
+						}},
+					},
+				}},
+			})
+		case 3:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_note_3", "type": "function",
+							"function": map[string]any{"name": "machine_note_read", "arguments": `{}`},
+						}},
+					},
+				}},
+			})
+		default:
+			msgs, _ := body["messages"].([]any)
+			lastMsg, _ := msgs[len(msgs)-1].(map[string]any)
+			noteText, _ := lastMsg["content"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
+				"choices": []map[string]any{{
+					"message": map[string]any{"role": "assistant", "content": "NOTE_RESULT:" + noteText},
+				}},
+			})
+		}
+	}))
+	defer mockLLM.Close()
+
+	res := f.request(t, "PUT", "/api/ai/settings", AISettingsInput{
+		PiPath: "/nonexistent/pi-for-note-test",
+		Models: []AIModelInput{{
+			Name:     "note-mock",
+			Protocol: "openai-compat",
+			Model:    "gpt-test",
+			APIURL:   mockLLM.URL + "/v1",
+			APIKey:   "sk-note-test-key-1234",
+		}},
+	}, nil)
+	if res.StatusCode != 200 {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("save AI settings failed: %d %s", res.StatusCode, b)
+	}
+	var cfg AISettingsView
+	_ = json.NewDecoder(res.Body).Decode(&cfg)
+
+	res = f.request(t, "POST", "/api/targets/"+f.input.ID+"/ai/sessions", map[string]any{
+		"model_id": cfg.Models[0].ID,
+		"mode":     "readonly",
+	}, nil)
+	var sess AISession
+	_ = json.NewDecoder(res.Body).Decode(&sess)
+
+	res = f.request(t, "POST", "/api/targets/"+f.input.ID+"/ai/sessions/"+sess.ID+"/messages", map[string]any{
+		"content": "把巡检结果记到笔记并读出来",
+	}, nil)
+	if res.StatusCode != 200 {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("note tool message failed: %d %s", res.StatusCode, b)
+	}
+	var reply struct {
+		Session      AISession `json:"session"`
+		AssistantMsg AIMessage `json:"assistant_msg"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&reply)
+	wantNote := "line1: nginx 443\nline2: checked ok"
+	if !strings.Contains(reply.AssistantMsg.Content, wantNote) {
+		t.Fatalf("expected assistant reply to contain %q, got %q", wantNote, reply.AssistantMsg.Content)
+	}
+	if len(reply.AssistantMsg.Tools) != 3 {
+		t.Fatalf("expected 3 tool traces, got %d: %+v", len(reply.AssistantMsg.Tools), reply.AssistantMsg.Tools)
+	}
+	if reply.Session.InputTokens != 100 || reply.Session.OutputTokens != 25 || reply.Session.TotalTokens != 125 || reply.Session.ContextTokens != 125 {
+		t.Fatalf("expected session token usage 100/25/125/ctx=125, got %+v", reply.Session)
+	}
+
+	// Verify persisted via the regular machine notes API.
+	noteRes := f.request(t, "POST", "/api/targets/"+f.input.ID+"/notes", map[string]any{"op": "read"}, nil)
+	if noteRes.StatusCode != 200 {
+		t.Fatalf("read notes API failed: %d", noteRes.StatusCode)
+	}
+	var noteData map[string]string
+	_ = json.NewDecoder(noteRes.Body).Decode(&noteData)
+	if noteData["content"] != wantNote {
+		t.Fatalf("persisted note mismatch: got %q want %q", noteData["content"], wantNote)
+	}
+}
+
+func TestAISummarizeCommandPurpose(t *testing.T) {
+	got := summarizeCommandPurpose(`for d in /data/www/wwwroot/gm_tool; do stat -c '%y %n' $d 2>&1; find $d -maxdepth 2 -type f 2>/dev/null | head -5; done`)
+	if !strings.Contains(got, "查看目录或文件状态") || !strings.Contains(got, "查找目录中的文件") {
+		t.Fatalf("unexpected purpose summary: %q", got)
+	}
+}
+
+func TestAICrossMachineToolsAndAuthorization(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	// Create two additional targets: target-b (authorized for op1) and target-c (forbidden for op1).
+	extraB := f.input
+	extraB.ID = "target-b"
+	extraB.Name = "Peer B"
+	extraB.RelayUser = "relay-b"
+	extraB.RelayPassword = "relay-pass-b-123"
+	extraB.Tags = []string{"prod"}
+	extraB.Enabled = true
+
+	extraC := f.input
+	extraC.ID = "target-c"
+	extraC.Name = "Secret C"
+	extraC.RelayUser = "relay-c"
+	extraC.RelayPassword = "relay-pass-c-123"
+	extraC.Tags = []string{"isolated"}
+	extraC.Enabled = true
+
+	for _, extra := range []PutInput{extraB, extraC} {
+		res := f.request(t, "POST", "/api/targets", extra, nil)
+		if res.StatusCode != 201 && res.StatusCode != 200 {
+			b, _ := io.ReadAll(res.Body)
+			t.Fatalf("create target %s failed: %d %s", extra.ID, res.StatusCode, b)
+		}
+	}
+	// Seed a secret note on target-c to verify it can never be read by op1.
+	if _, err := f.store.recordNote(context.Background(), "target-c", "write", "TOP_SECRET_C_NOTE", "", true); err != nil {
+		t.Fatalf("seed target-c note failed: %v", err)
+	}
+
+	// Create restricted user op1 authorized only for f.input.ID and target-b.
+	addTestAccount(t, f.store, accountInput{Username: "op1", Enabled: true, TargetIDs: []string{f.input.ID, "target-b"}})
+
+	var listOutput, peerNoteOutput, deniedOutput string
+	var round atomic.Int32
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		n := round.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		msgs, _ := body["messages"].([]any)
+		lastToolContent := ""
+		if len(msgs) > 0 {
+			if m, ok := msgs[len(msgs)-1].(map[string]any); ok {
+				lastToolContent, _ = m["content"].(string)
+			}
+		}
+		switch n {
+		case 1:
+			rawTools, _ := json.Marshal(body["tools"])
+			if !strings.Contains(string(rawTools), "list_authorized_targets") {
+				w.WriteHeader(400)
+				_, _ = w.Write([]byte(`{"error":{"message":"missing list_authorized_targets"}}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_1", "type": "function",
+							"function": map[string]any{"name": "list_authorized_targets", "arguments": `{}`},
+						}},
+					},
+				}},
+			})
+		case 2:
+			listOutput = lastToolContent
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_2", "type": "function",
+							"function": map[string]any{"name": "machine_note_write", "arguments": `{"target_id":"target-b","content":"peer-b-synced","mode":"replace"}`},
+						}},
+					},
+				}},
+			})
+		case 3:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_3", "type": "function",
+							"function": map[string]any{"name": "machine_note_read", "arguments": `{"target_id":"target-b"}`},
+						}},
+					},
+				}},
+			})
+		case 4:
+			peerNoteOutput = lastToolContent
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_4", "type": "function",
+							"function": map[string]any{"name": "machine_note_read", "arguments": `{"target_id":"target-c"}`},
+						}},
+					},
+				}},
+			})
+		case 5:
+			deniedOutput = lastToolContent
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []map[string]any{{
+							"id": "call_5", "type": "function",
+							"function": map[string]any{"name": "remote_exec", "arguments": `{"target_id":"target-b","command":"systemctl reload nginx","title":"重载 Peer B 的 Nginx","impact":"短暂重载配置"}`},
+						}},
+					},
+				}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{"role": "assistant", "content": "已提交 Peer B 重载审批。"},
+				}},
+			})
+		}
+	}))
+	defer mockLLM.Close()
+
+	res := f.request(t, "PUT", "/api/ai/settings", AISettingsInput{
+		PiPath: "/nonexistent/pi-cross-machine-test",
+		Models: []AIModelInput{{
+			Name:     "cross-mock",
+			Protocol: "openai-compat",
+			Model:    "gpt-test",
+			APIURL:   mockLLM.URL + "/v1",
+			APIKey:   "sk-cross-machine-test-1234",
+		}},
+	}, nil)
+	if res.StatusCode != 200 {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("save AI settings failed: %d %s", res.StatusCode, b)
+	}
+	var cfg AISettingsView
+	_ = json.NewDecoder(res.Body).Decode(&cfg)
+
+	// Switch session cookie to restricted user op1.
+	userLogin(t, f, "op1")
+
+	res = f.request(t, "POST", "/api/targets/"+f.input.ID+"/ai/sessions", map[string]any{
+		"model_id": cfg.Models[0].ID,
+		"mode":     "readonly",
+	}, nil)
+	if res.StatusCode != 200 {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("create op1 session failed: %d %s", res.StatusCode, b)
+	}
+	var sess AISession
+	_ = json.NewDecoder(res.Body).Decode(&sess)
+
+	res = f.request(t, "POST", "/api/targets/"+f.input.ID+"/ai/sessions/"+sess.ID+"/messages", map[string]any{
+		"content": "列出我授权的机器并操作 Peer B",
+	}, nil)
+	if res.StatusCode != 200 {
+		b, _ := io.ReadAll(res.Body)
+		t.Fatalf("cross-machine message failed: %d %s", res.StatusCode, b)
+	}
+	var reply struct {
+		AssistantMsg AIMessage `json:"assistant_msg"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&reply)
+
+	if !strings.Contains(listOutput, `"id": "target-b"`) || !strings.Contains(listOutput, `"current": true`) {
+		t.Fatalf("expected authorized targets in list_authorized_targets output, got: %s", listOutput)
+	}
+	if strings.Contains(listOutput, "target-c") || strings.Contains(listOutput, "Secret C") {
+		t.Fatalf("unauthorized target-c leaked in list_authorized_targets: %s", listOutput)
+	}
+	if peerNoteOutput != "peer-b-synced" {
+		t.Fatalf("expected cross-machine peer note 'peer-b-synced', got %q", peerNoteOutput)
+	}
+	if strings.Contains(deniedOutput, "TOP_SECRET_C_NOTE") || !strings.Contains(deniedOutput, "无权访问") {
+		t.Fatalf("expected unauthorized target-c note read to be denied, got %q", deniedOutput)
+	}
+	if reply.AssistantMsg.Approval == nil || reply.AssistantMsg.Approval.TargetID != "target-b" || reply.AssistantMsg.Approval.TargetName != "Peer B" {
+		t.Fatalf("expected cross-machine approval targeting target-b/Peer B, got %+v", reply.AssistantMsg.Approval)
 	}
 }

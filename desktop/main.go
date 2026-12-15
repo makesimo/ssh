@@ -179,6 +179,14 @@ func (a *App) TerminalInput(id, data string, columns, rows int) error {
 	}
 	return a.core.TerminalInput(id, data, columns, rows)
 }
+func (a *App) InjectRootPassword(id string) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.core == nil {
+		return fmt.Errorf("服务未初始化")
+	}
+	return a.core.InjectRootPassword(id)
+}
 func (a *App) AckTerminal(id string) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()

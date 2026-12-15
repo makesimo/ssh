@@ -58,10 +58,28 @@ func machineFailure(w http.ResponseWriter, err error) {
 
 // 每项操作检查当前授权；共享终端的请求仅拥有操作通道，取消不会关闭终端。
 func (web *Web) machineClient(r *http.Request, timeout time.Duration) (*ssh.Client, context.Context, func(), error) {
+	return web.machineClientForTarget(r, "", timeout)
+}
+
+// machineClientForTarget 建立指向指定目标机的受控 SSH 连接；targetID 为空或与当前请求一致时复用当前连接选择，
+// 跨机访问时仍严格校验当前账号授权、目标启用状态、来源白名单及实时撤销。
+func (web *Web) machineClientForTarget(r *http.Request, targetID string, timeout time.Duration) (*ssh.Client, context.Context, func(), error) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	stop := context.AfterFunc(web.ctx, cancel)
 	cleanup := func() { stop(); cancel() }
-	selected, err := web.selectedConnection(r.WithContext(ctx))
+	reqTargetID := strings.TrimSpace(targetID)
+	crossTarget := reqTargetID != "" && reqTargetID != r.PathValue("id")
+	var selected record
+	var err error
+	if crossTarget {
+		if !identifier.MatchString(reqTargetID) || !web.canAccess(r, reqTargetID) {
+			cleanup()
+			return nil, ctx, func() {}, fail(403, "当前账号无权访问该目标服务器")
+		}
+		selected, err = web.store.connectionRecord(ctx, reqTargetID, "")
+	} else {
+		selected, err = web.selectedConnection(r.WithContext(ctx))
+	}
 	addr, addrErr := net.ResolveTCPAddr("tcp", r.RemoteAddr)
 	if err != nil || addrErr != nil || !web.canAccess(r, selected.ID) || !selected.Enabled || !web.store.sourceAllowed(ctx, selected.Target, addr) {
 		cleanup()
@@ -91,7 +109,7 @@ func (web *Web) machineClient(r *http.Request, timeout time.Duration) (*ssh.Clie
 		}
 	}()
 	var client *ssh.Client
-	if r.URL.Query().Has("shared") {
+	if !crossTarget && r.URL.Query().Has("shared") {
 		client, err = web.borrowMachine(r, ctx)
 	} else {
 		client, err = web.store.dial(ctx, selected)

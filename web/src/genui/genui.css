@@ -8,10 +8,10 @@
 }
 
 .genui-block {
-  border: 1px solid var(--border-subtle, var(--border));
+  border: 1px solid rgba(148, 163, 184, 0.34);
   border-radius: 10px;
   background: var(--bg-surface, var(--surface));
-  box-shadow: var(--shadow-xs);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
   overflow: hidden;
   min-width: 0;
   --genui-good: #0284c7;
@@ -20,32 +20,36 @@
 }
 
 :root[data-theme='dark'] .genui-block {
+  border-color: rgba(148, 163, 184, 0.22);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
   --genui-good: #38bdf8;
   --genui-warn: #fbbf24;
   --genui-bad: #fb7185;
 }
 
-.genui-block-toolbar {
+.genui-block-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
-  padding: 5px 10px;
-  background: var(--bg-subtle, var(--subtle));
-  border-bottom: 1px solid var(--border-subtle, var(--border));
+  padding: 0 12px 8px;
   font-size: 11px;
   color: var(--text-muted, var(--muted));
 }
 
 .genui-block-tag {
-  font-weight: 600;
-  color: var(--text-secondary, var(--muted));
-}
-
-.genui-block-tools {
+  margin-right: auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--accent, #2563eb);
+}
+
+:root[data-theme='dark'] .genui-block-tag {
+  color: #60a5fa;
 }
 
 .genui-block-toast {
@@ -54,7 +58,7 @@
 }
 
 .genui-roots {
-  padding: 12px 14px;
+  padding: 12px 14px 8px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -378,7 +382,8 @@
 
 .genui-list-title {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 400;
+  line-height: 1.5;
   color: var(--text-primary, var(--text));
 }
 
@@ -691,16 +696,10 @@
 
 .genui-finding-item {
   border: 1px solid var(--border-subtle, var(--border));
-  border-left-width: 3px;
   border-radius: 8px;
   padding: 7px 9px;
   background: var(--bg-subtle, var(--subtle));
 }
-
-.genui-finding-item.is-bad { border-left-color: var(--genui-bad); }
-.genui-finding-item.is-warn { border-left-color: var(--genui-warn); }
-.genui-finding-item.is-info { border-left-color: var(--accent); }
-.genui-finding-item.is-good { border-left-color: var(--genui-good); }
 
 .genui-finding-head {
   display: flex;

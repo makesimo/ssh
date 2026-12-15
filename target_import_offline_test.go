@@ -47,16 +47,17 @@ func TestImportWithoutFingerprintIsDisabledUntilVerified(t *testing.T) {
 	}
 	edit.Revision = 0
 	edit.Enabled = true
-	if _, err = f.store.PutTarget(ctx, edit); err == nil {
-		t.Fatal("enabled a machine without a fingerprint")
+	if _, err = f.store.PutTarget(ctx, edit); err != nil {
+		t.Fatalf("expected enabling machine without fingerprint to succeed: %v", err)
 	}
 	stored, err := f.store.Get(ctx, id)
-	if err != nil || stored.Enabled {
-		t.Fatal("failed enable changed the saved target")
+	if err != nil || !stored.Enabled || stored.HostFingerprint != "" {
+		t.Fatalf("enabled machine without fingerprint not persisted: %+v %v", stored, err)
 	}
+	edit.Revision = 0
 	edit.HostFingerprint = f.input.HostFingerprint
 	if _, err = f.store.PutTarget(ctx, edit); err != nil {
-		t.Fatalf("cannot enable verified machine: %v", err)
+		t.Fatalf("cannot update verified machine fingerprint: %v", err)
 	}
 	if _, err = f.store.authenticate(ctx, target.RelayUser, []byte(in.RelayPassword), addr); err != nil {
 		t.Fatalf("relay credentials did not survive verification: %v", err)
@@ -102,5 +103,66 @@ func TestImportMixedFingerprintStatesAndAtomicValidation(t *testing.T) {
 		if err != nil || target.Enabled != (i == 0) {
 			t.Fatal("mixed import did not preserve fingerprint states")
 		}
+	}
+}
+
+func TestDraftTargetConnectionAndOptionalFingerprint(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	// 1. Draft test without fingerprint succeeds and returns observed host fingerprint.
+	res := f.request(t, "POST", "/api/targets/test-draft", DraftTestInput{
+		Host:           f.input.Host,
+		Port:           f.input.Port,
+		User:           f.input.User,
+		AuthType:       "password",
+		TargetPassword: f.input.TargetPassword,
+	}, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("draft test failed: status=%d", res.StatusCode)
+	}
+	var out struct {
+		OK          bool   `json:"ok"`
+		Fingerprint string `json:"fingerprint"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil || !out.OK || out.Fingerprint != f.input.HostFingerprint {
+		t.Fatalf("unexpected draft test response: %+v err=%v", out, err)
+	}
+
+	// 2. Draft test with saved target ID and blank password reuses stored credential.
+	res = f.request(t, "POST", "/api/targets/test-draft", DraftTestInput{
+		TargetID: f.input.ID,
+		Host:     f.input.Host,
+		Port:     f.input.Port,
+		User:     f.input.User,
+		AuthType: "password",
+	}, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("saved-credential draft test failed: status=%d", res.StatusCode)
+	}
+
+	// 3. Draft test with wrong password fails.
+	res = f.request(t, "POST", "/api/targets/test-draft", DraftTestInput{
+		Host:           f.input.Host,
+		Port:           f.input.Port,
+		User:           f.input.User,
+		AuthType:       "password",
+		TargetPassword: "wrong-password-123",
+	}, nil)
+	if res.StatusCode != 400 {
+		t.Fatalf("expected 400 for wrong password, got %d", res.StatusCode)
+	}
+
+	// 4. Saving an enabled target without host fingerprint succeeds and CheckTarget connects.
+	noFP := f.input
+	noFP.ID = "no-fp-target"
+	noFP.RelayUser = "relay-nofp"
+	noFP.HostFingerprint = ""
+	noFP.Enabled = true
+	if _, err := f.store.PutTarget(context.Background(), noFP); err != nil {
+		t.Fatalf("saving enabled target without fingerprint failed: %v", err)
+	}
+	if err := f.store.CheckTarget(context.Background(), noFP.ID); err != nil {
+		t.Fatalf("connecting to target without fingerprint failed: %v", err)
 	}
 }

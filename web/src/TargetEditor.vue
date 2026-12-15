@@ -8,7 +8,7 @@ import { randomID } from './random-id'
 
 const props = defineProps<{ tags: string[]; sourceIP: string; targets?: TargetOption[]; tunnels?: TunnelOption[] }>()
 const emit = defineEmits<{ saved: [result: PutResult]; delete: [target: Target] }>()
-type Login = TargetLogin & { passwordVisible: boolean; revealedPassword: string; keyVisible: boolean; revealedKey: string; passphraseVisible: boolean; revealedPassphrase: string; target_password: string; target_private_key: string; target_key_passphrase: string; saved_type: string; importVersion: number }
+type Login = TargetLogin & { auth_mode: 'password' | 'private_key' | 'shared'; credential_target_id: string; credential_login_id: string; passwordVisible: boolean; revealedPassword: string; keyVisible: boolean; revealedKey: string; passphraseVisible: boolean; revealedPassphrase: string; target_password: string; target_private_key: string; target_key_passphrase: string; saved_type: string; importVersion: number }
 type Relay = TargetRelay & { password: string; automatic: boolean; saved: boolean; expires: string; expiryPreset: number | null }
 const dialog = ref<HTMLDialogElement>()
 const revealingPassword = ref(false)
@@ -50,10 +50,11 @@ function hideSecrets(login: Login) {
 
 const formElement = ref<HTMLFormElement>()
 const originalTarget = ref<Target>()
-const editing = ref(false), busy = ref(false), probing = ref(false), error = ref('')
+const editing = ref(false), busy = ref(false), probing = ref(false), testing = ref(false), error = ref(''), testNotice = ref('')
 const tagInput = ref(''), pickingTags = ref(false), activeLogin = ref('')
 const relaySection = ref(false), sourceSection = ref(true), fingerprintSection = ref(false)
-const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '' })
+const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '', root_password_mode: 'same_as_login' as 'same_as_login' | 'custom', root_password: '', has_root_password: false })
+const rootPasswordVisible = ref(false)
 watch(activeLogin, () => {
  revealVersion++; revealingPassword.value = false
  form.logins.forEach(hideSecrets)
@@ -82,6 +83,42 @@ const hasMissingJumpOption = computed(() => !!form.jump_target_id && !jumpOption
 const tunnelOptions = computed(() => props.tunnels || [])
 const hasMissingTunnelOption = computed(() => !!form.tunnel_id && !tunnelOptions.value.some(item => item.id === form.tunnel_id))
 const selectedTunnelOption = computed(() => tunnelOptions.value.find(item => item.id === form.tunnel_id))
+const credentialTargetOptions = computed(() => (props.targets || []).filter(item => item.id !== form.id && (item.logins || []).some(login => !login.credential_target_id)))
+function credentialLoginOptions(targetID: string) {
+  const target = credentialTargetOptions.value.find(item => item.id === targetID)
+  return (target?.logins || []).filter(login => !login.credential_target_id)
+}
+function hasMissingCredentialTarget(login: Login) {
+  return !!login.credential_target_id && !credentialTargetOptions.value.some(item => item.id === login.credential_target_id)
+}
+function onAuthModeChange(login: Login) {
+  clearLogin(login)
+  if (login.auth_mode === 'shared') {
+    if (login.credential_target_id) onCredentialTargetChange(login)
+    return
+  }
+  login.auth_type = login.auth_mode
+  login.credential_target_id = ''
+  login.credential_login_id = ''
+}
+function onCredentialTargetChange(login: Login) {
+  const options = credentialLoginOptions(login.credential_target_id)
+  if (!options.length) {
+    login.credential_login_id = ''
+    return
+  }
+  const sourceTarget = credentialTargetOptions.value.find(item => item.id === login.credential_target_id)
+  const picked = options.find(item => item.id === login.credential_login_id) || options.find(item => item.id === sourceTarget?.default_login_id) || options[0]!
+  login.credential_login_id = picked.id
+  login.auth_type = picked.auth_type
+  if (!login.user.trim() && picked.user) login.user = picked.user
+}
+function onCredentialLoginChange(login: Login) {
+  const picked = credentialLoginOptions(login.credential_target_id).find(item => item.id === login.credential_login_id)
+  if (!picked) return
+  login.auth_type = picked.auth_type
+  if (!login.user.trim() && picked.user) login.user = picked.user
+}
 function onJumpChange() {
   if (form.jump_target_id) form.tunnel_id = ''
 }
@@ -94,7 +131,15 @@ function tunnelOptionLabel(item: TunnelOption) {
   return `${item.name}${lan} · ${status}`
 }
 function makeLogin(login?: TargetLogin): Login {
-  return { passwordVisible: false, revealedPassword: '', keyVisible: false, revealedKey: '', passphraseVisible: false, revealedPassphrase: '', id: login?.id || randomID(), user: login?.user || '', auth_type: login?.auth_type || 'password', target_password: '', target_private_key: '', target_key_passphrase: '', saved_type: login?.auth_type || '', importVersion: 0 }
+  const shared = !!login?.credential_target_id
+  return {
+    auth_mode: shared ? 'shared' : (login?.auth_type || 'password'),
+    credential_target_id: login?.credential_target_id || '',
+    credential_login_id: login?.credential_login_id || '',
+    passwordVisible: false, revealedPassword: '', keyVisible: false, revealedKey: '', passphraseVisible: false, revealedPassphrase: '',
+    id: login?.id || randomID(), user: login?.user || '', auth_type: login?.auth_type || 'password',
+    target_password: '', target_private_key: '', target_key_passphrase: '', saved_type: shared ? '' : (login?.auth_type || ''), importVersion: 0,
+  }
 }
 function setExpiry(relay: Relay, hours: number) { relay.expiryPreset = hours; relay.expires = hours ? new Date(Date.now()+hours*3600000).toISOString() : '' }
 function makeRelay(loginID: string, relay?: TargetRelay): Relay {
@@ -108,9 +153,9 @@ async function show(target?: Target, showRelays = false) {
   if (!logins.length) logins.push(makeLogin())
   const defaultID = target?.default_login_id || logins[0]!.id
   const relays = target?.relays?.length ? target.relays.map(relay => makeRelay(defaultID, relay)) : [makeRelay(defaultID, target ? { id: 'default', username: target.relay_user, login_id: defaultID, enabled: true, expires_at: target.relay_expires_at } : undefined)]
-  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources })
+  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources, root_password_mode: target?.root_password_mode === 'custom' ? 'custom' : 'same_as_login', root_password: '', has_root_password: !!target?.has_root_password })
   activeLogin.value = logins[0]!.id
-  tagInput.value = ''; pickingTags.value = false; error.value = ''
+  tagInput.value = ''; pickingTags.value = false; error.value = ''; testNotice.value = ''
   sourceSection.value = true
   fingerprintSection.value = false
   relaySection.value = showRelays
@@ -125,7 +170,7 @@ async function duplicate(target: Target) {
   const logins = sourceLogins.map(item => {
     const freshID = randomID()
     loginIDMap.set(item.id, freshID)
-    const login = makeLogin({ id: freshID, user: item.user, auth_type: item.auth_type })
+    const login = makeLogin({ id: freshID, user: item.user, auth_type: item.auth_type, credential_target_id: item.credential_target_id, credential_login_id: item.credential_login_id })
     login.saved_type = ''
     return login
   })
@@ -149,16 +194,19 @@ async function duplicate(target: Target) {
     default_login_id: defaultID,
     host_fingerprint: '',
     sources: target.allowed_sources.length ? target.allowed_sources.join('\n') : privateSources,
+    root_password_mode: target.root_password_mode === 'custom' ? 'custom' : 'same_as_login',
+    root_password: '',
+    has_root_password: false,
   })
   activeLogin.value = logins[0]!.id
-  tagInput.value = ''; pickingTags.value = false; error.value = ''
+  tagInput.value = ''; pickingTags.value = false; error.value = ''; testNotice.value = ''
   sourceSection.value = true
   fingerprintSection.value = false
   relaySection.value = false
   await nextTick(); dialog.value?.showModal()
 }
 function clearLogin(login: Login) { revealVersion++; revealingPassword.value = false; hideSecrets(login); login.importVersion++; login.target_password = ''; login.target_private_key = ''; login.target_key_passphrase = '' }
-function clearSecrets() { form.logins.forEach(clearLogin); form.relays.forEach(relay => { relay.password = '' }) }
+function clearSecrets() { form.logins.forEach(clearLogin); form.relays.forEach(relay => { relay.password = '' }); form.root_password = ''; rootPasswordVisible.value = false }
 function close() { if (!busy.value) { dialog.value?.close(); clearSecrets() } }
 function addLogin() {
   const login = makeLogin(); form.logins.push(login); activeLogin.value = login.id
@@ -197,13 +245,61 @@ async function importKey(event: Event, login: Login) {
 }
 function message(e: unknown) { return e instanceof Error ? e.message : msg('text.e113c7d13e87') }
 async function probe() {
-  probing.value = true; error.value = ''; fingerprintSection.value = true
+  probing.value = true; error.value = ''; testNotice.value = ''; fingerprintSection.value = true
   const host = form.host, port = Number(form.port), jump = form.jump_target_id, tunnel = form.tunnel_id
   try {
     const result = await api<{ fingerprint: string }>('/probe', 'POST', { host, port, jump_target_id: jump, tunnel_id: tunnel })
     if (host === form.host && port === Number(form.port) && jump === form.jump_target_id && tunnel === form.tunnel_id && dialog.value?.open) form.host_fingerprint = result.fingerprint
   } catch (e) { error.value = message(e) }
   finally { probing.value = false }
+}
+async function testConnection() {
+  if (busy.value || probing.value || testing.value) return
+  error.value = ''; testNotice.value = ''
+  const host = form.host.trim(), port = Number(form.port), jump = form.jump_target_id, tunnel = form.tunnel_id
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    error.value = msg('editor.testMissingHost')
+    return
+  }
+  const login = form.logins.find(item => item.id === activeLogin.value) || selectedDefault.value || form.logins[0]
+  if (!login || !login.user.trim()) {
+    if (login) activeLogin.value = login.id
+    error.value = msg('editor.testMissingAccount')
+    return
+  }
+  if (login.auth_mode === 'shared' && !login.credential_target_id) {
+    activeLogin.value = login.id
+    error.value = msg('editor.testMissingCredentialTarget')
+    return
+  }
+  testing.value = true
+  try {
+    const result = await api<{ ok: boolean; fingerprint?: string }>('/targets/test-draft', 'POST', {
+      target_id: editing.value ? form.id : '',
+      login_id: login.id,
+      host,
+      port,
+      jump_target_id: jump,
+      tunnel_id: tunnel,
+      host_fingerprint: form.host_fingerprint.trim(),
+      user: login.user.trim(),
+      auth_type: login.auth_mode === 'shared' ? login.auth_type : login.auth_mode,
+      credential_target_id: login.auth_mode === 'shared' ? login.credential_target_id : '',
+      credential_login_id: login.auth_mode === 'shared' ? login.credential_login_id : '',
+      target_password: login.auth_mode === 'shared' ? '' : login.target_password,
+      target_private_key: login.auth_mode === 'shared' ? '' : login.target_private_key,
+      target_key_passphrase: login.auth_mode === 'shared' ? '' : login.target_key_passphrase,
+    })
+    if (host === form.host.trim() && port === Number(form.port) && jump === form.jump_target_id && tunnel === form.tunnel_id && dialog.value?.open) {
+      if (!form.host_fingerprint.trim() && result.fingerprint) {
+        form.host_fingerprint = result.fingerprint
+        testNotice.value = msg('editor.testSuccessWithFingerprint', [login.user.trim()])
+      } else {
+        testNotice.value = msg('editor.testSuccess', [login.user.trim()])
+      }
+    }
+  } catch (e) { error.value = message(e) }
+  finally { testing.value = false }
 }
 function revealInvalid(input: HTMLElement) {
   const login = input.closest<HTMLElement>('[data-login-id]')?.dataset.loginId
@@ -212,9 +308,8 @@ function revealInvalid(input: HTMLElement) {
   if (input.closest('[data-sources]')) sourceSection.value = true
 }
 async function save() {
-  if (busy.value || probing.value) return
-  error.value = ''; addTag()
-  if (form.enabled && !form.host_fingerprint) { fingerprintSection.value = true; error.value = msg('text.a749b9ef7169'); return }
+  if (busy.value || probing.value || testing.value) return
+  error.value = ''; testNotice.value = ''; addTag()
   const invalidField = formElement.value?.querySelector<HTMLElement>('input:invalid, textarea:invalid, select:invalid')
   if (invalidField) { revealInvalid(invalidField); await nextTick(); formElement.value?.reportValidity(); invalidField.focus(); return }
   busy.value = true
@@ -222,7 +317,13 @@ async function save() {
     const result = await api<PutResult>(editing.value ? `/targets/${encodeURIComponent(form.id)}` : '/targets', editing.value ? 'PUT' : 'POST', {
       id: form.id, revision: form.revision, name: form.name, slug: form.slug, remark: form.remark, jump_target_id: form.jump_target_id, tunnel_id: form.tunnel_id, host: form.host, port: Number(form.port), enabled: form.enabled, tags: form.tags,
       default_login_id: form.default_login_id, host_fingerprint: form.host_fingerprint, source_mode: 'custom', allowed_sources: form.sources.split(/[\s,，]+/).filter(Boolean),
-      logins: form.logins.map(({ id, user, auth_type, target_password, target_private_key, target_key_passphrase }) => ({ id, user, auth_type, target_password, target_private_key, target_key_passphrase })),
+      root_password_mode: form.root_password_mode,
+      root_password: form.root_password_mode === 'custom' ? form.root_password : '',
+      logins: form.logins.map(({ id, user, auth_mode, auth_type, credential_target_id, credential_login_id, target_password, target_private_key, target_key_passphrase }) => (
+        auth_mode === 'shared'
+          ? { id, user, auth_type, credential_target_id, credential_login_id, target_password: '', target_private_key: '', target_key_passphrase: '' }
+          : { id, user, auth_type: auth_mode, credential_target_id: '', credential_login_id: '', target_password, target_private_key, target_key_passphrase }
+      )),
       relays: form.relays.map(relay => ({ id: relay.id, username: relay.automatic ? '' : relay.username, login_id: relay.login_id, enabled: relay.enabled, expires_at: relay.expires ? new Date(relay.expires).toISOString() : null, password: relay.automatic ? '' : relay.password })),
     })
     dialog.value?.close(); clearSecrets(); emit('saved', result)
@@ -245,10 +346,8 @@ defineExpose({ show, duplicate, close })
         <div class="editor-column">
           <section class="editor-block" :aria-label="t('text.309dcbeed129')">
             <div class="editor-section-heading"><h3>{{ t('text.309dcbeed129') }}</h3></div>
-            <div class="editor-fields"><label>{{ t('text.d44e9b3d3b31') }}<input v-model="form.name" required maxlength="100" :placeholder="t('text.56b804603622')" /></label><label class="port-field">{{ t('text.1c22cc57aee8') }}<input v-model.number="form.port" type="number" min="1" max="65535" required @change="form.host_fingerprint = ''" /></label></div>
-            <label>{{ t('text.9a2aca2f99cd') }}<input v-model="form.host" required :placeholder="t('text.99c485452eec')" @input="form.host_fingerprint = ''" /></label>
-            <label>{{ t('target.slug') }}<input v-model.trim="form.slug" maxlength="24" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,23}" placeholder="singapore-119" autocomplete="off" aria-describedby="target-slug-hint" /></label>
-            <p id="target-slug-hint" class="hint">{{ t('target.slugHint') }}</p>
+            <label>{{ t('text.d44e9b3d3b31') }}<input v-model="form.name" required maxlength="100" :placeholder="t('text.56b804603622')" /></label>
+            <div class="editor-fields"><label>{{ t('text.9a2aca2f99cd') }}<input v-model="form.host" required :placeholder="t('text.99c485452eec')" @input="form.host_fingerprint = ''" /></label><label class="port-field">{{ t('text.1c22cc57aee8') }}<input v-model.number="form.port" type="number" min="1" max="65535" required @change="form.host_fingerprint = ''" /></label></div>
             <div class="editor-fields equal-fields route-fields">
               <div class="editor-field-cell">
                 <label>{{ t('target.tunnel') }}
@@ -275,18 +374,14 @@ defineExpose({ show, duplicate, close })
             </div>
             <label>{{ t('target.remark') }}<textarea v-model="form.remark" rows="1" maxlength="500" :placeholder="t('target.remarkPlaceholder')" /></label>
             <div class="tag-picker">
-              <div class="editor-section-heading"><span>{{ t('text.dd81be2f32d7') }} <small>{{ t('text.537352400c49') }}</small></span><button type="button" class="editor-link" :aria-expanded="pickingTags" @click="pickingTags = !pickingTags">{{ t('text.e530f798e6f4') }}</button></div>
-              <div class="tag-input-box"><button v-for="tag in form.tags" :key="tag" type="button" class="tag-chip" :aria-label="display(t('text.efbf2ea99be9', [tag]))" @click="toggleTag(tag)">{{ display(tag) }} <span>×</span></button><input v-model="tagInput" :aria-label="t('text.dd81be2f32d7')" :placeholder="t('text.86bd596d65b9')" maxlength="100" @keydown.enter.prevent="addTag" /><button v-if="tagInput.trim()" type="button" class="editor-link" @click="addTag">{{ t('text.7a8a11ead507') }}</button></div>
+              <div class="editor-section-heading"><span class="tag-picker-label">{{ t('text.dd81be2f32d7') }} <small>{{ t('text.537352400c49') }}</small></span><button type="button" class="editor-link" :aria-expanded="pickingTags" @click="pickingTags = !pickingTags">{{ t('text.e530f798e6f4') }}</button></div>
+              <div class="tag-input-box"><button v-for="tag in form.tags" :key="tag" type="button" class="tag-chip" :aria-label="display(t('text.efbf2ea99be9', [tag]))" @click="toggleTag(tag)">{{ display(tag) }} <span>×</span></button><input v-model="tagInput" :aria-label="t('text.dd81be2f32d7')" :placeholder="t('text.86bd596d65b9')" maxlength="100" @keydown.enter.prevent="addTag" /><button v-if="tagInput.trim()" type="button" class="tag-add-button" @click="addTag">{{ t('text.7a8a11ead507') }}</button></div>
               <div v-if="pickingTags" class="tag-options" role="group" :aria-label="t('text.2c7484d2c7ca')"><button v-for="tag in tagOptions" :key="tag" type="button" class="tag-choice" :aria-pressed="form.tags.includes(tag)" @click="toggleTag(tag)">{{ display(form.tags.includes(tag) ? '✓ ' : '') }}{{ display(tag) }}</button><small v-if="!tagOptions.length">{{ t('text.17d387a2a365') }}</small></div>
             </div>
           </section>
           <section class="editor-fold" data-fingerprint>
             <div class="fingerprint-summary"><button class="fold-toggle" type="button" :aria-expanded="fingerprintSection" @click="fingerprintSection = !fingerprintSection"><span>{{ t('text.e78509a5f05a') }}</span><small :class="{ 'needs-input': !form.host_fingerprint }">{{ display(form.host_fingerprint ? t('text.fbf7fc3ed9ec') : t('text.24ae77da351a')) }}</small><ChevronIcon :direction="fingerprintSection ? 'up' : 'down'" /></button><button type="button" class="editor-link" :disabled="probing || busy || !form.host" @click="probe">{{ display(probing ? t('text.346ff60e6c7c') : t('text.b578cbb09126')) }}</button></div>
-            <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('text.cfcc8d4e7ca5') }}</p><p v-if="!form.enabled" class="hint">{{ t('feature.fingerprintLater') }}</p></div>
-          </section>
-          <section class="editor-fold" data-sources>
-            <button class="fold-toggle" type="button" :aria-expanded="sourceSection" @click="sourceSection = !sourceSection"><span>{{ t('text.b3e8912ac6e1') }}</span><small>{{ display(form.sources.split(/[\s,，]+/).filter(Boolean).length) }} {{ t('text.49ccde43a154') }}</small><ChevronIcon :direction="sourceSection ? 'up' : 'down'" /></button>
-            <div v-show="sourceSection" class="fold-body"><label><span>{{ t('text.a2c22e596f1e') }} <small class="muted">{{ t('text.a44b76d1e3cd') }}</small></span><textarea v-model="form.sources" rows="6" required :placeholder="t('text.3987872d13c5')" /></label><div class="current-source-action"><span>{{ t('text.91e6675ea982') }} <code>{{ display(sourceIP || t('text.b336a174cd1f')) }}</code></span><button type="button" :disabled="busy || !sourceIP || hasCurrentSource" @click="addCurrentSource">{{ display(hasCurrentSource ? t('text.889839915c3f') : t('text.a8b4aa1e8c97')) }}</button></div><p class="hint">{{ t('text.5992981160e4') }}</p></div>
+            <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('editor.fingerprintOptionalHint') }}</p></div>
           </section>
         </div>
         <div class="editor-column">
@@ -295,15 +390,144 @@ defineExpose({ show, duplicate, close })
             <section v-for="(login, index) in form.logins" :key="login.id" class="login-card-editor" :class="{ 'is-active': activeLogin === login.id }" :data-login-id="login.id" :aria-label="display(t('text.53c35465ebea', [index + 1]))">
               <div class="login-summary"><button type="button" class="login-toggle" :aria-expanded="activeLogin === login.id" @click="activeLogin = activeLogin === login.id ? '' : login.id"><span class="login-avatar">{{ display(index + 1) }}</span><strong>{{ display(login.user || t('text.3bf93765ff0d')) }}</strong><small v-if="form.default_login_id === login.id">{{ t('text.844b8cc8dff7') }}</small><ChevronIcon :direction="activeLogin === login.id ? 'up' : 'down'" /></button><button v-if="form.logins.length > 1" type="button" class="editor-link danger-text" :aria-label="display(t('text.391ca5d9165a', [index + 1]))" @click="removeLogin(login)">×</button></div>
               <div v-show="activeLogin === login.id" class="login-body">
-                <div class="editor-fields equal-fields"><label>{{ t('text.79322d7ec7f4') }}<input v-model="login.user" required maxlength="128" autocomplete="off" :placeholder="t('text.3f9fd09a549d')" /></label><label>{{ t('text.d1ff8f98bc3f') }}<select v-model="login.auth_type" @change="clearLogin(login)"><option value="password">{{ t('text.5c4ddb326e0d') }}</option><option value="private_key">{{ t('text.45ff0431f689') }}</option></select></label></div>
-                <div v-if="login.auth_type === 'password'" class="editor-password-row"><label>{{ t('text.42ceea448f22') }}<input :value="login.target_password || login.revealedPassword" :type="login.passwordVisible ? 'text' : 'password'" @input="login.target_password = ($event.target as HTMLInputElement).value; login.revealedPassword = ''" autocomplete="new-password" :required="login.saved_type !== 'password'" :placeholder="display(login.saved_type === 'password' ? t('text.fd0b779b22c4') : t('text.c9c58b95c113'))" /></label><button type="button" :disabled="busy || revealingPassword || (!login.target_password && (!editing || login.saved_type !== 'password'))"  :aria-pressed="login.passwordVisible" class="secret-toggle" :aria-label="t(login.passwordVisible ? 'editor.hidePassword' : 'editor.showPassword')" :title="t(login.passwordVisible ? 'editor.hidePassword' : 'editor.showPassword')" @click="toggleSecret(login, 'password')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="login.passwordVisible" d="m3 3 18 18"/></svg></button></div>
+                <div class="editor-fields equal-fields"><label>{{ t('text.79322d7ec7f4') }}<input v-model="login.user" required maxlength="128" autocomplete="off" :placeholder="t('text.3f9fd09a549d')" /></label><label>{{ t('text.d1ff8f98bc3f') }}<select v-model="login.auth_mode" @change="onAuthModeChange(login)"><option value="password">{{ t('text.5c4ddb326e0d') }}</option><option value="private_key">{{ t('text.45ff0431f689') }}</option><option value="shared">{{ t('editor.authShared') }}</option></select></label></div>
+                <template v-if="login.auth_mode === 'shared'">
+                  <div class="editor-fields equal-fields">
+                    <label>{{ t('editor.credentialSourceTarget') }}
+                      <select v-model="login.credential_target_id" required @change="onCredentialTargetChange(login)">
+                        <option value="">{{ display(credentialTargetOptions.length ? t('editor.credentialSourceTargetPlaceholder') : t('editor.credentialSourceTargetEmpty')) }}</option>
+                        <option v-if="hasMissingCredentialTarget(login)" :value="display(login.credential_target_id)">{{ display(t('editor.credentialSourceTargetMissing', [login.credential_target_id])) }}</option>
+                        <option v-for="item in credentialTargetOptions" :key="item.id" :value="display(item.id)">{{ display(item.name) }} ({{ display(item.host) }})</option>
+                      </select>
+                    </label>
+                    <label v-if="credentialLoginOptions(login.credential_target_id).length > 1">{{ t('editor.credentialSourceLogin') }}
+                      <select v-model="login.credential_login_id" required @change="onCredentialLoginChange(login)">
+                        <option v-for="srcLogin in credentialLoginOptions(login.credential_target_id)" :key="srcLogin.id" :value="display(srcLogin.id)">{{ display(srcLogin.user) }} ({{ display(srcLogin.auth_type === 'private_key' ? t('text.45ff0431f689') : t('text.5c4ddb326e0d')) }})</option>
+                      </select>
+                    </label>
+                    <div v-else class="root-password-field">
+                      <div class="root-password-header">
+                        <span class="root-password-label">{{ t('editor.rootPasswordShortTitle') }}</span>
+                        <label class="inline-checkbox root-password-same"><input type="checkbox" :checked="form.root_password_mode !== 'custom'" @change="form.root_password_mode = ($event.target as HTMLInputElement).checked ? 'same_as_login' : 'custom'; form.root_password = ''; rootPasswordVisible = false" />{{ t('editor.rootPasswordSameAsLeft') }}</label>
+                      </div>
+                      <div class="editor-root-password-row">
+                        <input
+                          v-model="form.root_password"
+                          :aria-label="t('editor.rootPasswordInputLabel')"
+                          :type="rootPasswordVisible ? 'text' : 'password'"
+                          autocomplete="new-password"
+                          :disabled="form.root_password_mode !== 'custom'"
+                          :required="activeLogin === login.id && form.root_password_mode === 'custom' && (!editing || !form.has_root_password)"
+                          :placeholder="display(form.root_password_mode !== 'custom' ? t('editor.rootPasswordSameAsLogin') : editing && form.has_root_password ? t('text.fd0b779b22c4') : t('editor.rootPasswordPlaceholder'))"
+                        />
+                        <button
+                          v-if="form.root_password_mode === 'custom'"
+                          type="button"
+                          class="secret-toggle"
+                          :disabled="busy || !form.root_password"
+                          :aria-pressed="rootPasswordVisible"
+                          :aria-label="t(rootPasswordVisible ? 'editor.hidePassword' : 'editor.showPassword')"
+                          :title="t(rootPasswordVisible ? 'editor.hidePassword' : 'editor.showPassword')"
+                          @click="rootPasswordVisible = !rootPasswordVisible"
+                        ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="rootPasswordVisible" d="m3 3 18 18"/></svg></button>
+                      </div>
+                    </div>
+                  </div>
+                  <div v-if="credentialLoginOptions(login.credential_target_id).length > 1" class="root-password-field">
+                    <div class="root-password-header">
+                      <span class="root-password-label">{{ t('editor.rootPasswordShortTitle') }}</span>
+                      <label class="inline-checkbox root-password-same"><input type="checkbox" :checked="form.root_password_mode !== 'custom'" @change="form.root_password_mode = ($event.target as HTMLInputElement).checked ? 'same_as_login' : 'custom'; form.root_password = ''; rootPasswordVisible = false" />{{ t('editor.rootPasswordSameAsLeft') }}</label>
+                    </div>
+                    <div class="editor-root-password-row">
+                      <input
+                        v-model="form.root_password"
+                        :aria-label="t('editor.rootPasswordInputLabel')"
+                        :type="rootPasswordVisible ? 'text' : 'password'"
+                        autocomplete="new-password"
+                        :disabled="form.root_password_mode !== 'custom'"
+                        :required="activeLogin === login.id && form.root_password_mode === 'custom' && (!editing || !form.has_root_password)"
+                        :placeholder="display(form.root_password_mode !== 'custom' ? t('editor.rootPasswordSameAsLogin') : editing && form.has_root_password ? t('text.fd0b779b22c4') : t('editor.rootPasswordPlaceholder'))"
+                      />
+                      <button
+                        v-if="form.root_password_mode === 'custom'"
+                        type="button"
+                        class="secret-toggle"
+                        :disabled="busy || !form.root_password"
+                        :aria-pressed="rootPasswordVisible"
+                        :aria-label="t(rootPasswordVisible ? 'editor.hidePassword' : 'editor.showPassword')"
+                        :title="t(rootPasswordVisible ? 'editor.hidePassword' : 'editor.showPassword')"
+                        @click="rootPasswordVisible = !rootPasswordVisible"
+                      ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="rootPasswordVisible" d="m3 3 18 18"/></svg></button>
+                    </div>
+                  </div>
+                  <p class="hint">{{ t('editor.credentialSourceHint') }}</p>
+                </template>
+                <div v-else-if="login.auth_mode === 'password'" class="editor-fields equal-fields">
+                  <div class="editor-password-row"><label>{{ t('text.42ceea448f22') }}<input :value="login.target_password || login.revealedPassword" :type="login.passwordVisible ? 'text' : 'password'" @input="login.target_password = ($event.target as HTMLInputElement).value; login.revealedPassword = ''" autocomplete="new-password" :required="login.saved_type !== 'password'" :placeholder="display(login.saved_type === 'password' ? t('text.fd0b779b22c4') : t('text.c9c58b95c113'))" /></label><button type="button" :disabled="busy || revealingPassword || (!login.target_password && (!editing || login.saved_type !== 'password'))"  :aria-pressed="login.passwordVisible" class="secret-toggle" :aria-label="t(login.passwordVisible ? 'editor.hidePassword' : 'editor.showPassword')" :title="t(login.passwordVisible ? 'editor.hidePassword' : 'editor.showPassword')" @click="toggleSecret(login, 'password')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="login.passwordVisible" d="m3 3 18 18"/></svg></button></div>
+                  <div class="root-password-field">
+                    <div class="root-password-header">
+                      <span class="root-password-label">{{ t('editor.rootPasswordShortTitle') }}</span>
+                      <label class="inline-checkbox root-password-same"><input type="checkbox" :checked="form.root_password_mode !== 'custom'" @change="form.root_password_mode = ($event.target as HTMLInputElement).checked ? 'same_as_login' : 'custom'; form.root_password = ''; rootPasswordVisible = false" />{{ t('editor.rootPasswordSameAsLeft') }}</label>
+                    </div>
+                    <div class="editor-root-password-row">
+                      <input
+                        v-model="form.root_password"
+                        :aria-label="t('editor.rootPasswordInputLabel')"
+                        :type="rootPasswordVisible ? 'text' : 'password'"
+                        autocomplete="new-password"
+                        :disabled="form.root_password_mode !== 'custom'"
+                        :required="activeLogin === login.id && form.root_password_mode === 'custom' && (!editing || !form.has_root_password)"
+                        :placeholder="display(form.root_password_mode !== 'custom' ? t('editor.rootPasswordSameAsLogin') : editing && form.has_root_password ? t('text.fd0b779b22c4') : t('editor.rootPasswordPlaceholder'))"
+                      />
+                      <button
+                        v-if="form.root_password_mode === 'custom'"
+                        type="button"
+                        class="secret-toggle"
+                        :disabled="busy || !form.root_password"
+                        :aria-pressed="rootPasswordVisible"
+                        :aria-label="t(rootPasswordVisible ? 'editor.hidePassword' : 'editor.showPassword')"
+                        :title="t(rootPasswordVisible ? 'editor.hidePassword' : 'editor.showPassword')"
+                        @click="rootPasswordVisible = !rootPasswordVisible"
+                      ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="rootPasswordVisible" d="m3 3 18 18"/></svg></button>
+                    </div>
+                  </div>
+                </div>
                 <template v-else>
                   <div class="editor-password-row private-key-row"><label>{{ t('text.9c73b9717a07') }}
                     <textarea v-if="login.keyVisible" :value="login.target_private_key || login.revealedKey" rows="3" autocomplete="off" :spellcheck="false" :required="login.saved_type !== 'private_key'" @input="login.target_private_key = ($event.target as HTMLTextAreaElement).value; login.revealedKey = ''; login.importVersion++" />
                     <input v-else type="password" readonly :value="login.target_private_key ? '********' : ''" :placeholder="display(login.saved_type === 'private_key' ? t('text.208f089de5b9') : t('editor.showKeyToEdit'))" autocomplete="off" />
                   </label><button type="button" class="secret-toggle" :disabled="busy || revealingPassword" :aria-pressed="login.keyVisible" :aria-label="t(login.keyVisible ? 'editor.hideKey' : 'editor.showKey')" :title="t(login.keyVisible ? 'editor.hideKey' : 'editor.showKey')" @click="toggleSecret(login, 'key')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="login.keyVisible" d="m3 3 18 18"/></svg></button></div>
                   <div class="key-file-row"><label class="key-file-button">{{ t('text.69e7bc724c7a') }}<input type="file" @change="importKey($event, login)" /></label><small>{{ t('text.17a60fb23ba7') }}</small></div>
-                  <div class="editor-password-row"><label>{{ t('text.0212b3f97253') }}<input :value="login.target_key_passphrase || login.revealedPassphrase" :type="login.passphraseVisible ? 'text' : 'password'" @input="login.target_key_passphrase = ($event.target as HTMLInputElement).value; login.revealedPassphrase = ''" autocomplete="new-password" :placeholder="t('text.844e73e913b3')" /></label><button type="button" class="secret-toggle" :disabled="busy || revealingPassword" :aria-pressed="login.passphraseVisible" :aria-label="t(login.passphraseVisible ? 'editor.hidePassphrase' : 'editor.showPassphrase')" :title="t(login.passphraseVisible ? 'editor.hidePassphrase' : 'editor.showPassphrase')" @click="toggleSecret(login, 'passphrase')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="login.passphraseVisible" d="m3 3 18 18"/></svg></button></div>
+                  <div class="editor-fields equal-fields">
+                    <div class="editor-password-row"><label>{{ t('text.0212b3f97253') }}<input :value="login.target_key_passphrase || login.revealedPassphrase" :type="login.passphraseVisible ? 'text' : 'password'" @input="login.target_key_passphrase = ($event.target as HTMLInputElement).value; login.revealedPassphrase = ''" autocomplete="new-password" :placeholder="t('text.844e73e913b3')" /></label><button type="button" class="secret-toggle" :disabled="busy || revealingPassword" :aria-pressed="login.passphraseVisible" :aria-label="t(login.passphraseVisible ? 'editor.hidePassphrase' : 'editor.showPassphrase')" :title="t(login.passphraseVisible ? 'editor.hidePassphrase' : 'editor.showPassphrase')" @click="toggleSecret(login, 'passphrase')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="login.passphraseVisible" d="m3 3 18 18"/></svg></button></div>
+                    <div class="root-password-field">
+                      <div class="root-password-header">
+                        <span class="root-password-label">{{ t('editor.rootPasswordShortTitle') }}</span>
+                        <label class="inline-checkbox root-password-same"><input type="checkbox" :checked="form.root_password_mode !== 'custom'" @change="form.root_password_mode = ($event.target as HTMLInputElement).checked ? 'same_as_login' : 'custom'; form.root_password = ''; rootPasswordVisible = false" />{{ t('editor.rootPasswordSameAsLeft') }}</label>
+                      </div>
+                      <div class="editor-root-password-row">
+                        <input
+                          v-model="form.root_password"
+                          :aria-label="t('editor.rootPasswordInputLabel')"
+                          :type="rootPasswordVisible ? 'text' : 'password'"
+                          autocomplete="new-password"
+                          :disabled="form.root_password_mode !== 'custom'"
+                          :required="activeLogin === login.id && form.root_password_mode === 'custom' && (!editing || !form.has_root_password)"
+                          :placeholder="display(form.root_password_mode !== 'custom' ? t('editor.rootPasswordSameAsLogin') : editing && form.has_root_password ? t('text.fd0b779b22c4') : t('editor.rootPasswordPlaceholder'))"
+                        />
+                        <button
+                          v-if="form.root_password_mode === 'custom'"
+                          type="button"
+                          class="secret-toggle"
+                          :disabled="busy || !form.root_password"
+                          :aria-pressed="rootPasswordVisible"
+                          :aria-label="t(rootPasswordVisible ? 'editor.hidePassword' : 'editor.showPassword')"
+                          :title="t(rootPasswordVisible ? 'editor.hidePassword' : 'editor.showPassword')"
+                          @click="rootPasswordVisible = !rootPasswordVisible"
+                        ><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="rootPasswordVisible" d="m3 3 18 18"/></svg></button>
+                      </div>
+                    </div>
+                  </div>
                 </template>
                 <label v-if="form.logins.length > 1" class="inline-checkbox"><input v-model="form.default_login_id" type="radio" :value="display(login.id)" :aria-label="display(t('text.a65f262b43ed', [login.user || t('text.9b7df81c876f', [index + 1])]))" />{{ t('text.e6ef500bf381') }}</label>
               </div>
@@ -330,9 +554,13 @@ defineExpose({ show, duplicate, close })
               <button type="button" class="add-relay" :disabled="form.relays.length >= 32 || busy" @click="form.relays.push(makeRelay(form.default_login_id))">{{ t('text.6d922006d2bd') }}</button>
             </div>
           </section>
+          <section class="editor-fold" data-sources>
+            <button class="fold-toggle" type="button" :aria-expanded="sourceSection" @click="sourceSection = !sourceSection"><span>{{ t('text.b3e8912ac6e1') }}</span><small>{{ display(form.sources.split(/[\s,，]+/).filter(Boolean).length) }} {{ t('text.49ccde43a154') }}</small><ChevronIcon :direction="sourceSection ? 'up' : 'down'" /></button>
+            <div v-show="sourceSection" class="fold-body"><label><span>{{ t('text.a2c22e596f1e') }} <small class="muted">{{ t('text.a44b76d1e3cd') }}</small></span><textarea v-model="form.sources" rows="6" required :placeholder="t('text.3987872d13c5')" /></label><div class="current-source-action"><span>{{ t('text.91e6675ea982') }} <code>{{ display(sourceIP || t('text.b336a174cd1f')) }}</code></span><button type="button" :disabled="busy || !sourceIP || hasCurrentSource" @click="addCurrentSource">{{ display(hasCurrentSource ? t('text.889839915c3f') : t('text.a8b4aa1e8c97')) }}</button></div><p class="hint">{{ t('text.5992981160e4') }}</p></div>
+          </section>
         </div>
       </div>
-      <footer class="target-editor-footer"><p v-if="error" class="error" role="alert">{{ display(error) }}</p><div class="editor-footer-row"><span>{{ t('text.aa8c7ac8293c') }}</span><button type="button" :disabled="busy" @click="close">{{ t('text.2cd0f3be8738') }}</button><button class="primary" :disabled="busy || probing">{{ display(busy ? t('text.ff509c9ba052') : t('text.f5dede740ee0')) }}</button></div></footer>
+      <footer class="target-editor-footer"><p v-if="error" class="error" role="alert">{{ display(error) }}</p><p v-else-if="testNotice" class="test-success" role="status">{{ display(testNotice) }}</p><div class="editor-footer-row"><span>{{ t('text.aa8c7ac8293c') }}</span><button type="button" :disabled="busy || probing || testing || !form.host.trim()" @click="testConnection">{{ display(testing ? t('editor.testingConnection') : t('editor.testConnection')) }}</button><button type="button" :disabled="busy || testing" @click="close">{{ t('text.2cd0f3be8738') }}</button><button class="primary" :disabled="busy || probing || testing">{{ display(busy ? t('text.ff509c9ba052') : t('text.f5dede740ee0')) }}</button></div></footer>
     </form>
   </dialog>
 </template>
@@ -578,6 +806,13 @@ defineExpose({ show, duplicate, close })
 
 .tag-picker .editor-section-heading {
   margin-bottom: 4px;
+  min-height: 20px;
+}
+
+.tag-picker-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .tag-input-box {
@@ -588,8 +823,8 @@ defineExpose({ show, duplicate, close })
   border: 1px solid var(--border-default);
   background: var(--bg-input-subtle);
   border-radius: var(--radius-sm);
-  padding: 3px 8px;
-  min-height: 32px;
+  padding: 4px 6px 4px 9px;
+  min-height: 34px;
   transition: border-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease), background-color var(--duration-fast) var(--ease);
 }
 
@@ -602,6 +837,7 @@ defineExpose({ show, duplicate, close })
 .tag-input-box input {
   width: 100px;
   flex: 1;
+  min-height: 24px;
   border: 0;
   background: transparent;
   box-shadow: none;
@@ -609,10 +845,43 @@ defineExpose({ show, duplicate, close })
   font-weight: 400;
 }
 
+.tag-input-box input:focus {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.tag-add-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 9px;
+  min-height: 24px;
+  border: 1px solid var(--editor-accent-line);
+  border-radius: var(--radius-sm);
+  background: var(--editor-accent-soft);
+  color: var(--editor-strong);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.tag-add-button:hover:not(:disabled) {
+  background: var(--editor-accent);
+  border-color: var(--editor-accent);
+  color: #fff;
+}
+
 .tag-chip,
 .tag-choice {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.2;
   padding: 3px 8px;
+  min-height: 22px;
   border: 1px solid var(--editor-accent-line);
   background: var(--editor-accent-soft);
   color: var(--editor-strong);
@@ -622,7 +891,6 @@ defineExpose({ show, duplicate, close })
 }
 
 .tag-chip span {
-  margin-left: 3px;
   opacity: 0.75;
 }
 
@@ -630,20 +898,20 @@ defineExpose({ show, duplicate, close })
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 10px;
-  margin-top: 8px;
+  padding: 8px 10px;
+  margin-top: 6px;
   border: 1px solid var(--editor-line-strong);
   border-radius: var(--radius-md);
-  background: var(--editor-panel);
-  box-shadow: var(--shadow-sm);
+  background: var(--editor-surface);
 }
 
 .tag-choice {
-  padding: 5px 10px;
+  padding: 4px 10px;
+  min-height: 26px;
   border-radius: var(--radius-full);
-  background: var(--bg-muted);
+  background: var(--editor-panel);
   color: var(--text-secondary);
-  border-color: transparent;
+  border-color: var(--editor-line-strong);
 }
 
 .tag-choice[aria-pressed='true'] {
@@ -898,6 +1166,12 @@ defineExpose({ show, duplicate, close })
   font-size: 12px;
 }
 
+.target-editor-footer .test-success {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--success-text, #15803d);
+}
+
 .editor-footer-row {
   display: flex;
   align-items: center;
@@ -974,27 +1248,67 @@ defineExpose({ show, duplicate, close })
   outline-offset: 2px;
 }
 
-.editor-password-row {
+.editor-password-row,
+.editor-root-password-row {
   display: flex;
   align-items: flex-end;
   gap: 6px;
 }
 
-.editor-password-row > label {
+.editor-password-row > label,
+.editor-root-password-row > input {
   flex: 1;
   min-width: 0;
 }
 
-.editor-password-row > button {
+.editor-password-row > button,
+.editor-root-password-row > button {
   flex-shrink: 0;
 }
 
+.root-password-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.root-password-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+}
+
+.root-password-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.root-password-same {
+  font-size: 12px;
+  margin: 0;
+  gap: 4px;
+  white-space: nowrap;
+}
+
 .target-editor .secret-toggle {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0;
+  line-height: 0;
+}
+
+.target-editor .secret-toggle svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 @media (max-width: 700px) {

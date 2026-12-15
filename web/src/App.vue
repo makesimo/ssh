@@ -7,8 +7,6 @@ import { native, onDesktopEvent, type DesktopInfo } from './desktop'
 import TerminalQuickActions from './TerminalQuickActions.vue'
 const shortcutManager = ref<InstanceType<typeof TerminalQuickActions>>()
 import AccountWorkspace from './AccountWorkspace.vue'
-import AccessTokenWorkspace from './AccessTokenWorkspace.vue'
-const tokenWorkspace = ref<InstanceType<typeof AccessTokenWorkspace>>()
 import TunnelWorkspace from './TunnelWorkspace.vue'
 import type { TunnelOption } from './tunnels'
 const tunnelWorkspace = ref<InstanceType<typeof TunnelWorkspace>>()
@@ -33,7 +31,7 @@ function showCopyNotice(message: string) {
 
 import RelayEndpointSettings from './RelayEndpointSettings.vue'
 import AISettingsDialog from './AISettingsDialog.vue'
-import { loginOptions, relayOptions, relayLabel, relayActive } from './relay-access'
+import { loginOptions, relayOptions, shortRelayLabel, relayActive } from './relay-access'
 const connectionSelections = reactive<Record<string, string>>({})
 function currentConnection(target: Target) {
   const chosen = connectionSelections[target.id]
@@ -173,10 +171,74 @@ const targetOptions = ref<TargetOption[]>([])
 const tunnelOptions = ref<TunnelOption[]>([])
 const onlineTunnelCount = computed(() => tunnelOptions.value.filter(item => item.online).length)
 const targetStats = ref({ total: 0, enabled: 0 })
-const targetList = useServerPage<Target>('/targets', () => ({ q: search.value.trim(), tag: tagFilter.value }))
+const hiddenTagsStorageKey = 'ssh-gateway:hidden-tags'
+function loadHiddenTags(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(hiddenTagsStorageKey) || '[]')
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : []
+  } catch { return [] }
+}
+const hiddenTags = ref<string[]>(loadHiddenTags())
+const hiddenTagsOpen = ref(false)
+function saveHiddenTags(tags: string[]) {
+  hiddenTags.value = tags
+  try {
+    if (tags.length) localStorage.setItem(hiddenTagsStorageKey, JSON.stringify(tags))
+    else localStorage.removeItem(hiddenTagsStorageKey)
+  } catch { /* ignore storage errors */ }
+}
+function toggleHiddenTag(tag: string) {
+  const next = hiddenTags.value.includes(tag) ? hiddenTags.value.filter(item => item !== tag) : [...hiddenTags.value, tag]
+  saveHiddenTags(next)
+}
+function clearHiddenTags() {
+  saveHiddenTags([])
+  hiddenTagsOpen.value = false
+}
+const effectiveHiddenTags = computed(() => hiddenTags.value.filter(tag => tag !== tagFilter.value))
+const targetList = useServerPage<Target>('/targets', () => {
+  const query: Record<string, string> = { q: search.value.trim(), tag: tagFilter.value, sort: targetSort.value }
+  if (effectiveHiddenTags.value.length) query.exclude_tags = JSON.stringify(effectiveHiddenTags.value)
+  return query
+}, undefined, 50)
 const targets = computed(() => targetList.items)
 const targetScroll = ref<HTMLElement>(), globalScroll = ref<HTMLElement>()
-const tab = ref<'targets' | 'tunnels' | 'mappings' | 'users' | 'tokens'>('targets')
+type WorkspaceTab = 'targets' | 'tunnels' | 'mappings' | 'users'
+const activeTabStorageKey = 'ssh-gateway:active-tab'
+function parseWorkspaceTab(value?: string | null): WorkspaceTab | null {
+  if (value === 'targets' || value === 'tunnels' || value === 'mappings' || value === 'users') return value
+  return null
+}
+function loadInitialTab(): WorkspaceTab {
+  const fromQuery = parseWorkspaceTab(params.get('tab'))
+  if (fromQuery) return fromQuery
+  const hash = window.location.hash.replace(/^#/, '')
+  const fromHash = parseWorkspaceTab(hash.startsWith('tab=') ? hash.slice(4) : hash)
+  if (fromHash) return fromHash
+  try {
+    const fromSession = parseWorkspaceTab(sessionStorage.getItem(activeTabStorageKey))
+    if (fromSession) return fromSession
+  } catch {}
+  try {
+    const fromLocal = parseWorkspaceTab(localStorage.getItem(activeTabStorageKey))
+    if (fromLocal) return fromLocal
+  } catch {}
+  return 'targets'
+}
+function persistTab(value: WorkspaceTab) {
+  try { sessionStorage.setItem(activeTabStorageKey, value) } catch {}
+  try { localStorage.setItem(activeTabStorageKey, value) } catch {}
+  if (detached) return
+  try {
+    const nextURL = value === 'targets'
+      ? `${window.location.pathname}${window.location.search}`
+      : `${window.location.pathname}${window.location.search}#tab=${value}`
+    if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== nextURL) {
+      window.history.replaceState(null, '', nextURL)
+    }
+  } catch {}
+}
+const tab = ref<WorkspaceTab>(loadInitialTab())
 const globalList = useServerPage<GlobalIP>('/global-ips')
 const globalIPs = computed(() => globalList.items)
 watchPageScroll(targetList, targetScroll)
@@ -237,6 +299,7 @@ async function deleteGlobalIP(ip: string) {
 }
 const search = ref('')
 const tagFilter = ref('')
+const targetSort = ref<'seq' | 'tag'>('seq')
 const availableTags = computed(() => [...new Set(targetOptions.value.flatMap(t => t.tags || []))].sort())
 const notice = ref('')
 const noticeError = ref(false)
@@ -286,8 +349,11 @@ async function refreshActiveConnections() {
  } catch { if (me.value === session && tab.value === 'targets') activeConnections.value = null }
  finally { activeLoading = false }
 }
-watchPageQuery(() => [search.value, tagFilter.value], () => { if (me.value) void targetList.load(1) }, targetList.invalidate, (value, previous) => value[0] !== previous[0] ? 300 : 0)
-watch(tab, value => { if (value === 'targets' && me.value) void refresh() })
+watchPageQuery(() => [search.value, tagFilter.value, targetSort.value, hiddenTags.value.join('\0')], () => { if (me.value) void targetList.load(1) }, targetList.invalidate, (value, previous) => value[0] !== previous[0] ? 300 : 0)
+watch(tab, value => {
+  persistTab(value)
+  if (value === 'targets' && me.value) void refresh()
+})
 
 function notify(message: string, error = false) { notice.value = message; noticeError.value = error }
 function message(error: unknown) { return error instanceof Error ? error.message : msg('text.e113c7d13e87') }
@@ -353,6 +419,7 @@ async function restore() {
     if (vault.value.locked) { me.value = null; return }
     if (desktopInfo.value && (!desktopInfo.value.ready || desktopInfo.value.needs_setup)) return
     me.value = await api<Me>('/me')
+    if (!me.value.is_admin && tab.value !== 'targets') tab.value = 'targets'
     await refresh()
     if (detached) {
       terminal.value = await api<Target>(`/targets/${encodeURIComponent(detachedTargetID!)}`)
@@ -397,7 +464,6 @@ function clearSession() {
   desktopDialog.value?.close()
   editor.value?.close()
   connectionDialog.value?.close()
-  tokenWorkspace.value?.close()
   tunnelWorkspace.value?.close()
   deleteDialog.value?.close()
   copyNotice.value = ''
@@ -406,7 +472,10 @@ function clearSession() {
   me.value = null
   activeConnections.value = null
   globalSummary.value = []
-  tab.value = 'targets'; mappingSummary.value = { total: 0, running: 0, stopped: 0, error: 0, by_target: {} }; search.value = ''; tagFilter.value = ''
+  tab.value = 'targets'
+  try { sessionStorage.removeItem(activeTabStorageKey) } catch {}
+  try { localStorage.removeItem(activeTabStorageKey) } catch {}
+  mappingSummary.value = { total: 0, running: 0, stopped: 0, error: 0, by_target: {} }; search.value = ''; tagFilter.value = ''
   contextGeneration++; targetList.reset(); globalList.reset(); targetOptions.value = []; tunnelOptions.value = []; targetStats.value = { total: 0, enabled: 0 }; globalIP.value = ''; globalExpiry.value = ''
 }
 
@@ -420,11 +489,58 @@ async function openTerminal(target: Target) {
   catch (error) { notify(message(error), true) }
 }
 
+const openActionMenu = ref('')
+const actionMenuTarget = computed(() => filtered.value.find(item => item.id === openActionMenu.value) || null)
+const actionMenuStyle = ref<{ top: string; right: string }>({ top: '0px', right: '0px' })
+function closeActionMenu() { openActionMenu.value = '' }
+function toggleActionMenu(target: Target, event: MouseEvent) {
+  if (openActionMenu.value === target.id) { closeActionMenu(); return }
+  const trigger = event.currentTarget as HTMLElement | null
+  if (trigger) {
+    const rect = trigger.getBoundingClientRect()
+    const menuHeight = me.value?.is_admin ? 116 : 44
+    const top = rect.bottom + 6 + menuHeight > window.innerHeight ? Math.max(8, rect.top - menuHeight - 6) : rect.bottom + 6
+    const right = Math.max(8, window.innerWidth - rect.right)
+    actionMenuStyle.value = { top: `${Math.round(top)}px`, right: `${Math.round(right)}px` }
+  }
+  openActionMenu.value = target.id
+}
+function onGlobalActionMenuClick(event: MouseEvent) {
+  const el = event.target as HTMLElement | null
+  if (hiddenTagsOpen.value && !el?.closest('.hidden-tags-picker')) {
+    hiddenTagsOpen.value = false
+  }
+  if (!openActionMenu.value) return
+  if (el?.closest('.row-action-menu, .row-more-button')) return
+  closeActionMenu()
+}
+function onGlobalActionMenuKey(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (hiddenTagsOpen.value) hiddenTagsOpen.value = false
+    if (openActionMenu.value) closeActionMenu()
+  }
+}
+function onGlobalTableRowSelect(event: MouseEvent) {
+  const el = event.target as HTMLElement | null
+  const row = el?.closest<HTMLTableRowElement>('table tbody tr')
+  if (!row || !row.parentElement) return
+  for (const sibling of Array.from(row.parentElement.children)) {
+    if (sibling instanceof HTMLTableRowElement && sibling !== row) {
+      sibling.classList.remove('is-selected')
+      sibling.removeAttribute('aria-selected')
+    }
+  }
+  row.classList.add('is-selected')
+  row.setAttribute('aria-selected', 'true')
+}
+
 async function openEditor(target?: Target) {
+  closeActionMenu()
   creatingTarget = !target
   if (me.value?.is_admin) await editor.value?.show(target)
 }
 async function duplicateTarget(target: Target) {
+  closeActionMenu()
   creatingTarget = true
   if (me.value?.is_admin) await editor.value?.duplicate(target)
 }
@@ -445,10 +561,13 @@ async function editRelayCredentials(target: Target) {
 }
 
 async function askDelete(target: Target) {
+  closeActionMenu()
   pendingDelete.value = target
   deleteError.value = ''
   await nextTick()
-  deleteDialog.value?.showModal()
+  if (deleteDialog.value && !deleteDialog.value.open) {
+    deleteDialog.value.showModal()
+  }
 }
 
 async function remove() {
@@ -487,9 +606,12 @@ onMounted(() => {
     })
     void native.FrontendReady().catch(error => notify(message(error), true))
   }
+  window.addEventListener('click', onGlobalActionMenuClick)
+  window.addEventListener('click', onGlobalTableRowSelect)
+  window.addEventListener('keydown', onGlobalActionMenuKey)
   restore()
 })
-onBeforeUnmount(() => { clearTimeout(copyNoticeTimer); clearInterval(activeClock); clearInterval(globalClock); window.removeEventListener('session-expired', clearSession); window.removeEventListener('credentials-locked', credentialsLocked); removeQuitListener?.() })
+onBeforeUnmount(() => { clearTimeout(copyNoticeTimer); clearInterval(activeClock); clearInterval(globalClock); window.removeEventListener('session-expired', clearSession); window.removeEventListener('credentials-locked', credentialsLocked); window.removeEventListener('click', onGlobalActionMenuClick); window.removeEventListener('click', onGlobalTableRowSelect); window.removeEventListener('keydown', onGlobalActionMenuKey); removeQuitListener?.() })
 watch([locale, terminal], () => { document.title = terminal.value ? machineWindowTitle(terminal.value.name) : t('text.267e3e1a658d') }, { immediate: true })
 </script>
 
@@ -512,9 +634,10 @@ watch([locale, terminal], () => { document.title = terminal.value ? machineWindo
       <p class="eyebrow">{{ t('text.460758a7a011') }}</p>
       <h1 id="ai-gateway-title">{{ t('text.f7b975ba1d6c') }}<br><em>{{ t('text.5eda8dcda462') }}</em></h1>
       <p class="intro-lead">{{ t('text.cdb9f76e5eb5') }}</p>
-      <ul class="intro-benefits"><li>{{ t('text.763e1af17189') }}</li><li>{{ t('text.f852fa161e1e') }}</li><li>{{ t('text.920a2071042d') }}</li></ul>
+      <ul class="intro-benefits"><li>{{ t('text.763e1af17189') }}</li><li>{{ t('text.f852fa161e1e') }}</li><li>{{ t('text.920a2071042d') }}</li><li>{{ t('login.benefitWebsshAi') }}</li></ul>
       <div class="isolation-route" :aria-label="t('text.0ef3ec02e00c')"><span>{{ t('text.c42809a87c05') }}<small>{{ t('text.038a2c5f785e') }}</small></span><b aria-hidden="true">→</b><span class="relay-node">{{ t('text.c248369eb6de') }}<small>{{ t('text.a8e1dd2890a8') }}</small></span><b aria-hidden="true">→</b><span>{{ t('text.9d39d0195c94') }}<small>{{ t('text.310f4e66ef27') }}</small></span></div>
       <p class="isolation-note"><strong>{{ t('text.463f11f09ae6') }}</strong>{{ t('text.29c965bd33c9') }}</p>
+      <p class="isolation-note"><strong>{{ t('login.websshAiNoteTitle') }}</strong>{{ t('login.websshAiNoteBody') }}</p>
     </section>
     <form class="login-card" @submit.prevent="login">
       <p class="eyebrow">{{ t('text.267e3e1a658d') }}</p><h2>{{ display(desktopInfo?.needs_setup ? t('text.f148eb4bd82e') : t('text.8f9e1c2781ed')) }}</h2>
@@ -544,7 +667,6 @@ watch([locale, terminal], () => { document.title = terminal.value ? machineWindo
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'mappings' }" :aria-label="t('text.c263674112e4')" :title="t('text.c263674112e4')" @click="tab = 'mappings'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4 4 4"/><path d="M3 8h14a4 4 0 0 1 4 4"/><path d="m17 20 4-4-4-4"/><path d="M21 16H7a4 4 0 0 1-4-4"/></svg></span><span class="nav-text">{{ t('text.c263674112e4') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'users' }" :aria-label="t('text.50112fbf8b9e')" :title="t('text.50112fbf8b9e')" @click="tab = 'users'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1.5a6.5 6.5 0 0 1 13 0V20"/></svg></span><span class="nav-text">{{ t('text.50112fbf8b9e') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'tunnels' }" :aria-label="t('tunnel.nav')" :title="t('tunnel.nav')" @click="tab = 'tunnels'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/><path d="M5 6v12"/></svg></span><span class="nav-text">{{ t('tunnel.nav') }}</span> <span v-if="tunnelOptions.length" class="nav-count">{{ display(`${onlineTunnelCount}/${tunnelOptions.length}`) }}</span></button>
-      <button class="nav-item" :class="{ active: tab === 'tokens' }" :aria-label="t('token.nav')" :title="t('token.nav')" @click="tab = 'tokens'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4"/><path d="M18 5l2 2"/><path d="M15 8l2 2"/></svg></span><span class="nav-text">{{ t('token.nav') }}</span></button>
       <div v-if="me.is_admin" class="nav-divider" aria-hidden="true"></div>
       <button v-if="me.is_admin" class="nav-item nav-settings-trigger" popovertarget="system-settings-menu" :aria-label="t('settings.system')" :title="t('settings.system')" @click="positionSettings"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="nav-text">{{ t('settings.system') }}</span><svg class="nav-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m6 4 4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
       <div v-if="me.is_admin" id="system-settings-menu" ref="systemMenu" popover class="compact-menu" @click="systemMenu?.hidePopover()">
@@ -561,26 +683,25 @@ watch([locale, terminal], () => { document.title = terminal.value ? machineWindo
       </div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><button class="text-button sidebar-toggle-button" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" :aria-label="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" :title="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" @click="toggleSidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span>{{ t('text.6fed7e860168') }} <span class="separator">/</span> {{ display(tab === 'targets' ? t('text.7f4405d07770') : tab === 'tunnels' ? t('tunnel.nav') : tab === 'mappings' ? t('text.c263674112e4') : tab === 'users' ? t('text.44d36735fde5') : t('token.nav')) }}</span><div class="admin-menu"><div class="language-theme-controls"><button class="text-button theme-toggle" :aria-label="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" :title="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" @click="changeTheme"><span aria-hidden="true"><svg v-if="theme === 'light'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></span> {{ display(theme === 'light' ? t('text.ed7d2c54184b') : t('text.f56e7eff58bf')) }}</button><LanguageSwitcher v-if="!terminal" /></div><span v-if="!native" class="avatar">{{ display(me.is_admin ? t('text.0f9effe3a253') : t('text.04e45efb3be8')) }}</span><span v-if="!native">{{ display(me.is_admin ? t('text.e19796712f1c') : me.username) }}</span><div v-if="native" class="settings-menu">
+      <header class="topbar"><button class="text-button sidebar-toggle-button" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" :aria-label="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" :title="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" @click="toggleSidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span>{{ t('text.6fed7e860168') }} <span class="separator">/</span> {{ display(tab === 'targets' ? t('text.7f4405d07770') : tab === 'tunnels' ? t('tunnel.nav') : tab === 'mappings' ? t('text.c263674112e4') : t('text.44d36735fde5')) }}</span><div class="admin-menu"><div class="language-theme-controls"><button class="text-button theme-toggle" :aria-label="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" :title="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" @click="changeTheme"><span aria-hidden="true"><svg v-if="theme === 'light'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></span> {{ display(theme === 'light' ? t('text.ed7d2c54184b') : t('text.f56e7eff58bf')) }}</button><LanguageSwitcher v-if="!terminal" /></div><span v-if="!native" class="avatar">{{ display(me.is_admin ? t('text.0f9effe3a253') : t('text.04e45efb3be8')) }}</span><span v-if="!native">{{ display(me.is_admin ? t('text.e19796712f1c') : me.username) }}</span><div v-if="native" class="settings-menu">
 <button class="text-button menu-trigger" popovertarget="desktop-account-menu" @click="positionDesktopMenu"><span>{{ me.is_admin ? t('text.e19796712f1c') : me.username }}</span><svg class="menu-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
 <div id="desktop-account-menu" ref="desktopMenu" popover class="compact-menu" @click="desktopMenu?.hidePopover()">
 <button v-if="me.is_admin" @click="openDesktopSettings">{{ t('text.108498328f97') }}</button><button class="desktop-session-action" @click="logout">{{ t('text.3ab8cc15939f') }}</button><button @click="native.Quit()">{{ t('text.b0d269c8707c') }}</button></div></div><button v-if="!native" class="text-button" @click="logout">{{ t('text.498e1d59b4d7') }}</button></div></header>
       <div class="workspace-scroll">
       <main class="content"><div v-if="desktopInfo?.error" class="notice notice-error" role="alert">{{ display(desktopInfo.error) }}<button v-if="me.is_admin" @click="openDesktopSettings">{{ t('text.06af026e91b8') }}</button></div>
-        <div v-if="notice" class="notice" :class="{ 'notice-error': noticeError }" role="status"><span>{{ display(notice) }}</span><button :aria-label="t('text.d301bc125833')" @click="notice = ''">×</button></div>
+        <div v-if="notice && noticeError" class="notice notice-error" role="alert"><span>{{ display(notice) }}</span><button :aria-label="t('text.d301bc125833')" @click="notice = ''">×</button></div>
         <AccountWorkspace v-if="me.is_admin" :active="tab === 'users'" :targets="targetOptions" />
         <TunnelWorkspace v-if="me.is_admin" ref="tunnelWorkspace" :active="tab === 'tunnels'" @copied="showCopyNotice" @updated="refreshTunnelOptions" />
-        <AccessTokenWorkspace ref="tokenWorkspace" :active="tab === 'tokens'" @copied="showCopyNotice" />
         <MappingWorkspace v-if="me.is_admin" ref="mappings" :theme="theme" :targets="targetOptions" :overview="tab === 'mappings' && !terminal" :summary-active="tab === 'targets' && !terminal" @change="mappingSummary = $event" />
-        <div v-if="tab === 'targets'" class="page-heading"><div><h1>{{ t('text.7f4405d07770') }}</h1><p class="muted">{{ t('text.85dc6c6b1f86') }}</p></div><div v-if="me.is_admin" class="page-heading-actions"><button @click="shortcutManager?.manage()">{{ t('text.c813e695f267') }}</button><button class="primary" @click="openEditor()">{{ t('text.2715b6599085') }}</button></div></div>
+        <div v-if="tab === 'targets'" class="page-heading"><div><h1>{{ t('text.7f4405d07770') }}</h1><p class="muted">{{ t('text.85dc6c6b1f86') }}</p></div><div v-if="me.is_admin" class="page-heading-actions"><button type="button" :aria-label="t('text.e57488851025')" @click="showGlobalIPs">{{ t('text.71b11c26ac9c') }}<span v-if="activeGlobalIPs.length" class="badge">{{ display(activeGlobalIPs.length) }}</span></button><button @click="shortcutManager?.manage()">{{ t('text.c813e695f267') }}</button><button class="primary" @click="openEditor()">{{ t('text.2715b6599085') }}</button></div></div>
 
         <template v-if="tab === 'targets'">
-          <div class="stats"><div class="stat-card"><span>{{ t('text.431a427a0e5c') }}</span><strong>{{ display(targetStats.total) }}<small>{{ t('text.f878706308d4') }}</small></strong></div><div class="stat-card" :aria-label="t('text.d7d7735ec4cc')"><span>{{ t('text.d7d7735ec4cc') }}</span><strong>{{ display(activeConnections ?? '—') }}<small>{{ t('text.c807ed9c95f9') }}</small></strong></div><button v-if="me.is_admin" class="stat-card global-summary-card" :aria-label="t('text.e57488851025')" @click="showGlobalIPs"><span>{{ t('text.d60069ce2b44') }} <span class="badge">{{ display(activeGlobalIPs.length) }} {{ t('text.2caa7b2f2d6c') }}</span></span><strong>{{ display(activeGlobalIPs[0]?.ip || t('text.a1c2fd2c6266')) }}</strong><small>{{ t('text.71b11c26ac9c') }}</small></button></div>
           <section class="connection-list">
-            <div class="list-toolbar"><div><strong>{{ t('text.dbb2c7b44300') }}</strong><span class="badge">{{ display(targetStats.total) }}</span></div><div class="connection-filters"><span class="polished-select tag-filter-select"><select v-model="tagFilter" :aria-label="t('text.99b09ae73155')"><option value="">{{ t('text.b709cb12f0ab') }}</option><option v-for="tag in availableTags" :key="tag" :value="display(tag)">{{ display(tag) }}</option></select></span><input v-model="search" class="search" :aria-label="t('text.74b5a598118b')" :placeholder="t('text.7086c3735b32')" /></div></div>
+            <div class="list-toolbar"><div><strong>{{ t('text.dbb2c7b44300') }}</strong><span class="badge">{{ display(targetStats.total) }}</span></div><div class="connection-filters"><div class="hidden-tags-picker"><button type="button" class="hidden-tags-trigger" :class="{ active: hiddenTags.length > 0 }" :aria-expanded="hiddenTagsOpen" aria-haspopup="menu" @click.stop="hiddenTagsOpen = !hiddenTagsOpen"><span>{{ t('layout.hideTags') }}</span><span v-if="hiddenTags.length" class="hidden-tags-count">{{ display(hiddenTags.length) }}</span></button><div v-if="hiddenTagsOpen" class="hidden-tags-popover" role="group" :aria-label="t('layout.hideTags')"><div v-if="availableTags.length" class="hidden-tags-list"><label v-for="tag in availableTags" :key="tag" class="hidden-tags-option"><input type="checkbox" :checked="hiddenTags.includes(tag)" @change="toggleHiddenTag(tag)" /><span>{{ display(tag) }}</span></label></div><p v-else class="hidden-tags-empty">{{ t('layout.hideTagsEmpty') }}</p><div v-if="hiddenTags.length" class="hidden-tags-footer"><button type="button" class="inline-link" @click="clearHiddenTags">{{ t('layout.hideTagsClear') }}</button></div></div></div><span class="polished-select sort-filter-select"><select v-model="targetSort" :aria-label="t('layout.sortLabel')"><option value="seq">{{ t('layout.sortBySeq') }}</option><option value="tag">{{ t('layout.sortByGroup') }}</option></select></span><span class="polished-select tag-filter-select"><select v-model="tagFilter" :aria-label="t('text.99b09ae73155')"><option value="">{{ t('text.b709cb12f0ab') }}</option><option v-for="tag in availableTags" :key="tag" :value="display(tag)">{{ display(tag) }}</option></select></span><input v-model="search" class="search" :aria-label="t('text.74b5a598118b')" :placeholder="t('text.7086c3735b32')" /></div></div>
             <div v-if="targetStats.total === 0 && targetList.loaded" class="empty-state"><div class="empty-icon">&gt;_</div><h2>{{ display(me.is_admin ? t('text.f2343b3efc72') : t('text.f2e680c6c362')) }}</h2><p class="muted">{{ display(me.is_admin ? t('text.e381a908b5ba') : t('text.35170ca96dbd')) }}</p><button v-if="me.is_admin" @click="openEditor()">{{ t('text.2715b6599085') }}</button></div>
             <div v-else-if="filtered.length === 0" class="empty-state"><p>{{ t('text.7b0272977a09') }}</p><button @click="search = ''; tagFilter = ''">{{ t('text.ee32f25f7050') }}</button></div>
-            <div v-else ref="targetScroll" class="table-scroll"><table class="ssh-connections-table"><thead><tr><th>{{ t('text.9d39d0195c94') }}</th><th>{{ t('text.1d0fd5f9336d') }}</th><th>{{ t(me.is_admin ? 'layout.statusMappings' : 'text.6320b4a8722a') }}</th><th>{{ t('text.7977db408132') }}</th><th>{{ t('layout.relayChannel') }}</th><th class="actions-heading">{{ t('text.ed31fbb483ee') }}</th></tr></thead><tbody><tr v-for="target in filtered" :key="target.id"><td><div class="target-title"><span class="server-icon">▤</span><div><span class="target-address" :title="`${target.host}:${target.port}`">{{ display(target.host) }}<span>:{{ display(target.port) }}</span></span><strong class="target-name" :title="display(target.name)">{{ display(target.name) }}</strong><small v-if="target.tunnel_id && tunnelLabel(target.tunnel_id)" class="target-tunnel" :class="{ online: tunnelOptionByID(target.tunnel_id)?.online }" :title="display(t('target.tunnelVia', [tunnelLabel(target.tunnel_id)]))"><i></i>{{ display(t('target.tunnelVia', [tunnelLabel(target.tunnel_id)])) }} · {{ display(tunnelOptionByID(target.tunnel_id)?.online ? t('tunnel.statusOnline') : t('tunnel.statusOffline')) }}</small><small v-if="target.jump_target_id && jumpTargetLabel(target.jump_target_id)" class="target-jump" :title="display(t('target.jumpVia', [jumpTargetLabel(target.jump_target_id)]))">↪ {{ display(t('target.jumpVia', [jumpTargetLabel(target.jump_target_id)])) }}</small><small v-if="target.remark" class="target-remark" :title="display(target.remark)">{{ display(target.remark) }}</small></div></div></td><td><div v-if="target.tags?.length" class="target-tags"><span v-for="tag in target.tags" :key="tag" class="badge">{{ display(tag) }}</span></div><span v-else class="muted">—</span></td><td><div class="target-status-mappings"><span class="status-pill" :class="{ disabled: !target.enabled }"><i></i>{{ display(target.enabled ? t('text.8a4ef3e48e4e') : t('text.bc5a87a757a5')) }}</span><button v-if="me.is_admin" class="inline-link" @click="mappings?.show(target)">{{ t('text.1e01737090c9') }} {{ display(mappingCount(target.id)) }}</button></div></td><td class="connection-access-cell"><span class="polished-select account-select"><select class="connection-account-select" :aria-label="display(target.name + t('text.79c3a049f169'))" :value="display(currentConnection(target))" @change="selectConnection(target, ($event.target as HTMLSelectElement).value)"><option v-for="relay in relayOptions(target)" :key="relay.id" :value="display(relay.id)" :disabled="!relayActive(relay)">{{ t('text.dc4b05496399') }} {{ display(relayLabel(target, relay)) }}</option><template v-if="me.is_admin"><option v-for="login in loginOptions(target)" :key="login.id" :value="display('server:' + login.id)">{{ t('text.939fd941988b') }} {{ display(login.user) }}</option></template></select></span><small v-if="currentConnection(target).startsWith('server:')" class="server-account-warning">{{ t('text.6d3dd5ccccf6') }}</small></td><td class="relay-channel-cell"><div class="relay-channel-picker"><span class="polished-select relay-channel-select"><select class="connection-channel-select" :aria-label="display(target.name + t('relayEntry.selectChannel'))" :title="display(formatEntryAddress(currentChannel(target) === 'external' ? externalRelayEntry : localRelayEntry))" :value="currentChannel(target)" :disabled="currentConnection(target).startsWith('server:')" @change="selectChannel(target, ($event.target as HTMLSelectElement).value)"><option value="local">{{ t('relayEntry.shortLocal') }} · {{ display(formatEntryAddress(localRelayEntry)) }}</option><option v-if="externalRelayEntry" value="external">{{ t('relayEntry.shortExternal') }} · {{ display(formatEntryAddress(externalRelayEntry)) }}</option><option v-else value="external" disabled>{{ t('relayEntry.shortExternal') }} · {{ t('relayEntry.unconfigured') }}</option></select></span><button v-if="!externalRelayEntry && me.is_admin" type="button" class="inline-link relay-config-link" @click="relayEndpointSettings?.show()">{{ t('relayEntry.configureExternal') }}</button><small v-else-if="!externalRelayEntry" class="relay-config-hint">{{ t('relayEntry.configureExternal') }}</small></div></td><td><div class="row-actions"><button class="primary" :disabled="!currentConnection(target).startsWith('server:') && (!target.enabled || !relayOptions(target).some(r => r.id === currentConnection(target) && relayActive(r)))" @click="connectionDialog?.copyTarget(target, currentConnection(target), currentChannel(target))">{{ display(currentConnection(target).startsWith('server:') ? t('text.872fdffc7054') : t('text.c4a5b222e09d')) }}</button><button @click="noteDialog?.show(target)">{{ t('text.b778e307964f') }}</button><button v-if="me.is_admin" :disabled="!!busy" @click="openEditor(target)">{{ t('text.051836569928') }}</button><button v-if="me.is_admin" :disabled="!!busy" @click="duplicateTarget(target)">{{ t('target.duplicate') }}</button><button class="terminal-button" @click="openTerminal(target)">{{ t('text.aac0c509aacb') }}</button></div></td></tr></tbody></table></div>
+            <div v-else ref="targetScroll" class="table-scroll"><table class="ssh-connections-table"><thead><tr><th class="seq-heading"><button type="button" class="table-sort-btn" :class="{ active: targetSort === 'seq' }" @click="targetSort = 'seq'">{{ t('layout.seq') }}<span v-if="targetSort === 'seq'" aria-hidden="true"> ↑</span></button></th><th class="tag-heading"><button type="button" class="table-sort-btn" :class="{ active: targetSort === 'tag' }" @click="targetSort = 'tag'">{{ t('text.1d0fd5f9336d') }}<span v-if="targetSort === 'tag'" aria-hidden="true"> ↑</span></button></th><th>{{ t('text.9d39d0195c94') }}</th><th>{{ t('text.6320b4a8722a') }}</th><th>{{ t('text.7977db408132') }}</th><th>{{ t('layout.relayChannel') }}</th><th class="actions-heading">{{ t('text.ed31fbb483ee') }}</th></tr></thead><tbody><tr v-for="(target, index) in filtered" :key="target.id"><td class="seq-cell">{{ display(target.seq ?? (targetList.page - 1) * targetList.pageSize + index + 1) }}</td><td class="tag-cell"><div v-if="target.tags?.length" class="target-tags" :title="target.tags.join(' / ')"><span v-for="tag in target.tags" :key="tag" class="badge">{{ display(tag) }}</span></div><span v-else class="muted">—</span></td><td><div class="target-title"><div><div class="target-primary-row"><span class="target-address" :title="`${target.host}:${target.port}`">{{ display(target.host) }}<span class="target-port">:{{ display(target.port) }}</span></span></div><div class="target-meta-row"><strong class="target-name" :title="display(target.name)">{{ display(target.name) }}</strong><small v-if="target.tunnel_id && tunnelLabel(target.tunnel_id)" class="target-tunnel" :class="{ online: tunnelOptionByID(target.tunnel_id)?.online }" :title="display(t('target.tunnelVia', [tunnelLabel(target.tunnel_id)]))"><i></i>{{ display(t('target.tunnelVia', [tunnelLabel(target.tunnel_id)])) }} · {{ display(tunnelOptionByID(target.tunnel_id)?.online ? t('tunnel.statusOnline') : t('tunnel.statusOffline')) }}</small><small v-if="target.jump_target_id && jumpTargetLabel(target.jump_target_id)" class="target-jump" :title="display(t('target.jumpVia', [jumpTargetLabel(target.jump_target_id)]))">↪ {{ display(t('target.jumpVia', [jumpTargetLabel(target.jump_target_id)])) }}</small><small v-if="target.remark" class="target-remark" :title="display(target.remark)">{{ display(target.remark) }}</small></div></div></div></td><td><div class="target-status-mappings"><span class="status-pill" :class="{ disabled: !target.enabled }"><i></i>{{ display(target.enabled ? t('text.8a4ef3e48e4e') : t('text.bc5a87a757a5')) }}</span></div></td><td class="connection-access-cell"><span class="polished-select account-select"><select class="connection-account-select" :aria-label="display(target.name + t('text.79c3a049f169'))" :value="display(currentConnection(target))" @change="selectConnection(target, ($event.target as HTMLSelectElement).value)"><option v-for="relay in relayOptions(target)" :key="relay.id" :value="display(relay.id)" :disabled="!relayActive(relay)" :title="display(relay.username)">{{ t('text.dc4b05496399') }} {{ display(shortRelayLabel(target, relay)) }}</option><template v-if="me.is_admin"><option v-for="login in loginOptions(target)" :key="login.id" :value="display('server:' + login.id)">{{ t('text.939fd941988b') }} {{ display(login.user) }}</option></template></select></span><small v-if="currentConnection(target).startsWith('server:')" class="server-account-warning">{{ t('text.6d3dd5ccccf6') }}</small></td><td class="relay-channel-cell"><div class="relay-channel-picker"><span class="polished-select relay-channel-select"><select class="connection-channel-select" :aria-label="display(target.name + t('relayEntry.selectChannel'))" :title="display(formatEntryAddress(currentChannel(target) === 'external' ? externalRelayEntry : localRelayEntry))" :value="currentChannel(target)" :disabled="currentConnection(target).startsWith('server:')" @change="selectChannel(target, ($event.target as HTMLSelectElement).value)"><option value="local" :title="display(formatEntryAddress(localRelayEntry))">{{ t('relayEntry.shortLocal') }}</option><option v-if="externalRelayEntry" value="external" :title="display(formatEntryAddress(externalRelayEntry))">{{ t('relayEntry.shortExternal') }}</option><option v-else value="external" disabled>{{ t('relayEntry.shortExternal') }}</option></select></span><button v-if="!externalRelayEntry && me.is_admin" type="button" class="inline-link relay-config-link" @click="relayEndpointSettings?.show()">{{ t('relayEntry.configureExternal') }}</button><small v-else-if="!externalRelayEntry" class="relay-config-hint">{{ t('relayEntry.configureExternal') }}</small></div></td><td><div class="row-actions"><button class="copy-connect-button" :disabled="!currentConnection(target).startsWith('server:') && (!target.enabled || !relayOptions(target).some(r => r.id === currentConnection(target) && relayActive(r)))" @click="connectionDialog?.copyTarget(target, currentConnection(target), currentChannel(target))">{{ display(currentConnection(target).startsWith('server:') ? t('text.872fdffc7054') : t('text.c4a5b222e09d')) }}</button><button class="terminal-button" @click="openTerminal(target)">{{ t('text.aac0c509aacb') }}</button><button v-if="me.is_admin" type="button" :disabled="!!busy" @click="openEditor(target)">{{ t('text.051836569928') }}</button><button type="button" class="row-more-button" aria-haspopup="menu" :aria-expanded="openActionMenu === target.id" :aria-label="t('layout.moreActions')" :title="t('layout.moreActions')" @click.stop="toggleActionMenu(target, $event)">···</button></div></td></tr></tbody></table></div>
+            <div v-if="actionMenuTarget" class="row-action-menu" role="menu" :aria-label="t('layout.moreActions')" :style="actionMenuStyle"><button type="button" role="menuitem" @click="const target = actionMenuTarget; closeActionMenu(); if (target) noteDialog?.show(target)">{{ t('text.b778e307964f') }}</button><button v-if="me.is_admin" type="button" role="menuitem" :disabled="!!busy" @click="actionMenuTarget && duplicateTarget(actionMenuTarget)">{{ t('target.duplicate') }}</button><button v-if="me.is_admin" type="button" role="menuitem" class="danger-text" :disabled="!!busy" @click="actionMenuTarget && askDelete(actionMenuTarget)">{{ t('text.2f9daa828907') }}</button></div>
             <p v-if="targetList.error" class="error" role="alert">{{ display(targetList.error) }} <button @click="targetList.retry">{{ t('text.b8784c8dd563') }}</button></p>
             <Pagination :label="t('text.ded17f7f73fb')" v-bind="targetList" @change="targetList.change($event, targetScroll)" />
             <div class="list-footer"><span class="status-dot"></span> {{ t('text.2ec469ec1e8b') }}</div>

@@ -20,16 +20,26 @@ import (
 	"github.com/pkg/sftp"
 )
 
+const (
+	aiDefaultContextWindow = 400_000
+	aiAutoCompactThreshold = 380_000
+)
+
 type AISession struct {
-	ID        string `json:"id"`
-	TargetID  string `json:"target_id"`
-	Title     string `json:"title"`
-	ModelID   string `json:"model_id"`
-	Thinking  string `json:"thinking"`
-	Mode      string `json:"mode"`
-	GenUI     bool   `json:"genui"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ID             string `json:"id"`
+	TargetID       string `json:"target_id"`
+	Title          string `json:"title"`
+	ModelID        string `json:"model_id"`
+	Thinking       string `json:"thinking"`
+	Mode           string `json:"mode"`
+	GenUI          bool   `json:"genui"`
+	InputTokens    int64  `json:"input_tokens"`
+	OutputTokens   int64  `json:"output_tokens"`
+	TotalTokens    int64  `json:"total_tokens"`
+	ContextTokens  int64  `json:"context_tokens"`
+	ContextSummary string `json:"-"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 func aiBoolInt(v bool) int {
@@ -94,10 +104,10 @@ func (s *Store) getAISession(ctx context.Context, sessionID, targetID, userID st
 	var item AISession
 	var genuiInt int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, target_id, title, model_id, thinking, mode, genui_enabled, created_at, updated_at
+		`SELECT id, target_id, title, model_id, thinking, mode, genui_enabled, input_tokens, output_tokens, total_tokens, context_tokens, context_summary, created_at, updated_at
 		 FROM ai_sessions WHERE id=? AND target_id=? AND user_id=?`,
 		sessionID, targetID, userID,
-	).Scan(&item.ID, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.CreatedAt, &item.UpdatedAt)
+	).Scan(&item.ID, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ContextTokens, &item.ContextSummary, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, fail(404, "AI 会话不存在")
 	}
@@ -189,7 +199,7 @@ func (web *Web) listAISessions(w http.ResponseWriter, r *http.Request) {
 	targetID := r.PathValue("id")
 	userID := web.sessionID(r)
 	rows, err := web.store.db.QueryContext(r.Context(),
-		`SELECT id, target_id, title, model_id, thinking, mode, genui_enabled, created_at, updated_at
+		`SELECT id, target_id, title, model_id, thinking, mode, genui_enabled, input_tokens, output_tokens, total_tokens, context_tokens, created_at, updated_at
 		 FROM ai_sessions WHERE target_id=? AND user_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 50`,
 		targetID, userID,
 	)
@@ -202,7 +212,7 @@ func (web *Web) listAISessions(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var item AISession
 		var genuiInt int
-		if err := rows.Scan(&item.ID, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ContextTokens, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			machineFailure(w, err)
 			return
 		}
@@ -409,8 +419,93 @@ type gatewayRemoteExecutor struct {
 	denyList []string
 }
 
-func (e *gatewayRemoteExecutor) runCommand(ctx context.Context, cmd string) (string, bool, error) {
-	client, opCtx, done, err := e.web.machineClient(e.req.WithContext(ctx), 25*time.Second)
+func (e *gatewayRemoteExecutor) resolveTarget(ctx context.Context, rawTargetID string) (string, string, bool, error) {
+	tid := strings.TrimSpace(rawTargetID)
+	if tid == "" || tid == e.targetID {
+		return e.targetID, "", false, nil
+	}
+	if !identifier.MatchString(tid) || !e.web.canAccess(e.req, tid) {
+		return "", "", false, fail(403, "当前账号无权访问目标服务器或授权已撤销："+tid)
+	}
+	rec, err := e.web.store.Get(ctx, tid)
+	if err != nil {
+		return "", "", false, fail(404, "目标服务器不存在："+tid)
+	}
+	if !rec.Enabled {
+		return "", "", false, fail(403, "目标服务器已禁用："+tid)
+	}
+	name := strings.TrimSpace(rec.Name)
+	if name == "" {
+		name = tid
+	}
+	return tid, name, true, nil
+}
+
+func formatToolTargetCommand(targetName string, isRemote bool, cmd string) string {
+	if !isRemote || targetName == "" {
+		return cmd
+	}
+	return "[" + targetName + "] " + cmd
+}
+
+type aiAuthorizedTargetSummary struct {
+	ID      string   `json:"id"`
+	Seq     int64    `json:"seq"`
+	Name    string   `json:"name"`
+	Host    string   `json:"host"`
+	Port    int      `json:"port"`
+	User    string   `json:"user"`
+	Tags    []string `json:"tags"`
+	Remark  string   `json:"remark,omitempty"`
+	Enabled bool     `json:"enabled"`
+	Current bool     `json:"current,omitempty"`
+}
+
+func (e *gatewayRemoteExecutor) listAuthorizedTargets(ctx context.Context, query, tag string) ([]aiAuthorizedTargetSummary, error) {
+	uid := e.web.sessionID(e.req)
+	args := []any{uid, uid}
+	sqlText := `SELECT t.config,t.revision,t.rowid FROM targets t WHERE ` + targetAccessSQL
+	if q := strings.ToLower(strings.TrimSpace(query)); q != "" {
+		sqlText += ` AND instr(gateway_lower(t.id||' '||COALESCE(json_extract(t.config,'$.name'),'')||' '||COALESCE(json_extract(t.config,'$.host'),'')||' '||COALESCE(json_extract(t.config,'$.remark'),'')||' '||COALESCE((SELECT group_concat(value,' ') FROM json_each(t.config,'$.tags')),'')),?)>0`
+		args = append(args, q)
+	}
+	if tg := strings.TrimSpace(tag); tg != "" {
+		sqlText += ` AND EXISTS(SELECT 1 FROM json_each(t.config,'$.tags') WHERE value=?)`
+		args = append(args, tg)
+	}
+	sqlText += ` ORDER BY ` + targetSeqOrder + ` LIMIT 50`
+	rows, err := e.web.store.db.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]aiAuthorizedTargetSummary, 0, 16)
+	for rows.Next() {
+		t, err := scanTarget(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, aiAuthorizedTargetSummary{
+			ID:      t.ID,
+			Seq:     t.Seq,
+			Name:    t.Name,
+			Host:    t.Host,
+			Port:    t.Port,
+			User:    t.User,
+			Tags:    t.Tags,
+			Remark:  t.Remark,
+			Enabled: t.Enabled,
+			Current: t.ID == e.targetID,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (e *gatewayRemoteExecutor) runCommand(ctx context.Context, targetID, cmd string) (string, bool, error) {
+	client, opCtx, done, err := e.web.machineClientForTarget(e.req.WithContext(ctx), targetID, 25*time.Second)
 	if err != nil {
 		return "", false, err
 	}
@@ -446,7 +541,7 @@ func (e *gatewayRemoteExecutor) runCommand(ctx context.Context, cmd string) (str
 	}
 }
 
-func (e *gatewayRemoteExecutor) readRemoteFile(ctx context.Context, rawPath string) (string, bool, error) {
+func (e *gatewayRemoteExecutor) readRemoteFile(ctx context.Context, targetID, rawPath string) (string, bool, error) {
 	p := strings.TrimSpace(rawPath)
 	if p == "" {
 		return "", false, fail(400, "文件路径不能为空")
@@ -454,7 +549,7 @@ func (e *gatewayRemoteExecutor) readRemoteFile(ctx context.Context, rawPath stri
 	if isDeniedRemotePath(p, e.denyList) {
 		return "", false, fail(403, "该路径命中高敏拦截策略，禁止读取："+p)
 	}
-	client, opCtx, done, err := e.web.machineClient(e.req.WithContext(ctx), 20*time.Second)
+	client, opCtx, done, err := e.web.machineClientForTarget(e.req.WithContext(ctx), targetID, 20*time.Second)
 	if err != nil {
 		return "", false, err
 	}
@@ -489,6 +584,59 @@ func (e *gatewayRemoteExecutor) readRemoteFile(ctx context.Context, rawPath stri
 	return out, redacted, nil
 }
 
+func summarizeCommandPurpose(cmd string) string {
+	lower := strings.ToLower(cmd)
+	var actions []string
+	add := func(label string) {
+		for _, existing := range actions {
+			if existing == label {
+				return
+			}
+		}
+		actions = append(actions, label)
+	}
+	if strings.Contains(lower, "stat ") || strings.Contains(lower, "ls ") {
+		add("查看目录或文件状态与修改时间")
+	}
+	if strings.Contains(lower, "find ") {
+		add("按条件查找目录中的文件")
+	}
+	if strings.Contains(lower, "git ") {
+		add("查看或操作 Git 仓库信息")
+	}
+	if strings.Contains(lower, "grep ") || strings.Contains(lower, "rg ") {
+		add("检索文件或日志内容")
+	}
+	if strings.Contains(lower, "systemctl ") || strings.Contains(lower, "service ") {
+		add("查看或管理系统服务状态")
+	}
+	if strings.Contains(lower, "docker ") {
+		add("查看或管理 Docker 容器")
+	}
+	if strings.Contains(lower, "nginx") {
+		add("检查或重载 Nginx 配置")
+	}
+	if strings.Contains(lower, "df ") || strings.Contains(lower, "du ") || strings.Contains(lower, "free ") {
+		add("检查磁盘或内存资源占用")
+	}
+	if strings.Contains(lower, "ps ") || strings.Contains(lower, "ss ") || strings.Contains(lower, "netstat ") {
+		add("检查运行进程或端口监听状态")
+	}
+	if strings.Contains(lower, "cat ") || strings.Contains(lower, "head ") || strings.Contains(lower, "tail ") {
+		add("读取文件或日志片段")
+	}
+	if strings.Contains(lower, "rm ") || strings.Contains(lower, "mv ") || strings.Contains(lower, "cp ") || strings.Contains(lower, "chmod ") || strings.Contains(lower, "chown ") || strings.Contains(lower, "sed ") {
+		add("修改或整理目标机文件")
+	}
+	if len(actions) == 0 {
+		return "在目标机执行自定义 Shell 命令（请核对下方具体命令）"
+	}
+	if len(actions) > 2 {
+		actions = actions[:2]
+	}
+	return "用途：" + strings.Join(actions, "，并")
+}
+
 func (e *gatewayRemoteExecutor) Execute(ctx context.Context, toolName string, args map[string]any) (string, AIToolTrace, *AIApproval, error) {
 	if e.mode == "chat" {
 		return "SSH remote tools are disabled in chat-only mode.", AIToolTrace{}, nil, fmt.Errorf("chat-only mode does not allow SSH execution")
@@ -500,112 +648,264 @@ func (e *gatewayRemoteExecutor) Execute(ctx context.Context, toolName string, ar
 		return ""
 	}
 	switch toolName {
+	case "list_authorized_targets":
+		q := strArg("query")
+		tg := strArg("tag")
+		items, err := e.listAuthorizedTargets(ctx, q, tg)
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: "list targets", Status: "error", Output: err.Error()}, nil, err
+		}
+		raw, _ := json.MarshalIndent(items, "", "  ")
+		out := string(raw)
+		cmdLabel := "list authorized targets"
+		if q != "" {
+			cmdLabel += " q=" + q
+		}
+		if tg != "" {
+			cmdLabel += " tag=" + tg
+		}
+		return out, AIToolTrace{Name: toolName, Command: cmdLabel, Status: fmt.Sprintf("readonly · %d servers", len(items)), Output: out}, nil, nil
+
 	case "remote_inspect":
 		cmd := strArg("command")
 		if cmd == "" {
 			return "", AIToolTrace{}, nil, fmt.Errorf("command is required")
 		}
+		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: cmd, Status: "error", Output: err.Error()}, nil, err
+		}
+		traceCmd := formatToolTargetCommand(targetName, isRemote, cmd)
+		purpose := strArg("purpose")
+		if purpose == "" {
+			purpose = strArg("title")
+		}
+		if purpose == "" {
+			purpose = summarizeCommandPurpose(cmd)
+		}
 		if e.mode == "ask" {
+			impact := "当前为每步确认模式，批准后在目标机执行该只读检查命令。"
+			if isRemote {
+				impact = fmt.Sprintf("当前为每步确认模式，批准后将在跨机目标「%s」执行该只读检查命令。", targetName)
+			}
 			ap := &AIApproval{
-				Kind:     "readonly",
-				State:    "pending",
-				Title:    "申请执行只读检查命令",
-				Impact:   "当前为每步确认模式，批准后在目标机执行该只读检查。",
-				ToolName: "remote_inspect",
-				Command:  cmd,
+				Kind:       "readonly",
+				State:      "pending",
+				Title:      purpose,
+				Impact:     impact,
+				ToolName:   "remote_inspect",
+				Command:    cmd,
+				TargetID:   execTargetID,
+				TargetName: targetName,
 			}
 			return "WAITING_FOR_USER_APPROVAL", AIToolTrace{}, ap, nil
 		}
 		if e.mode == "readonly" && isLikelyWriteCommand(cmd) {
+			impact := "当前为只读模式，检测到潜在修改/重定向操作已拦截；请核对上方用途与下方命令，批准后执行或填入终端手动操作。"
+			if isRemote {
+				impact = fmt.Sprintf("当前为只读模式，检测到在跨机目标「%s」的潜在修改/重定向操作已拦截；请核对上方用途与下方命令，批准后执行。", targetName)
+			}
 			ap := &AIApproval{
-				Kind:     "write",
-				State:    "pending",
-				Title:    "检测到潜在修改操作，需管理员确认",
-				Impact:   "当前为只读模式，已拦截可能的写入/重启命令；批准后执行，或可填入终端手动操作。",
-				ToolName: "remote_exec",
-				Command:  cmd,
+				Kind:       "write",
+				State:      "pending",
+				Title:      purpose,
+				Impact:     impact,
+				ToolName:   "remote_exec",
+				Command:    cmd,
+				TargetID:   execTargetID,
+				TargetName: targetName,
 			}
 			return "WAITING_FOR_USER_APPROVAL", AIToolTrace{}, ap, nil
 		}
 		start := time.Now()
-		out, redacted, err := e.runCommand(ctx, cmd)
-		e.web.store.logEvent(e.targetID, sourceIP(e.req), "AI 只读检查："+truncateAudit(cmd))
+		out, redacted, err := e.runCommand(ctx, execTargetID, cmd)
+		auditPrefix := "AI 只读检查："
+		if isRemote {
+			auditPrefix = "AI 跨机只读检查："
+		}
+		e.web.store.logEvent(execTargetID, sourceIP(e.req), auditPrefix+truncateAudit(cmd))
 		if err != nil {
-			return "", AIToolTrace{Name: toolName, Command: cmd, Status: "error", Output: err.Error()}, nil, err
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error()}, nil, err
 		}
 		status := fmt.Sprintf("readonly · %dms", time.Since(start).Milliseconds())
 		if redacted {
 			status += " · redacted"
 		}
-		return out, AIToolTrace{Name: toolName, Command: cmd, Status: status, Output: out, Redacted: redacted}, nil, nil
+		return out, AIToolTrace{Name: toolName, Command: traceCmd, Status: status, Output: out, Redacted: redacted}, nil, nil
 
 	case "remote_read_file":
 		p := strArg("path")
 		if p == "" {
 			return "", AIToolTrace{}, nil, fmt.Errorf("path is required")
 		}
+		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: p, Status: "error", Output: err.Error()}, nil, err
+		}
+		traceCmd := formatToolTargetCommand(targetName, isRemote, p)
 		if isDeniedRemotePath(p, e.denyList) {
 			msg := "该路径命中高敏拦截策略，已禁止读取：" + p
-			e.web.store.logEvent(e.targetID, sourceIP(e.req), "AI 读取高敏文件已拦截："+truncateAudit(p))
-			return msg, AIToolTrace{Name: toolName, Command: p, Status: "blocked", Output: msg, Redacted: true}, nil, nil
+			e.web.store.logEvent(execTargetID, sourceIP(e.req), "AI 读取高敏文件已拦截："+truncateAudit(p))
+			return msg, AIToolTrace{Name: toolName, Command: traceCmd, Status: "blocked", Output: msg, Redacted: true}, nil, nil
 		}
 		if e.mode == "ask" {
+			purpose := strArg("purpose")
+			if purpose == "" {
+				purpose = "用途：只读获取目标机文件 " + p
+			}
+			impact := "当前为每步确认模式，批准后只读获取该文件内容（自动脱敏）。"
+			if isRemote {
+				impact = fmt.Sprintf("当前为每步确认模式，批准后将在跨机目标「%s」只读获取该文件内容（自动脱敏）。", targetName)
+			}
 			ap := &AIApproval{
-				Kind:     "readonly",
-				State:    "pending",
-				Title:    "申请读取目标机文件",
-				Impact:   "当前为每步确认模式，批准后只读获取该文件内容（自动脱敏）。",
-				ToolName: "remote_read_file",
-				Command:  p,
+				Kind:       "readonly",
+				State:      "pending",
+				Title:      purpose,
+				Impact:     impact,
+				ToolName:   "remote_read_file",
+				Command:    p,
+				TargetID:   execTargetID,
+				TargetName: targetName,
 			}
 			return "WAITING_FOR_USER_APPROVAL", AIToolTrace{}, ap, nil
 		}
-		out, redacted, err := e.readRemoteFile(ctx, p)
-		e.web.store.logEvent(e.targetID, sourceIP(e.req), "AI 读取文件："+truncateAudit(p))
+		out, redacted, err := e.readRemoteFile(ctx, execTargetID, p)
+		auditPrefix := "AI 读取文件："
+		if isRemote {
+			auditPrefix = "AI 跨机读取文件："
+		}
+		e.web.store.logEvent(execTargetID, sourceIP(e.req), auditPrefix+truncateAudit(p))
 		if err != nil {
-			return "", AIToolTrace{Name: toolName, Command: p, Status: "error", Output: err.Error()}, nil, err
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error()}, nil, err
 		}
 		status := "readonly"
 		if redacted {
 			status = "readonly · redacted"
 		}
-		return out, AIToolTrace{Name: toolName, Command: p, Status: status, Output: out, Redacted: redacted}, nil, nil
+		return out, AIToolTrace{Name: toolName, Command: traceCmd, Status: status, Output: out, Redacted: redacted}, nil, nil
 
 	case "remote_exec":
 		cmd := strArg("command")
 		if cmd == "" {
 			return "", AIToolTrace{}, nil, fmt.Errorf("command is required")
 		}
+		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: cmd, Status: "error", Output: err.Error(), Write: true}, nil, err
+		}
+		traceCmd := formatToolTargetCommand(targetName, isRemote, cmd)
 		title := strArg("title")
 		if title == "" {
-			title = "申请在目标机执行变更命令"
+			title = strArg("purpose")
+		}
+		if title == "" {
+			title = summarizeCommandPurpose(cmd)
 		}
 		impact := strArg("impact")
 		if impact == "" {
-			impact = "将直接修改目标机状态，请确认命令内容与影响范围。"
+			if isRemote {
+				impact = fmt.Sprintf("将在跨机目标「%s」直接修改系统状态，请确认命令内容与影响范围。", targetName)
+			} else {
+				impact = "将直接修改目标机状态，请确认命令内容与影响范围。"
+			}
 		}
 		if e.mode != "full" {
 			ap := &AIApproval{
-				Kind:     "write",
-				State:    "pending",
-				Title:    title,
-				Impact:   impact,
-				ToolName: "remote_exec",
-				Command:  cmd,
+				Kind:       "write",
+				State:      "pending",
+				Title:      title,
+				Impact:     impact,
+				ToolName:   "remote_exec",
+				Command:    cmd,
+				TargetID:   execTargetID,
+				TargetName: targetName,
 			}
 			return "WAITING_FOR_USER_APPROVAL", AIToolTrace{}, ap, nil
 		}
 		start := time.Now()
-		out, redacted, err := e.runCommand(ctx, cmd)
-		e.web.store.logEvent(e.targetID, sourceIP(e.req), "AI 全放开模式执行命令："+truncateAudit(cmd))
+		out, redacted, err := e.runCommand(ctx, execTargetID, cmd)
+		auditPrefix := "AI 全放开模式执行命令："
+		if isRemote {
+			auditPrefix = "AI 跨机全放开模式执行命令："
+		}
+		e.web.store.logEvent(execTargetID, sourceIP(e.req), auditPrefix+truncateAudit(cmd))
 		if err != nil {
-			return "", AIToolTrace{Name: toolName, Command: cmd, Status: "error", Output: err.Error(), Write: true}, nil, err
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error(), Write: true}, nil, err
 		}
 		status := fmt.Sprintf("full · %dms", time.Since(start).Milliseconds())
 		if redacted {
 			status += " · redacted"
 		}
-		return out, AIToolTrace{Name: toolName, Command: cmd, Status: status, Output: out, Write: true, Redacted: redacted}, nil, nil
+		return out, AIToolTrace{Name: toolName, Command: traceCmd, Status: status, Output: out, Write: true, Redacted: redacted}, nil, nil
+
+	case "machine_note_read":
+		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: "read note", Status: "error", Output: err.Error()}, nil, err
+		}
+		if !e.web.canAccess(e.req, execTargetID) {
+			return "", AIToolTrace{Name: toolName, Command: "read note", Status: "error", Output: "登录已失效或机器授权已撤销"}, nil, fmt.Errorf("登录已失效或机器授权已撤销")
+		}
+		traceCmd := formatToolTargetCommand(targetName, isRemote, "read note")
+		res, err := e.web.store.recordNote(ctx, execTargetID, "read", "", "", false)
+		e.web.store.logEvent(execTargetID, sourceIP(e.req), "AI 读取机器笔记")
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error()}, nil, err
+		}
+		content := res["content"]
+		out := content
+		if strings.TrimSpace(out) == "" {
+			out = "(当前机器笔记为空)"
+		}
+		return out, AIToolTrace{Name: toolName, Command: traceCmd, Status: fmt.Sprintf("readonly · %d chars", utf8.RuneCountInString(content)), Output: out}, nil, nil
+
+	case "machine_note_write":
+		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: "write note", Status: "error", Output: err.Error(), Write: true}, nil, err
+		}
+		if !e.web.canAccess(e.req, execTargetID) {
+			return "", AIToolTrace{Name: toolName, Command: "write note", Status: "error", Output: "登录已失效或机器授权已撤销", Write: true}, nil, fmt.Errorf("登录已失效或机器授权已撤销")
+		}
+		rawContent, ok := args["content"].(string)
+		if !ok {
+			return "", AIToolTrace{}, nil, fmt.Errorf("content is required")
+		}
+		writeMode := strings.ToLower(strArg("mode"))
+		if writeMode == "" {
+			writeMode = "replace"
+		}
+		if writeMode != "replace" && writeMode != "append" {
+			return "", AIToolTrace{}, nil, fmt.Errorf("mode must be replace or append")
+		}
+		traceCmd := formatToolTargetCommand(targetName, isRemote, writeMode+" note")
+		nextContent := rawContent
+		if writeMode == "append" {
+			existing, err := e.web.store.recordNote(ctx, execTargetID, "read", "", "", false)
+			if err != nil {
+				return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error(), Write: true}, nil, err
+			}
+			prev := existing["content"]
+			if prev != "" && nextContent != "" {
+				if strings.HasSuffix(prev, "\n") {
+					nextContent = prev + nextContent
+				} else {
+					nextContent = prev + "\n" + nextContent
+				}
+			} else if prev != "" {
+				nextContent = prev
+			}
+		}
+		if len(nextContent) > noteLimit || !utf8.ValidString(nextContent) {
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: "笔记必须是 2 MiB 以内的 UTF-8 文本", Write: true}, nil, fmt.Errorf("笔记必须是 2 MiB 以内的 UTF-8 文本")
+		}
+		res, err := e.web.store.recordNote(ctx, execTargetID, "write", nextContent, "", true)
+		e.web.store.logEvent(execTargetID, sourceIP(e.req), "AI 更新机器笔记（"+writeMode+"）")
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error(), Write: true}, nil, err
+		}
+		summary := fmt.Sprintf("已更新机器笔记（%s，共 %d 字符，version=%s）", writeMode, utf8.RuneCountInString(nextContent), res["version"])
+		return summary, AIToolTrace{Name: toolName, Command: traceCmd, Status: fmt.Sprintf("saved · %d chars", utf8.RuneCountInString(nextContent)), Output: summary, Write: true}, nil, nil
 
 	default:
 		return "", AIToolTrace{}, nil, fmt.Errorf("unknown tool: %s", toolName)
@@ -674,11 +974,68 @@ func buildMachineSystemPrompt(target Target, mode string, genui bool) string {
 	default:
 		b.WriteString("READ-ONLY MODE (read-only inspection runs automatically; any modifying command must use remote_exec so the user gets an approval card before execution).")
 	}
+	if mode != "chat" {
+		b.WriteString("\nTool explanation rule: Whenever calling remote_inspect, remote_read_file, or remote_exec, always fill `purpose` (or `title` + `impact`) with a short, plain Chinese explanation of what the command does so the administrator immediately understands its purpose on any approval card.")
+		b.WriteString("\nMulti-server tools: You can call list_authorized_targets (with optional `query` or `tag`) to discover other SSH servers authorized for the current logged-in account, and pass their `target_id` to remote_inspect, remote_read_file, remote_exec, machine_note_read, or machine_note_write to inspect or coordinate across multiple servers simultaneously (strictly enforced by the current account's permissions and execution policy).")
+		b.WriteString("\nMachine notes tools: You can call machine_note_read to read saved operational notes. ONLY call machine_note_write when the user explicitly asks to record or update a note (never write notes proactively). When writing, keep notes concise and strictly fact-only: record verified facts (hosts/ports, service paths, versions, key configs, dependencies, known issues/conclusions). Do NOT record investigation steps, command history, trial-and-error logs, or process narration; merge and deduplicate facts when updating instead of appending verbose logs.")
+	}
 	if genui {
 		b.WriteString("\n")
 		b.WriteString(aiGenUISystemPrompt)
 	}
 	return b.String()
+}
+
+func (web *Web) compactSessionHistory(ctx context.Context, piPath string, model resolvedAIModel, existingSummary string, messages []AIMessage) string {
+	var raw strings.Builder
+	if strings.TrimSpace(existingSummary) != "" {
+		raw.WriteString("已有历史摘要：\n")
+		raw.WriteString(strings.TrimSpace(existingSummary))
+		raw.WriteString("\n\n新增待压缩对话：\n")
+	}
+	for _, m := range messages {
+		if m.Role != "user" && m.Role != "assistant" {
+			continue
+		}
+		text := strings.TrimSpace(m.Content)
+		if text == "" {
+			continue
+		}
+		runes := []rune(text)
+		if len(runes) > 1200 {
+			text = string(runes[:1200]) + "..."
+		}
+		raw.WriteString(m.Role)
+		raw.WriteString(": ")
+		raw.WriteString(text)
+		raw.WriteString("\n")
+		if raw.Len() > 32000 {
+			break
+		}
+	}
+	source := strings.TrimSpace(raw.String())
+	if source == "" {
+		return strings.TrimSpace(existingSummary)
+	}
+	compactCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	res, err := runAIRuntime(compactCtx, aiRunRequest{
+		PiPath:       piPath,
+		Model:        model,
+		Thinking:     "off",
+		SystemPrompt: "你是运维会话上下文压缩器。请将以下历史对话压缩为简洁、结构化的中文要点（保留关键服务器路径、配置结论、已执行操作、未解决待办与用户偏好），控制在 800 字以内，严禁输出任何敏感密钥。",
+		UserPrompt:   source,
+	})
+	if err == nil && strings.TrimSpace(res.Text) != "" {
+		clean, _ := redactSensitiveText(strings.TrimSpace(res.Text))
+		return clean
+	}
+	// 模型摘要失败时降级为紧凑截断，保证不阻塞正常对话。
+	runes := []rune(source)
+	if len(runes) > 1600 {
+		return string(runes[:1600]) + "..."
+	}
+	return source
 }
 
 func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
@@ -778,10 +1135,34 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, err)
 		return
 	}
-	history := make([]aiTurnMessage, 0, len(prevMessages))
+	if session.ContextTokens >= aiAutoCompactThreshold && len(prevMessages) > 4 {
+		cutoff := len(prevMessages) - 4
+		compacted := web.compactSessionHistory(r.Context(), cfg.PiPath, resolvedModel, session.ContextSummary, prevMessages[:cutoff])
+		if compacted != "" {
+			session.ContextSummary = compacted
+			estTokens := int64(utf8.RuneCountInString(compacted)/2) + 512
+			session.ContextTokens = estTokens
+			_, _ = web.store.db.ExecContext(r.Context(),
+				`UPDATE ai_sessions SET context_summary=?, context_tokens=? WHERE id=? AND target_id=? AND user_id=?`,
+				session.ContextSummary, session.ContextTokens, session.ID, targetID, userID,
+			)
+			web.store.logEvent(targetID, sourceIP(r), "AI 会话上下文达到 380k，已自动压缩")
+		}
+	}
+	history := make([]aiTurnMessage, 0, len(prevMessages)+1)
+	if strings.TrimSpace(session.ContextSummary) != "" {
+		history = append(history, aiTurnMessage{
+			Role:    "assistant",
+			Content: "[自动压缩的历史上下文摘要]\n" + strings.TrimSpace(session.ContextSummary),
+		})
+	}
+	maxRecent := 16
+	if strings.TrimSpace(session.ContextSummary) != "" {
+		maxRecent = 6
+	}
 	startIdx := 0
-	if len(prevMessages) > 16 {
-		startIdx = len(prevMessages) - 16
+	if len(prevMessages) > maxRecent {
+		startIdx = len(prevMessages) - maxRecent
 	}
 	for _, m := range prevMessages[startIdx:] {
 		if m.Role == "user" || m.Role == "assistant" {
@@ -865,6 +1246,9 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 		runReq.OnDelta = func(delta string) {
 			writeSSE("delta", map[string]string{"delta": delta})
 		}
+		runReq.OnThinking = func(delta string) {
+			writeSSE("thinking", map[string]string{"delta": delta})
+		}
 		runReq.OnTool = func(trace AIToolTrace) {
 			writeSSE("tool", trace)
 		}
@@ -919,6 +1303,25 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		machineFailure(w, err)
 		return
+	}
+	if result.Usage.TotalTokens > 0 || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 {
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		ctxTokens := result.Usage.ContextTokens
+		if ctxTokens <= 0 {
+			ctxTokens = result.Usage.TotalTokens
+		}
+		if _, uerr := web.store.db.ExecContext(r.Context(),
+			`UPDATE ai_sessions SET input_tokens=input_tokens+?, output_tokens=output_tokens+?, total_tokens=total_tokens+?, context_tokens=CASE WHEN ?>0 THEN ? ELSE context_tokens END, updated_at=? WHERE id=? AND target_id=? AND user_id=?`,
+			result.Usage.InputTokens, result.Usage.OutputTokens, result.Usage.TotalTokens, ctxTokens, ctxTokens, now, session.ID, targetID, userID,
+		); uerr == nil {
+			session.InputTokens += result.Usage.InputTokens
+			session.OutputTokens += result.Usage.OutputTokens
+			session.TotalTokens += result.Usage.TotalTokens
+			if ctxTokens > 0 {
+				session.ContextTokens = ctxTokens
+			}
+			session.UpdatedAt = now
+		}
 	}
 
 	donePayload := map[string]any{
@@ -1016,16 +1419,27 @@ func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 		denyList: cfg.DenyList,
 	}
 
+	execTargetID := targetID
+	isRemoteApproval := false
+	if apTarget := strings.TrimSpace(ap.TargetID); apTarget != "" && apTarget != targetID {
+		if !identifier.MatchString(apTarget) || !web.canAccess(r, apTarget) {
+			apiError(w, 403, "当前账号无权访问该目标服务器或授权已撤销")
+			return
+		}
+		execTargetID = apTarget
+		isRemoteApproval = true
+	}
+
 	start := time.Now()
 	var out string
 	var redacted bool
 	var execErr error
 	if ap.ToolName == "remote_read_file" {
-		out, redacted, execErr = executor.readRemoteFile(r.Context(), ap.Command)
-		web.store.logEvent(targetID, sourceIP(r), "批准 AI 读取文件："+truncateAudit(ap.Command))
+		out, redacted, execErr = executor.readRemoteFile(r.Context(), execTargetID, ap.Command)
+		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 读取文件："+truncateAudit(ap.Command))
 	} else {
-		out, redacted, execErr = executor.runCommand(r.Context(), ap.Command)
-		web.store.logEvent(targetID, sourceIP(r), "批准 AI 执行命令："+truncateAudit(ap.Command))
+		out, redacted, execErr = executor.runCommand(r.Context(), execTargetID, ap.Command)
+		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 执行命令："+truncateAudit(ap.Command))
 	}
 	if execErr != nil {
 		machineFailure(w, execErr)
@@ -1044,7 +1458,7 @@ func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	trace := AIToolTrace{
 		Name:     ap.ToolName,
-		Command:  ap.Command,
+		Command:  formatToolTargetCommand(ap.TargetName, isRemoteApproval, ap.Command),
 		Status:   status,
 		Output:   out,
 		Write:    ap.Kind == "write",

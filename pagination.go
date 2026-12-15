@@ -94,12 +94,14 @@ func scanTarget(rows *sql.Rows) (Target, error) {
 	var t Target
 	var raw string
 	var revision int64
-	err := rows.Scan(&raw, &revision)
+	var seq int64
+	err := rows.Scan(&raw, &revision, &seq)
 	if err != nil {
 		return t, err
 	}
 	err = json.Unmarshal([]byte(raw), &t)
 	t.Revision = revision
+	t.Seq = seq
 	if t.Tags == nil {
 		t.Tags = []string{}
 	}
@@ -108,6 +110,8 @@ func scanTarget(rows *sql.Rows) (Target, error) {
 }
 
 const targetNameOrder = `gateway_lower(COALESCE(json_extract(t.config,'$.name'),'')),t.id`
+const targetSeqOrder = `t.rowid ASC,t.id ASC`
+const targetGroupOrder = `CASE WHEN COALESCE(json_extract(t.config,'$.tags[0]'),'')='' THEN 1 ELSE 0 END,gateway_lower(COALESCE(json_extract(t.config,'$.tags[0]'),'')),t.rowid ASC,t.id ASC`
 
 func (web *Web) targetPage(w http.ResponseWriter, r *http.Request) {
 	p, ok := readPage(w, r)
@@ -125,22 +129,48 @@ func (web *Web) targetPage(w http.ResponseWriter, r *http.Request) {
 		from += ` AND EXISTS(SELECT 1 FROM json_each(t.config,'$.tags') WHERE value=?)`
 		args = append(args, tag)
 	}
-	sqlPage(w, r, web.store, p, from, "t.config,t.revision", targetNameOrder, args, scanTarget)
+	if raw := strings.TrimSpace(r.URL.Query().Get("exclude_tags")); raw != "" {
+		var excluded []string
+		if err := json.Unmarshal([]byte(raw), &excluded); err != nil {
+			apiError(w, 400, "查询参数无效")
+			return
+		}
+		cleaned, err := cleanTags(excluded)
+		if err != nil {
+			apiError(w, 400, "查询参数无效")
+			return
+		}
+		if len(cleaned) > 0 {
+			placeholders := strings.Repeat("?,", len(cleaned))
+			placeholders = placeholders[:len(placeholders)-1]
+			from += ` AND NOT EXISTS(SELECT 1 FROM json_each(t.config,'$.tags') WHERE value IN (` + placeholders + `))`
+			for _, item := range cleaned {
+				args = append(args, item)
+			}
+		}
+	}
+	order := targetSeqOrder
+	if strings.TrimSpace(r.URL.Query().Get("sort")) == "tag" {
+		order = targetGroupOrder
+	}
+	sqlPage(w, r, web.store, p, from, "t.config,t.revision,t.rowid", order, args, scanTarget)
 }
 
 type targetOption struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Host         string   `json:"host"`
-	Tags         []string `json:"tags"`
-	Enabled      bool     `json:"enabled"`
-	JumpTargetID string   `json:"jump_target_id,omitempty"`
-	TunnelID     string   `json:"tunnel_id,omitempty"`
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	Host           string        `json:"host"`
+	Tags           []string      `json:"tags"`
+	Enabled        bool          `json:"enabled"`
+	JumpTargetID   string        `json:"jump_target_id,omitempty"`
+	TunnelID       string        `json:"tunnel_id,omitempty"`
+	DefaultLoginID string        `json:"default_login_id,omitempty"`
+	Logins         []TargetLogin `json:"logins,omitempty"`
 }
 
 func (web *Web) targetOptions(w http.ResponseWriter, r *http.Request) {
 	uid := web.sessionID(r)
-	rows, err := web.store.db.QueryContext(r.Context(), `SELECT t.id,json_extract(t.config,'$.name'),json_extract(t.config,'$.host'),COALESCE(json_extract(t.config,'$.tags'),'[]'),COALESCE(json_extract(t.config,'$.enabled'),0),COALESCE(json_extract(t.config,'$.jump_target_id'),''),COALESCE(json_extract(t.config,'$.tunnel_id'),'') FROM targets t WHERE `+targetAccessSQL+` ORDER BY `+targetNameOrder, uid, uid)
+	rows, err := web.store.db.QueryContext(r.Context(), `SELECT t.id, t.config FROM targets t WHERE `+targetAccessSQL+` ORDER BY `+targetNameOrder, uid, uid)
 	if err != nil {
 		machineFailure(w, err)
 		return
@@ -148,17 +178,35 @@ func (web *Web) targetOptions(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	items := []targetOption{}
 	for rows.Next() {
-		var item targetOption
-		var raw string
-		if err = rows.Scan(&item.ID, &item.Name, &item.Host, &raw, &item.Enabled, &item.JumpTargetID, &item.TunnelID); err != nil {
+		var id, raw string
+		if err = rows.Scan(&id, &raw); err != nil {
 			machineFailure(w, err)
 			return
 		}
-		if err = json.Unmarshal([]byte(raw), &item.Tags); err != nil {
+		var t Target
+		if err = json.Unmarshal([]byte(raw), &t); err != nil {
 			machineFailure(w, err)
 			return
 		}
-		items = append(items, item)
+		if t.Tags == nil {
+			t.Tags = []string{}
+		}
+		logins := targetLoginsList(t)
+		defaultLoginID := t.DefaultLoginID
+		if defaultLoginID == "" && len(logins) > 0 {
+			defaultLoginID = logins[0].ID
+		}
+		items = append(items, targetOption{
+			ID:             id,
+			Name:           t.Name,
+			Host:           t.Host,
+			Tags:           t.Tags,
+			Enabled:        t.Enabled,
+			JumpTargetID:   t.JumpTargetID,
+			TunnelID:       t.TunnelID,
+			DefaultLoginID: defaultLoginID,
+			Logins:         logins,
+		})
 	}
 	if err = rows.Err(); err != nil {
 		machineFailure(w, err)

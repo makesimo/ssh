@@ -31,6 +31,7 @@ export interface Native {
   OpenTerminalConnection(id: string, target: string, selection: string): Promise<void>
   OpenTerminal(id: string, target: string): Promise<void>
   TerminalInput(id: string, data: string, columns: number, rows: number): Promise<void>
+  InjectRootPassword?(id: string): Promise<void>
   AckTerminal(id: string): Promise<void>
   CloseTerminal(id: string): Promise<void>
 }

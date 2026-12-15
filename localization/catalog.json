@@ -1780,48 +1780,6 @@
     "zh-CN": "访问地址不能是 0.0.0.0 或 ::，请填写可连接的 IP 或域名",
     "en": "The access address cannot be 0.0.0.0 or ::. Enter a reachable IP or hostname."
   },
-  "token.errInvalid": {
-    "source": "访问令牌无效或已过期",
-    "zh-CN": "访问令牌无效或已过期",
-    "en": "Access token is invalid or expired",
-    "prefix": false
-  },
-  "token.errNotFound": {
-    "source": "访问令牌不存在",
-    "zh-CN": "访问令牌不存在",
-    "en": "Access token not found",
-    "prefix": false
-  },
-  "token.errReadFailed": {
-    "source": "读取访问令牌失败",
-    "zh-CN": "读取访问令牌失败",
-    "en": "Failed to read access token",
-    "prefix": false
-  },
-  "token.errName": {
-    "source": "访问令牌名称必须为 1～64 个字符的单行文本",
-    "zh-CN": "访问令牌名称必须为 1～64 个字符的单行文本",
-    "en": "Access token name must be single-line text of 1–64 characters",
-    "prefix": false
-  },
-  "token.errMonths": {
-    "source": "访问令牌有效期必须为 1～12 个月",
-    "zh-CN": "访问令牌有效期必须为 1～12 个月",
-    "en": "Access token validity must be 1–12 months",
-    "prefix": false
-  },
-  "token.errLimit": {
-    "source": "每个帐号最多 20 个访问令牌",
-    "zh-CN": "每个帐号最多 20 个访问令牌",
-    "en": "Each account can have at most 20 access tokens",
-    "prefix": false
-  },
-  "token.errMaxMonths": {
-    "source": "访问令牌有效期最长 12 个月",
-    "zh-CN": "访问令牌有效期最长 12 个月",
-    "en": "Access token validity cannot exceed 12 months",
-    "prefix": false
-  },
   "files.pathNotFound": {
     "source": "路径不存在",
     "zh-CN": "路径不存在",

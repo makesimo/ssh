@@ -13,6 +13,7 @@ import {
   functionArg,
   isUnknownComponentName,
   LAMBDA_METHODS,
+  normalizeCatalogPositionalArgs,
   stateMismatch,
   type Kind,
 } from "./validate";
@@ -457,8 +458,12 @@ const Interpreter = defineClass(
       const suffix = this.suffix;
       try {
         const props: Record<string, Value> = {};
+        const posArgs = normalizeCatalogPositionalArgs(call.args, call.named, spec);
         spec.params.forEach((param, index) => {
-          const arg = argument(call, spec.params, index);
+          const arg =
+            index < posArgs.length
+              ? posArgs[index]
+              : call.named.find((a) => a.name === param.name)?.value;
           if (arg === undefined) return;
           const value = this.param(param, arg, scope, `${call.name} ${param.name}`, key);
           if (value !== undefined) props[param.name] = value;
