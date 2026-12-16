@@ -6,6 +6,7 @@ export type AIProtocol = 'openai-compat' | 'anthropic-compat' | 'gemini-compat'
 export type AIEngineMode = 'auto' | 'pi' | 'builtin'
 export type AIMode = 'chat' | 'readonly' | 'ask' | 'full'
 export type AIThinking = 'off' | 'low' | 'medium' | 'high'
+export type AIScope = 'machine' | 'system'
 
 export interface AIModelView {
   id: string
@@ -82,7 +83,9 @@ export interface AIApproval {
 
 export interface AISession {
   id: string
+  scope?: AIScope
   target_id: string
+  target_name?: string
   title: string
   model_id: string
   thinking: AIThinking
@@ -331,6 +334,177 @@ export function decideAIApproval(
   const qs = query ? `?${query}` : ''
   return api<{ approval: AIApproval; followup: AIMessage }>(
     `/targets/${encodeURIComponent(targetId)}/ai/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(messageId)}${qs}`,
+    'POST',
+    { decision },
+  )
+}
+
+export function listAllAISessions(params?: { scope?: string; target_id?: string; q?: string }) {
+  const qs = new URLSearchParams()
+  if (params?.scope) qs.set('scope', params.scope)
+  if (params?.target_id) qs.set('target_id', params.target_id)
+  if (params?.q) qs.set('q', params.q)
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return api<{ items: AISession[] }>(`/ai/sessions${suffix}`)
+}
+
+export function createUnifiedAISession(input: {
+  scope: AIScope
+  target_id?: string
+  title?: string
+  model_id?: string
+  thinking?: AIThinking
+  mode?: AIMode
+  genui?: boolean
+}) {
+  return api<AISession>('/ai/sessions', 'POST', input)
+}
+
+export function updateUnifiedAISession(
+  sessionId: string,
+  input: Partial<Pick<AISession, 'title' | 'model_id' | 'thinking' | 'mode' | 'genui'>>,
+) {
+  return api<AISession>(`/ai/sessions/${encodeURIComponent(sessionId)}`, 'PATCH', input)
+}
+
+export function deleteUnifiedAISession(sessionId: string) {
+  return api<{ ok: boolean }>(`/ai/sessions/${encodeURIComponent(sessionId)}`, 'DELETE')
+}
+
+export function listUnifiedAIMessages(sessionId: string) {
+  return api<{ session: AISession; items: AIMessage[] }>(`/ai/sessions/${encodeURIComponent(sessionId)}/messages`)
+}
+
+export function sendUnifiedAIMessage(
+  sessionId: string,
+  input: { content: string; images?: AIImage[]; model_id?: string; thinking?: AIThinking; mode?: AIMode; genui?: boolean },
+) {
+  return api<{ session: AISession; user_message: AIMessage; assistant_msg: AIMessage; engine: string }>(
+    `/ai/sessions/${encodeURIComponent(sessionId)}/messages`,
+    'POST',
+    input,
+  )
+}
+
+export async function sendUnifiedAIMessageStream(
+  sessionId: string,
+  input: { content: string; images?: AIImage[]; model_id?: string; thinking?: AIThinking; mode?: AIMode; genui?: boolean },
+  handlers: AIStreamHandlers,
+  signal?: AbortSignal,
+) {
+  if (native) {
+    const res = await sendUnifiedAIMessage(sessionId, input)
+    handlers.onDone?.(res)
+    return res
+  }
+  const response = await fetch(`/api/ai/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    credentials: 'same-origin',
+    body: JSON.stringify(input),
+    signal,
+  })
+  const contentType = (response.headers.get('content-type') || '').toLowerCase()
+  if (!response.ok) {
+    if (response.status === 423) window.dispatchEvent(new Event('credentials-locked'))
+    if (response.status === 401) window.dispatchEvent(new Event('session-expired'))
+    let payload: unknown = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = { error: `HTTP ${response.status}` }
+    }
+    throw new Error(errorMessage(payload))
+  }
+  if (!contentType.includes('text/event-stream') || !response.body) {
+    const data = localizeReply(await response.json()) as {
+      session: AISession
+      user_message: AIMessage
+      assistant_msg: AIMessage
+      engine: string
+    }
+    handlers.onDone?.(data)
+    return data
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let doneData: { session: AISession; user_message: AIMessage; assistant_msg: AIMessage; engine: string } | null = null
+  let streamError = ''
+
+  const processBlock = (block: string) => {
+    let eventName = 'message'
+    const dataLines: string[] = []
+    for (const rawLine of block.split('\n')) {
+      const line = rawLine.replace(/\r$/, '')
+      if (line.startsWith('event:')) eventName = line.slice(6).trim()
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+    }
+    if (!dataLines.length) return
+    let parsed: any
+    try {
+      parsed = JSON.parse(dataLines.join('\n'))
+    } catch {
+      return
+    }
+    switch (eventName) {
+      case 'user':
+        handlers.onUser?.(localizeReply(parsed) as { session: AISession; user_message: AIMessage })
+        break
+      case 'tool':
+        handlers.onTool?.(localizeReply(parsed) as AIToolTrace)
+        break
+      case 'thinking':
+        if (typeof parsed?.delta === 'string' && parsed.delta) handlers.onThinking?.(parsed.delta)
+        break
+      case 'delta':
+        if (typeof parsed?.delta === 'string' && parsed.delta) handlers.onDelta?.(parsed.delta)
+        break
+      case 'done':
+        doneData = localizeReply(parsed) as {
+          session: AISession
+          user_message: AIMessage
+          assistant_msg: AIMessage
+          engine: string
+        }
+        handlers.onDone?.(doneData)
+        break
+      case 'error':
+        streamError = typeof parsed?.error === 'string' && parsed.error ? parsed.error : 'AI stream error'
+        break
+    }
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let idx: number
+    while ((idx = buffer.indexOf('\n\n')) !== -1) {
+      const block = buffer.slice(0, idx)
+      buffer = buffer.slice(idx + 2)
+      if (block.trim()) processBlock(block)
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.trim()) processBlock(buffer)
+
+  if (streamError) throw new Error(streamError)
+  if (!doneData) throw new Error('AI stream ended unexpectedly')
+  return doneData
+}
+
+export function decideUnifiedAIApproval(
+  sessionId: string,
+  messageId: string,
+  decision: 'approve' | 'reject',
+) {
+  return api<{ approval: AIApproval; followup: AIMessage }>(
+    `/ai/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(messageId)}`,
     'POST',
     { decision },
   )

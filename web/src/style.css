@@ -816,6 +816,12 @@ label {
   overscroll-behavior-y: contain;
 }
 
+.workspace-scroll.workspace-scroll-ai {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .topbar {
   flex-shrink: 0;
   height: auto;
@@ -970,6 +976,15 @@ label {
   margin: 0 auto;
   padding: 24px 28px 20px;
   min-width: 0;
+}
+
+.content.content-ai {
+  max-width: none;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 16px;
 }
 
 .page-heading {

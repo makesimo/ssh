@@ -15,6 +15,11 @@ for agent_arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH="$agent_arch" go build -trimpath -ldflags "-X ssh-gateway/updater.Version=$gateway_version" -o "$gateway_stage/$gateway_name/agents/ssh-ai-agent-linux-$agent_arch" ./cmd/ssh-gateway-tunnel
 done
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-X ssh-gateway/updater.Version=$gateway_version" -o "$gateway_stage/$gateway_name/agents/ssh-ai-agent.exe" ./cmd/ssh-gateway-tunnel
+shopt -s nullglob
+for vnc_msi in "$gateway_root"/bin/agents/[tT][iI][gG][hH][tT][vV][nN][cC]*.msi; do
+  install -m644 "$vnc_msi" "$gateway_stage/$gateway_name/agents/$(basename "$vnc_msi")"
+done
+shopt -u nullglob
 install -m644 packaging/server/ssh-gateway-server.service packaging/server/ssh-gateway-server.conf SERVER.md "$gateway_stage/$gateway_name/"
 tar -C "$gateway_stage" -czf "dist/$gateway_name.tar.gz" "$gateway_name"
 sha256sum "dist/$gateway_name.tar.gz" > "dist/$gateway_name.tar.gz.sha256"

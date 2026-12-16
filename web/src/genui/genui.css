@@ -135,7 +135,7 @@
   padding-bottom: 6px;
 }
 
-.machine-page .genui-tab-btn {
+.machine-ai-panel .genui-tab-btn {
   min-height: 24px;
   height: 24px;
   padding: 0 9px;
@@ -146,12 +146,12 @@
   color: var(--text-secondary, var(--muted));
 }
 
-.machine-page .genui-tab-btn:hover {
+.machine-ai-panel .genui-tab-btn:hover {
   background: var(--bg-hover, var(--tabs));
   color: var(--text-primary, var(--text));
 }
 
-.machine-page .genui-tab-btn.active {
+.machine-ai-panel .genui-tab-btn.active {
   background: var(--accent-soft, var(--selected));
   border-color: var(--accent-border, var(--accent));
   color: var(--accent-text, var(--accent));
@@ -928,7 +928,7 @@
   flex-direction: column;
 }
 
-.machine-page .genui-choice-btn {
+.machine-ai-panel .genui-choice-btn {
   min-height: 26px;
   padding: 4px 9px;
   border-radius: 7px;
@@ -942,14 +942,14 @@
   text-align: left;
 }
 
-.machine-page .genui-choice-btn.active {
+.machine-ai-panel .genui-choice-btn.active {
   background: var(--accent-soft, var(--selected));
   border-color: var(--accent);
   color: var(--accent-text, var(--accent));
   font-weight: 600;
 }
 
-.machine-page .genui-choice-btn small {
+.machine-ai-panel .genui-choice-btn small {
   font-size: 11px;
   font-weight: 400;
   color: var(--text-muted, var(--muted));
@@ -979,7 +979,7 @@
   gap: 3px;
 }
 
-.machine-page .genui-star-btn {
+.machine-ai-panel .genui-star-btn {
   min-height: 24px;
   padding: 0 4px;
   border: 0;
@@ -988,7 +988,7 @@
   font-size: 15px;
 }
 
-.machine-page .genui-star-btn.active {
+.machine-ai-panel .genui-star-btn.active {
   color: var(--genui-warn);
 }
 
@@ -1005,7 +1005,7 @@
   margin-top: 2px;
 }
 
-.machine-page .genui-btn {
+.machine-ai-panel .genui-btn {
   min-height: 28px;
   padding: 4px 11px;
   border-radius: 7px;
@@ -1017,29 +1017,29 @@
   align-self: flex-start;
 }
 
-.machine-page .genui-btn:hover:not(:disabled) {
+.machine-ai-panel .genui-btn:hover:not(:disabled) {
   background: var(--bg-hover, var(--tabs));
 }
 
-.machine-page .genui-btn.is-primary {
+.machine-ai-panel .genui-btn.is-primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #ffffff;
   font-weight: 600;
 }
 
-.machine-page .genui-btn.is-primary:hover:not(:disabled) {
+.machine-ai-panel .genui-btn.is-primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
 }
 
-.machine-page .genui-btn.is-destructive {
+.machine-ai-panel .genui-btn.is-destructive {
   background: var(--danger-bg);
   border-color: var(--danger-border);
   color: var(--danger-text);
 }
 
-.machine-page .genui-mini-btn {
+.machine-ai-panel .genui-mini-btn {
   min-height: 20px;
   height: 20px;
   padding: 0 7px;
@@ -1050,7 +1050,7 @@
   color: var(--text-secondary, var(--muted));
 }
 
-.machine-page .genui-mini-btn:hover:not(:disabled) {
+.machine-ai-panel .genui-mini-btn:hover:not(:disabled) {
   background: var(--bg-hover, var(--tabs));
   color: var(--text-primary, var(--text));
 }
@@ -1061,7 +1061,7 @@
   gap: 6px;
 }
 
-.machine-page .genui-followup-chip {
+.machine-ai-panel .genui-followup-chip {
   min-height: 28px;
   padding: 4px 11px;
   border-radius: 9999px;
@@ -1073,7 +1073,7 @@
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.machine-page .genui-followup-chip:hover:not(:disabled) {
+.machine-ai-panel .genui-followup-chip:hover:not(:disabled) {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent-text);
@@ -1108,7 +1108,7 @@
 }
 
 /* Composer per-session GenUI toggle button */
-.machine-page .ai-composer-foot .ai-genui-toggle {
+.machine-ai-panel .ai-composer-foot .ai-genui-toggle {
   flex-shrink: 0;
   min-height: 25px;
   height: 25px;
@@ -1121,12 +1121,12 @@
   background: transparent;
 }
 
-.machine-page .ai-composer-foot .ai-genui-toggle:hover:not(:disabled) {
+.machine-ai-panel .ai-composer-foot .ai-genui-toggle:hover:not(:disabled) {
   background: var(--tabs);
   color: var(--text);
 }
 
-.machine-page .ai-composer-foot .ai-genui-toggle[aria-pressed='true'] {
+.machine-ai-panel .ai-composer-foot .ai-genui-toggle[aria-pressed='true'] {
   background: var(--accent-soft, var(--selected));
   border-color: var(--accent-border, var(--accent));
   color: var(--accent-text, var(--accent));

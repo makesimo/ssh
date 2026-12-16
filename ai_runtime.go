@@ -133,6 +133,7 @@ type AIApproval struct {
 	Impact     string `json:"impact"`
 	ToolName   string `json:"tool_name"`
 	Command    string `json:"command"`
+	PayloadEnc string `json:"payload_enc,omitempty"`
 	TargetID   string `json:"target_id,omitempty"`
 	TargetName string `json:"target_name,omitempty"`
 	Output     string `json:"output,omitempty"`
@@ -154,6 +155,7 @@ type aiRunRequest struct {
 	PiPath       string
 	Model        resolvedAIModel
 	Thinking     string
+	ToolScope    string
 	SystemPrompt string
 	History      []aiTurnMessage
 	UserPrompt   string
@@ -460,7 +462,32 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 		}()
 
 		extPath = filepath.Join(tmpDir, "gateway-remote.mjs")
-		extSource := fmt.Sprintf(`export default function (pi) {
+		var extSource string
+		if req.ToolScope == "system" {
+			extSource = fmt.Sprintf(`export default function (pi) {
+  const endpoint = %q;
+  const token = %q;
+  async function callGateway(name, args) {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+      body: JSON.stringify({ name, args })
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    const outText = data.pending
+      ? "This system action requires administrator approval before execution. Stop calling further tools and briefly explain what change is awaiting approval."
+      : (data.output || "");
+    return { content: [{ type: "text", text: outText }], details: data };
+  }
+  const tools = %s;
+  for (const tool of tools) {
+    pi.registerTool({ ...tool, async execute(_id, params) { return callGateway(tool.name, params || {}); } });
+  }
+}
+`, callbackURL, callbackToken, systemPiToolsJSON())
+		} else {
+			extSource = fmt.Sprintf(`export default function (pi) {
   const endpoint = %q;
   const token = %q;
   async function callGateway(name, args) {
@@ -519,6 +546,7 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
   }
 }
 `, "http://"+ln.Addr().String()+"/tool", callbackToken)
+		}
 		if err := os.WriteFile(extPath, []byte(extSource), 0600); err != nil {
 			return aiRunResult{}, err
 		}
@@ -1121,7 +1149,11 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 			"messages": messages,
 		}
 		if req.Executor != nil {
-			body["tools"] = openAIToolDefinitions()
+			if req.ToolScope == "system" {
+				body["tools"] = systemOpenAITools()
+			} else {
+				body["tools"] = openAIToolDefinitions()
+			}
 		}
 		if req.OnDelta != nil {
 			body["stream"] = true
@@ -1449,6 +1481,9 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"click", "move", "scroll", "type", "key"}}, "x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"}, "button": map[string]any{"type": "string"}, "double": map[string]any{"type": "boolean"}, "delta": map[string]any{"type": "integer"}, "text": map[string]any{"type": "string"}, "keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "ref_width": map[string]any{"type": "integer"}, "ref_height": map[string]any{"type": "integer"}, "purpose": map[string]any{"type": "string"}, "target_id": map[string]any{"type": "string"}}, "required": []string{"action"}},
 		},
 	}
+	if req.ToolScope == "system" {
+		tools = systemAnthropicTools()
+	}
 
 	var traces []AIToolTrace
 	var blocks []AIBlock
@@ -1669,6 +1704,9 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 			"description": "Perform or propose a GUI action (click, move, scroll, type, or key combo) on a VNC-enabled remote desktop.",
 			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"action": map[string]any{"type": "STRING"}, "x": map[string]any{"type": "INTEGER"}, "y": map[string]any{"type": "INTEGER"}, "button": map[string]any{"type": "STRING"}, "double": map[string]any{"type": "BOOLEAN"}, "delta": map[string]any{"type": "INTEGER"}, "text": map[string]any{"type": "STRING"}, "keys": map[string]any{"type": "ARRAY", "items": map[string]any{"type": "STRING"}}, "ref_width": map[string]any{"type": "INTEGER"}, "ref_height": map[string]any{"type": "INTEGER"}, "purpose": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"action"}},
 		},
+	}
+	if req.ToolScope == "system" {
+		toolDecls = systemGeminiTools()
 	}
 
 	var traces []AIToolTrace

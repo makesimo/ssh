@@ -71,7 +71,7 @@ func runAsWindowsServiceIfNeeded(serviceName string, runner func(ctx context.Con
 func installWindowsService(serviceName, envFile string) error {
 	serviceName = strings.TrimSpace(serviceName)
 	if serviceName == "" {
-		serviceName = "ssh-gateway-tunnel"
+		serviceName = "ssh-ai-agent"
 	}
 	exePath, err := os.Executable()
 	if err != nil {
@@ -131,7 +131,7 @@ func installWindowsService(serviceName, envFile string) error {
 func uninstallWindowsService(serviceName string) error {
 	serviceName = strings.TrimSpace(serviceName)
 	if serviceName == "" {
-		serviceName = "ssh-gateway-tunnel"
+		serviceName = "ssh-ai-agent"
 	}
 	m, err := mgr.Connect()
 	if err != nil {

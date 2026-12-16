@@ -27,8 +27,7 @@ desktop-linux: web
 	bash packaging/linux/build.sh
 
 desktop-windows: web
-	go -C desktop run ./tools/winres
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go -C desktop build -tags 'desktop,production' -ldflags '-H windowsgui' -o ../dist/ssh-gateway-desktop-windows.exe .
+	bash packaging/windows/build-portable.sh
 
 server-linux: web
 	bash packaging/server/build.sh

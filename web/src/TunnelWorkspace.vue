@@ -32,6 +32,7 @@ const availableArches = ref<string[]>([])
 const availablePlatforms = ref<string[]>([])
 const availableVNCInstallers = ref<string[]>([])
 const serverOrigin = ref('')
+const suggestedOrigins = ref<string[]>([])
 const loading = ref(false)
 const loaded = ref(false)
 const busy = ref('')
@@ -306,8 +307,12 @@ async function refresh(silent = false) {
     availablePlatforms.value = result.available_platforms || []
     availableVNCInstallers.value = result.available_vnc_installers || []
     serverOrigin.value = result.server_origin || ''
-    if (!serverURL.value.trim() || serverURL.value === 'http://127.0.0.1:8080') {
-      serverURL.value = defaultTunnelServerURL(result.server_origin)
+    suggestedOrigins.value = result.suggested_origins || []
+    if (
+      !serverURL.value.trim() ||
+      /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(serverURL.value.trim())
+    ) {
+      serverURL.value = defaultTunnelServerURL(result.server_origin || suggestedOrigins.value[0])
     }
     loaded.value = true
     if (forwardsTunnelID.value && forwardsDialog.value?.open) {
@@ -889,38 +894,38 @@ defineExpose({ close, refresh })
     <p v-if="pageError" class="error" role="alert">{{ display(pageError) }}</p>
 
     <section class="connection-list" :aria-label="t('tunnel.listTitle')">
-      <div class="list-toolbar">
-        <div>
+      <div class="list-toolbar tunnel-list-toolbar">
+        <div class="tunnel-toolbar-title">
           <strong>{{ t('tunnel.listTitle') }}</strong>
           <span class="badge">{{ display(t('tunnel.onlineSummary', [onlineCount, items.length])) }}</span>
+          <span class="hint tunnel-heartbeat-hint">{{ t('tunnel.heartbeatHint') }}</span>
         </div>
-        <span class="hint">{{ t('tunnel.heartbeatHint') }}</span>
-      </div>
-      <div class="tunnel-filter-bar">
-        <input
-          v-model="searchQuery"
-          type="search"
-          class="tunnel-search-input"
-          autocomplete="off"
-          data-tunnel-search
-          :placeholder="t('tunnel.searchPlaceholder')"
-          :aria-label="t('tunnel.searchPlaceholder')"
-        />
-        <select v-model="filterOS" class="tunnel-filter-select" data-tunnel-filter-os :aria-label="t('tunnel.osTypeLabel')">
-          <option value="all">{{ t('tunnel.filterOsAll') }}</option>
-          <option value="linux">Linux</option>
-          <option value="windows">Windows</option>
-        </select>
-        <select v-model="filterStatus" class="tunnel-filter-select" data-tunnel-filter-status :aria-label="t('tunnel.colStatus')">
-          <option value="all">{{ t('tunnel.filterStatusAll') }}</option>
-          <option value="online">{{ t('tunnel.statusOnline') }}</option>
-          <option value="pending">{{ t('tunnel.statusPending') }}</option>
-          <option value="offline">{{ t('tunnel.statusOffline') }}</option>
-          <option value="disabled">{{ t('tunnel.statusDisabled') }}</option>
-        </select>
-        <button v-if="hasActiveFilters" type="button" class="tunnel-filter-clear" @click="clearFilters">
-          {{ t('tunnel.filterReset') }}
-        </button>
+        <div class="tunnel-filter-bar">
+          <input
+            v-model="searchQuery"
+            type="search"
+            class="tunnel-search-input"
+            autocomplete="off"
+            data-tunnel-search
+            :placeholder="t('tunnel.searchPlaceholder')"
+            :aria-label="t('tunnel.searchPlaceholder')"
+          />
+          <select v-model="filterOS" class="tunnel-filter-select" data-tunnel-filter-os :aria-label="t('tunnel.osTypeLabel')">
+            <option value="all">{{ t('tunnel.filterOsAll') }}</option>
+            <option value="linux">Linux</option>
+            <option value="windows">Windows</option>
+          </select>
+          <select v-model="filterStatus" class="tunnel-filter-select" data-tunnel-filter-status :aria-label="t('tunnel.colStatus')">
+            <option value="all">{{ t('tunnel.filterStatusAll') }}</option>
+            <option value="online">{{ t('tunnel.statusOnline') }}</option>
+            <option value="pending">{{ t('tunnel.statusPending') }}</option>
+            <option value="offline">{{ t('tunnel.statusOffline') }}</option>
+            <option value="disabled">{{ t('tunnel.statusDisabled') }}</option>
+          </select>
+          <button v-if="hasActiveFilters" type="button" class="tunnel-filter-clear" @click="clearFilters">
+            {{ t('tunnel.filterReset') }}
+          </button>
+        </div>
       </div>
       <div class="table-scroll">
         <table class="tunnel-table">
@@ -1183,6 +1188,19 @@ defineExpose({ close, refresh })
             spellcheck="false"
             placeholder="https://ssh.example.com"
           />
+          <label v-if="suggestedOrigins.length" class="tunnel-origin-select-row" data-suggested-origins>
+            <span>{{ t('tunnel.connectAddressLabel') }}</span>
+            <select
+              class="tunnel-origin-select"
+              :value="suggestedOrigins.includes(serverURL.trim().replace(/\/+$/, '')) ? serverURL.trim().replace(/\/+$/, '') : ''"
+              @change="const v = ($event.target as HTMLSelectElement).value; if (v) serverURL = v"
+            >
+              <option value="" disabled>{{ t('tunnel.connectAddressPick') }}</option>
+              <option v-for="origin in suggestedOrigins" :key="origin" :value="origin">
+                {{ display(origin) }}
+              </option>
+            </select>
+          </label>
           <p class="hint">{{ t('tunnel.serverUrlHint') }}</p>
         </div>
 
@@ -1571,17 +1589,38 @@ defineExpose({ close, refresh })
 </template>
 
 <style scoped>
+.tunnel-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.tunnel-toolbar-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tunnel-heartbeat-hint {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
 .tunnel-filter-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle, var(--border));
+  flex: 1 1 360px;
+  justify-content: flex-end;
 }
 
 .tunnel-search-input {
-  flex: 1 1 240px;
+  flex: 0 1 260px;
   min-width: 180px;
 }
 
@@ -2096,5 +2135,31 @@ defineExpose({ close, refresh })
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.tunnel-origin-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.tunnel-origin-select-row span {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tunnel-origin-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 </style>

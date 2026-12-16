@@ -48,9 +48,10 @@ type Web struct {
 	sharedMachines  map[string]sharedMachine
 	updateClient    *updater.Client
 	masterSlots     chan struct{}
-	publicOrigin    *url.URL
-	tunnelAgentsDir string
-	mappings        *MappingManager
+	publicOrigin      *url.URL
+	tunnelAgentsDir   string
+	tunnelHTTPAddress string
+	mappings          *MappingManager
 	localDesktop    bool
 	ctx             context.Context
 	store           *Store

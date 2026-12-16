@@ -8,24 +8,31 @@ import './genui/genui.css'
 import {
   createAISession,
   decideAIApproval,
+  decideUnifiedAIApproval,
   deleteAISession,
   listAIMessages,
   listAIModels,
   listAISessions,
+  listUnifiedAIMessages,
   sendAIMessageStream,
+  sendUnifiedAIMessageStream,
   updateAISession,
+  updateUnifiedAISession,
   type AIBlock,
   type AIImage,
   type AIMessage,
   type AIMode,
   type AIModelOption,
+  type AIScope,
   type AISession,
   type AIThinking,
   type AIToolTrace,
 } from './ai-api'
 
 const props = defineProps<{
-  target: Target
+  target?: Target
+  scope?: AIScope
+  externalSessionId?: string
   selection?: string
   active?: boolean
   canManage?: boolean
@@ -33,14 +40,22 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   fillTerminal: [command: string]
+  sessionUpdated: [session: AISession]
+  systemChanged: []
 }>()
+
+const isExternal = computed(() => !!props.externalSessionId)
+const effectiveScope = computed<AIScope>(() => props.scope || (props.target ? 'machine' : 'system'))
+const composerStorageId = computed(() => props.target?.id || (effectiveScope.value === 'system' ? 'system' : 'default'))
 
 const sharedID = inject(machineConnectionKey, computed(() => ''))
 
 const models = ref<AIModelOption[]>([])
-const aiShortcuts = ref<{ id: string; name: string; command: string; category?: string }[]>([])
+type QuickShortcutItem = { id: string; name: string; command: string; category?: string; fillOnly?: boolean }
+const aiShortcuts = ref<QuickShortcutItem[]>([])
+const inputEl = ref<HTMLTextAreaElement>()
 const sessions = ref<AISession[]>([])
-const activeSessionId = ref('')
+const activeSessionId = ref(props.externalSessionId || '')
 const messages = ref<AIMessage[]>([])
 const openTools = ref<Record<string, boolean>>({})
 const openToolGroups = ref<Record<string, boolean>>({})
@@ -91,7 +106,7 @@ function setComposerHeight(value: number) {
   const next = Math.max(COMPOSER_MIN_HEIGHT, Math.min(maxH, Math.round(value)))
   composerHeight.value = next
   try {
-    localStorage.setItem(composerHeightKey(props.target.id), String(next))
+    localStorage.setItem(composerHeightKey(composerStorageId.value), String(next))
   } catch {}
 }
 
@@ -116,13 +131,32 @@ function dragComposerHeight(event: PointerEvent) {
 
 const activeModel = computed(() => models.value.find(m => m.id === selectedModelId.value) || models.value[0])
 const thinkingSupported = computed(() => !!activeModel.value?.supports_thinking)
-const orderedAIShortcuts = computed(() => {
+const systemQuickShortcuts = computed<QuickShortcutItem[]>(() => [
+  { id: 'sys-targets', name: t('ai.sysPromptTargets'), command: t('ai.sysPromptTargetsCmd'), category: t('ai.sysPromptCatQuery') },
+  { id: 'sys-mappings', name: t('ai.sysPromptMappings'), command: t('ai.sysPromptMappingsCmd'), category: t('ai.sysPromptCatQuery') },
+  { id: 'sys-users', name: t('ai.sysPromptUsers'), command: t('ai.sysPromptUsersCmd'), category: t('ai.sysPromptCatQuery') },
+  { id: 'sys-add-target', name: t('ai.sysPromptAddTarget'), command: t('ai.sysPromptAddTargetCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
+  { id: 'sys-add-mapping', name: t('ai.sysPromptAddMapping'), command: t('ai.sysPromptAddMappingCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
+  { id: 'sys-add-user', name: t('ai.sysPromptAddUser'), command: t('ai.sysPromptAddUserCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
+  { id: 'sys-edit-target', name: t('ai.sysPromptEditTarget'), command: t('ai.sysPromptEditTargetCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
+])
+const orderedAIShortcuts = computed<QuickShortcutItem[]>(() => {
+  if (effectiveScope.value === 'system') return systemQuickShortcuts.value
   const isNoteShortcut = (item: { name: string; category?: string }) =>
     item.name === '写笔记' || item.name === '记笔记' || item.category === '笔记'
   return [...aiShortcuts.value].sort((a, b) => Number(isNoteShortcut(b)) - Number(isNoteShortcut(a)))
 })
-const visibleAIShortcuts = computed(() => orderedAIShortcuts.value.slice(0, 4))
-const overflowAIShortcuts = computed(() => orderedAIShortcuts.value.slice(4))
+const visibleAIShortcuts = computed(() => effectiveScope.value === 'system' ? orderedAIShortcuts.value : orderedAIShortcuts.value.slice(0, 4))
+const overflowAIShortcuts = computed(() => effectiveScope.value === 'system' ? [] : orderedAIShortcuts.value.slice(4))
+function triggerShortcut(item: QuickShortcutItem) {
+  morePromptsOpen.value = false
+  if (item.fillOnly) {
+    input.value = item.command
+    void nextTick(() => inputEl.value?.focus())
+    return
+  }
+  void send(item.command)
+}
 
 function buildQuery() {
   const q = new URLSearchParams()
@@ -273,11 +307,14 @@ function jumpToBottom() {
 
 async function refreshModels() {
   try {
+    const shortcutsPromise = effectiveScope.value === 'machine' && props.target?.id
+      ? api<{ items: { id: string; name: string; command: string; category?: string }[] }>(
+          `/shortcuts?applicable_to=${encodeURIComponent(props.target.id)}&kind=ai_prompt&page=1&page_size=50`,
+        ).catch(() => ({ items: [] }))
+      : Promise.resolve({ items: [] })
     const [catalog, shortcutsRes] = await Promise.all([
       listAIModels(),
-      api<{ items: { id: string; name: string; command: string; category?: string }[] }>(
-        `/shortcuts?applicable_to=${encodeURIComponent(props.target.id)}&kind=ai_prompt&page=1&page_size=50`,
-      ).catch(() => ({ items: [] })),
+      shortcutsPromise,
     ])
     models.value = catalog.models || []
     aiShortcuts.value = shortcutsRes.items || []
@@ -299,8 +336,13 @@ async function loadMessages(sessionId: string) {
   loading.value = true
   error.value = ''
   try {
-    const res = await listAIMessages(props.target.id, sessionId)
+    const res = isExternal.value
+      ? await listUnifiedAIMessages(sessionId)
+      : await listAIMessages(props.target!.id, sessionId)
     messages.value = res.items || []
+    if (res.session) {
+      sessions.value = [res.session, ...sessions.value.filter(s => s.id !== res.session.id)]
+    }
     if (res.session.model_id && models.value.some(m => m.id === res.session.model_id)) {
       selectedModelId.value = res.session.model_id
     }
@@ -318,8 +360,26 @@ async function loadMessages(sessionId: string) {
 async function loadWorkspace() {
   loading.value = true
   error.value = ''
+  if (isExternal.value) {
+    activeSessionId.value = props.externalSessionId || ''
+  }
   try {
     await refreshModels()
+    if (isExternal.value) {
+      activeSessionId.value = props.externalSessionId || ''
+      if (activeSessionId.value) {
+        await loadMessages(activeSessionId.value)
+      } else {
+        messages.value = []
+      }
+      return
+    }
+    if (!props.target?.id) {
+      sessions.value = []
+      activeSessionId.value = ''
+      messages.value = []
+      return
+    }
     const res = await listAISessions(props.target.id)
     sessions.value = res.items || []
     if (sessions.value.length) {
@@ -338,6 +398,7 @@ async function loadWorkspace() {
 }
 
 async function createSessionInternal() {
+  if (!props.target?.id) return null
   const created = await createAISession(props.target.id, {
     title: t('ai.newSessionTitle'),
     model_id: selectedModelId.value || models.value[0]?.id || '',
@@ -368,6 +429,7 @@ async function removeCurrentSession() {
   error.value = ''
   const deleting = activeSessionId.value
   try {
+    if (!props.target?.id) return
     await deleteAISession(props.target.id, deleting)
     sessions.value = sessions.value.filter(s => s.id !== deleting)
     if (sessions.value.length) {
@@ -386,13 +448,17 @@ async function removeCurrentSession() {
 async function persistSessionPrefs() {
   if (!activeSessionId.value) return
   try {
-    const updated = await updateAISession(props.target.id, activeSessionId.value, {
+    const payload = {
       model_id: selectedModelId.value,
       thinking: thinkingSupported.value ? thinking.value : 'off',
       mode: mode.value,
       genui: genui.value,
-    })
+    }
+    const updated = isExternal.value
+      ? await updateUnifiedAISession(activeSessionId.value, payload)
+      : await updateAISession(props.target!.id, activeSessionId.value, payload)
     sessions.value = sessions.value.map(s => (s.id === updated.id ? updated : s))
+    emit('sessionUpdated', updated)
   } catch {
     // Preference sync failure will be retried on next send.
   }
@@ -536,75 +602,80 @@ async function send(overridePrompt?: string) {
     }
     await scrollToBottom(true)
 
-    await sendAIMessageStream(
-      props.target.id,
-      activeSessionId.value,
-      {
-        content: text,
-        images: imagesToSend.length ? imagesToSend : undefined,
-        model_id: selectedModelId.value || models.value[0]?.id,
-        thinking: thinkingSupported.value ? thinking.value : 'off',
-        mode: mode.value,
-        genui: genui.value,
+    const streamHandlers = {
+      onUser(data: { session: AISession; user_message: AIMessage }) {
+        committedUserId = data.user_message.id
+        sessions.value = [data.session, ...sessions.value.filter(s => s.id !== data.session.id)]
+        messages.value = messages.value.map(m => (m.id === tempUserId ? data.user_message : m))
+        emit('sessionUpdated', data.session)
+        void scrollToBottom()
       },
-      {
-        onUser(data) {
-          committedUserId = data.user_message.id
-          sessions.value = [data.session, ...sessions.value.filter(s => s.id !== data.session.id)]
-          messages.value = messages.value.map(m => (m.id === tempUserId ? data.user_message : m))
-          void scrollToBottom()
-        },
-        onTool(trace: AIToolTrace) {
-          if (!streamingMsg.value) return
-          streamingMsg.value = {
-            ...streamingMsg.value,
-            tools: [...(streamingMsg.value.tools || []), trace],
-            blocks: [...(streamingMsg.value.blocks || []), { type: 'tool', tool: trace }],
-          }
-          void scrollToBottom()
-        },
-        onThinking(delta: string) {
-          if (!streamingMsg.value) return
-          const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
-          const last = prevBlocks[prevBlocks.length - 1]
-          if (last && last.type === 'thinking') {
-            prevBlocks[prevBlocks.length - 1] = { type: 'thinking', text: (last.text || '') + delta }
-          } else {
-            prevBlocks.push({ type: 'thinking', text: delta })
-          }
-          streamingMsg.value = {
-            ...streamingMsg.value,
-            blocks: prevBlocks,
-          }
-          void scrollToBottom()
-        },
-        onDelta(delta: string) {
-          if (!streamingMsg.value) return
-          const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
-          const last = prevBlocks[prevBlocks.length - 1]
-          if (last && last.type === 'text') {
-            prevBlocks[prevBlocks.length - 1] = { type: 'text', text: (last.text || '') + delta }
-          } else {
-            prevBlocks.push({ type: 'text', text: delta })
-          }
-          streamingMsg.value = {
-            ...streamingMsg.value,
-            content: streamingMsg.value.content + delta,
-            blocks: prevBlocks,
-          }
-          void scrollToBottom()
-        },
-        onDone(res) {
-          sessions.value = [res.session, ...sessions.value.filter(s => s.id !== res.session.id)]
-          const withoutTemp = messages.value.filter(m => m.id !== tempUserId && m.id !== committedUserId && m.id !== res.user_message.id)
-          messages.value = [...withoutTemp, res.user_message, res.assistant_msg]
-          streamingMsg.value = null
-          void scrollToBottom()
-        },
+      onTool(trace: AIToolTrace) {
+        if (!streamingMsg.value) return
+        streamingMsg.value = {
+          ...streamingMsg.value,
+          tools: [...(streamingMsg.value.tools || []), trace],
+          blocks: [...(streamingMsg.value.blocks || []), { type: 'tool', tool: trace }],
+        }
+        if (effectiveScope.value === 'system' && trace.write) emit('systemChanged')
+        void scrollToBottom()
       },
-      buildQuery(),
-      controller.signal,
-    )
+      onThinking(delta: string) {
+        if (!streamingMsg.value) return
+        const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
+        const last = prevBlocks[prevBlocks.length - 1]
+        if (last && last.type === 'thinking') {
+          prevBlocks[prevBlocks.length - 1] = { type: 'thinking', text: (last.text || '') + delta }
+        } else {
+          prevBlocks.push({ type: 'thinking', text: delta })
+        }
+        streamingMsg.value = {
+          ...streamingMsg.value,
+          blocks: prevBlocks,
+        }
+        void scrollToBottom()
+      },
+      onDelta(delta: string) {
+        if (!streamingMsg.value) return
+        const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
+        const last = prevBlocks[prevBlocks.length - 1]
+        if (last && last.type === 'text') {
+          prevBlocks[prevBlocks.length - 1] = { type: 'text', text: (last.text || '') + delta }
+        } else {
+          prevBlocks.push({ type: 'text', text: delta })
+        }
+        streamingMsg.value = {
+          ...streamingMsg.value,
+          content: streamingMsg.value.content + delta,
+          blocks: prevBlocks,
+        }
+        void scrollToBottom()
+      },
+      onDone(res: { session: AISession; user_message: AIMessage; assistant_msg: AIMessage; engine: string }) {
+        sessions.value = [res.session, ...sessions.value.filter(s => s.id !== res.session.id)]
+        const withoutTemp = messages.value.filter(m => m.id !== tempUserId && m.id !== committedUserId && m.id !== res.user_message.id)
+        messages.value = [...withoutTemp, res.user_message, res.assistant_msg]
+        streamingMsg.value = null
+        emit('sessionUpdated', res.session)
+        if (effectiveScope.value === 'system' && res.assistant_msg.tools?.some(t => t.write)) {
+          emit('systemChanged')
+        }
+        void scrollToBottom()
+      },
+    }
+    const payload = {
+      content: text,
+      images: imagesToSend.length ? imagesToSend : undefined,
+      model_id: selectedModelId.value || models.value[0]?.id,
+      thinking: thinkingSupported.value ? thinking.value : 'off',
+      mode: mode.value,
+      genui: genui.value,
+    }
+    if (isExternal.value) {
+      await sendUnifiedAIMessageStream(activeSessionId.value, payload, streamHandlers, controller.signal)
+    } else {
+      await sendAIMessageStream(props.target!.id, activeSessionId.value, payload, streamHandlers, buildQuery(), controller.signal)
+    }
   } catch (e) {
     const aborted = e instanceof DOMException ? e.name === 'AbortError' : (e instanceof Error && e.name === 'AbortError')
     if (aborted) {
@@ -639,10 +710,15 @@ async function handleApproval(messageId: string, decision: 'approve' | 'reject')
   decidingId.value = messageId
   error.value = ''
   try {
-    const res = await decideAIApproval(props.target.id, activeSessionId.value, messageId, decision, buildQuery())
+    const res = isExternal.value
+      ? await decideUnifiedAIApproval(activeSessionId.value, messageId, decision)
+      : await decideAIApproval(props.target!.id, activeSessionId.value, messageId, decision, buildQuery())
     messages.value = messages.value.map(m => (m.id === messageId ? { ...m, approval: res.approval } : m))
     if (res.followup) {
       messages.value = [...messages.value, res.followup]
+    }
+    if (effectiveScope.value === 'system' && decision === 'approve') {
+      emit('systemChanged')
     }
     await scrollToBottom()
   } catch (e) {
@@ -726,12 +802,12 @@ async function submitPrompt(prompt: string) {
   await send(prompt)
 }
 
-watch(() => props.target.id, (id) => {
+watch(() => [props.target?.id, props.externalSessionId, props.scope] as const, () => {
   activeAbort?.abort()
   pendingImages.value = []
   morePromptsOpen.value = false
   tokensPopoverOpen.value = false
-  composerHeight.value = readComposerHeight(id)
+  composerHeight.value = readComposerHeight(composerStorageId.value)
   void loadWorkspace()
 })
 
@@ -741,7 +817,7 @@ watch(() => props.active, (isActive) => {
 })
 
 onMounted(() => {
-  composerHeight.value = readComposerHeight(props.target.id)
+  composerHeight.value = readComposerHeight(composerStorageId.value)
   window.addEventListener('click', onGlobalTokensPopoverClick)
   window.addEventListener('keydown', onGlobalTokensPopoverKey)
   void loadWorkspace()
@@ -759,7 +835,7 @@ defineExpose({ submitPrompt, refreshModels })
 
 <template>
   <section class="machine-ai-panel" :aria-label="t('ai.panelLabel')">
-    <div class="ai-session-bar">
+    <div v-if="!isExternal" class="ai-session-bar">
       <select
         v-model="activeSessionId"
         class="ai-select ai-session-select"
@@ -789,8 +865,8 @@ defineExpose({ submitPrompt, refreshModels })
         <small>{{ display(canManage ? t('ai.noGlobalModelAdminHint') : t('ai.noGlobalModelUserHint')) }}</small>
       </div>
       <div v-else-if="!messages.length && !loading" class="ai-empty-state">
-        <p>{{ display(t('ai.welcomeMessage', [target.name])) }}</p>
-        <small>{{ t('ai.welcomeSub') }}</small>
+        <p>{{ display(effectiveScope === 'system' ? t('ai.systemWelcomeMessage') : t('ai.welcomeMessage', [target?.name || activeSession?.target_name || ''])) }}</p>
+        <small>{{ display(effectiveScope === 'system' ? t('ai.systemWelcomeSub') : t('ai.welcomeSub')) }}</small>
       </div>
 
       <article v-for="m in messages" :key="m.id" class="ai-msg" :class="m.role === 'user' ? 'ai-msg-user' : 'ai-msg-assistant'">
@@ -914,7 +990,7 @@ defineExpose({ submitPrompt, refreshModels })
           <div v-if="m.approval" class="ai-approval-card" :class="m.approval.state">
             <div class="ai-approval-head">
               <strong>{{ display(m.approval.title) }}</strong>
-              <span v-if="m.approval.target_id && m.approval.target_id !== props.target.id" class="ai-pill neutral">
+              <span v-if="m.approval.target_id && m.approval.target_id !== props.target?.id" class="ai-pill neutral">
                 {{ display(m.approval.target_name || m.approval.target_id) }}
               </span>
               <span class="ai-pill" :class="m.approval.state === 'approved' ? 'ok' : m.approval.state === 'rejected' ? 'neutral' : 'warn'">
@@ -941,7 +1017,7 @@ defineExpose({ submitPrompt, refreshModels })
                 @click="handleApproval(m.id, 'approve')"
               >{{ display(decidingId === m.id ? t('ai.executing') : t('ai.approveRun')) }}</button>
               <button
-                v-if="!m.approval.target_id || m.approval.target_id === props.target.id"
+                v-if="effectiveScope !== 'system' && target && (!m.approval.target_id || m.approval.target_id === target.id)"
                 type="button"
                 :disabled="decidingId === m.id"
                 @click="emit('fillTerminal', m.approval.command)"
@@ -1063,7 +1139,7 @@ defineExpose({ submitPrompt, refreshModels })
         :aria-label="t('ai.scrollToBottom')"
         @click="jumpToBottom"
       >
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M8 3v9.5" />
           <path d="M4.2 8.8 8 12.6l3.8-3.8" />
         </svg>
@@ -1087,9 +1163,9 @@ defineExpose({ submitPrompt, refreshModels })
     />
 
     <div class="ai-composer">
-      <div v-if="aiShortcuts.length || mode === 'full'" class="ai-composer-top">
+      <div v-if="orderedAIShortcuts.length || mode === 'full'" class="ai-composer-top">
         <span v-if="mode === 'full'" class="ai-pill danger">{{ t('ai.fullModeBanner') }}</span>
-        <div v-if="aiShortcuts.length" class="ai-quick-prompts" :aria-label="t('shortcut.kindAI')">
+        <div v-if="orderedAIShortcuts.length" class="ai-quick-prompts" :aria-label="t('shortcut.kindAI')">
           <button
             v-for="item in visibleAIShortcuts"
             :key="item.id"
@@ -1097,7 +1173,7 @@ defineExpose({ submitPrompt, refreshModels })
             class="ai-quick-chip is-prompt"
             :title="display(item.command)"
             :disabled="sending"
-            @click="send(item.command)"
+            @click="triggerShortcut(item)"
           >✦ {{ display(item.name) }}</button>
           <div v-if="overflowAIShortcuts.length" class="ai-more-wrap">
             <button
@@ -1116,7 +1192,7 @@ defineExpose({ submitPrompt, refreshModels })
                 class="ai-more-item"
                 :title="display(item.command)"
                 :disabled="sending"
-                @click="send(item.command)"
+                @click="triggerShortcut(item)"
               >
                 <span>✦ {{ display(item.name) }}</span>
                 <small v-if="item.category">{{ display(item.category) }}</small>
@@ -1134,6 +1210,7 @@ defineExpose({ submitPrompt, refreshModels })
         </div>
         <div class="ai-composer-main">
           <textarea
+            ref="inputEl"
             v-model="input"
             class="ai-composer-input"
             :style="{ height: `${composerHeight}px` }"
@@ -1154,7 +1231,7 @@ defineExpose({ submitPrompt, refreshModels })
             v-else
             type="button"
             class="ai-send-btn primary"
-            :disabled="!input.trim() && !pendingImages.length"
+            :disabled="(!input.trim() && !pendingImages.length) || !models.length"
             @click="send()"
           >{{ t('ai.send') }}</button>
         </div>

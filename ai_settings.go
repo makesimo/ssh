@@ -121,6 +121,7 @@ type resolvedAIModel struct {
 func (s *Store) migrateAI() error {
 	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS ai_sessions (
  id TEXT PRIMARY KEY,
+ scope TEXT NOT NULL DEFAULT 'machine',
  target_id TEXT NOT NULL,
  user_id TEXT NOT NULL,
  title TEXT NOT NULL,
@@ -162,7 +163,7 @@ CREATE TRIGGER IF NOT EXISTS delete_ai_session_messages AFTER DELETE ON ai_sessi
 	if err != nil {
 		return err
 	}
-	hasGenUI, hasInputTokens, hasOutputTokens, hasTotalTokens, hasContextTokens, hasContextSummary := false, false, false, false, false, false
+	hasScope, hasGenUI, hasInputTokens, hasOutputTokens, hasTotalTokens, hasContextTokens, hasContextSummary := false, false, false, false, false, false, false
 	for sessRows.Next() {
 		var cid, notnull, pk int
 		var name, colType string
@@ -172,6 +173,8 @@ CREATE TRIGGER IF NOT EXISTS delete_ai_session_messages AFTER DELETE ON ai_sessi
 			return err
 		}
 		switch name {
+		case "scope":
+			hasScope = true
 		case "genui_enabled":
 			hasGenUI = true
 		case "input_tokens":
@@ -189,6 +192,14 @@ CREATE TRIGGER IF NOT EXISTS delete_ai_session_messages AFTER DELETE ON ai_sessi
 	err = sessRows.Err()
 	sessRows.Close()
 	if err != nil {
+		return err
+	}
+	if !hasScope {
+		if _, err = s.db.Exec(`ALTER TABLE ai_sessions ADD COLUMN scope TEXT NOT NULL DEFAULT 'machine'`); err != nil {
+			return err
+		}
+	}
+	if _, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS ai_sessions_user_scope ON ai_sessions(user_id, scope, updated_at DESC)`); err != nil {
 		return err
 	}
 	if !hasGenUI {

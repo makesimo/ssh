@@ -26,7 +26,7 @@ func main() {
 
 	var (
 		envFile          = flag.String("env-file", os.Getenv("SSH_GATEWAY_TUNNEL_ENV_FILE"), "KEY=VALUE 配置文件路径（推荐用于 Windows Service 避免命令行暴露令牌）")
-		serviceName      = flag.String("service-name", envDefault("SSH_GATEWAY_TUNNEL_SERVICE_NAME", "ssh-gateway-tunnel"), "Windows 服务名称")
+		serviceName      = flag.String("service-name", envDefault("SSH_GATEWAY_TUNNEL_SERVICE_NAME", "ssh-ai-agent"), "Windows 服务名称")
 		serviceInstall   = flag.Bool("service-install", false, "注册并启动 Windows Service（仅 Windows）")
 		serviceUninstall = flag.Bool("service-uninstall", false, "停止并卸载 Windows Service（仅 Windows）")
 		serverURL        = flag.String("server", os.Getenv("SSH_GATEWAY_TUNNEL_SERVER"), "SSH Gateway 地址，例如 https://ssh.example.com")

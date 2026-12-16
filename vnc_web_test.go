@@ -618,3 +618,69 @@ func TestWindowsInstallScriptAutoGeneratesAndAutoAuthsTunnelVNC(t *testing.T) {
 	verifyAutoAuth("/api/tunnels/" + tun.ID + "/vnc")
 	verifyAutoAuth("/api/targets/win-inherit-vnc/vnc")
 }
+
+func TestDesktopPublicTunnelListenerAndSuggestedOrigins(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	// 1. 验证 PublicTunnelHandler 仅暴露 /api/public/tunnels/*，不暴露管理页面或 /api/targets。
+	pubSrv := http.Server{Handler: f.web.PublicTunnelHandler()}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = pubSrv.Serve(ln) }()
+	defer pubSrv.Close()
+	pubBase := "http://" + ln.Addr().String()
+
+	// 后台管理路由在公开通道监听端口上必须返回 404。
+	for _, blocked := range []string{"/", "/api/targets", "/api/me", "/api/tunnels"} {
+		resp, err := http.Get(pubBase + blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 404 {
+			t.Fatalf("PublicTunnelHandler 不应暴露 %s，实际状态码 %d", blocked, resp.StatusCode)
+		}
+	}
+
+	// 公开通道端点强制校验 Bearer 令牌：无令牌返回 401，有效令牌返回 200。
+	unauth, err := http.Get(pubBase + "/api/public/tunnels/install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauth.Body.Close()
+	if unauth.StatusCode != 401 {
+		t.Fatalf("无令牌访问公开通道端点应返回 401，实际 %d", unauth.StatusCode)
+	}
+
+	tun, tok := createTestTunnel(t, f, "桌面端公开通道测试")
+	req, err := http.NewRequest("GET", pubBase+"/api/public/tunnels/install.ps1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	okResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okResp.Body.Close()
+	if okResp.StatusCode != 200 {
+		t.Fatalf("有效令牌访问公开通道端点应返回 200，实际 %d", okResp.StatusCode)
+	}
+
+	// 2. 验证 /api/tunnels 返回 suggested_origins 候选地址列表。
+	listRes := f.request(t, "GET", "/api/tunnels", nil, nil)
+	defer listRes.Body.Close()
+	var listBody struct {
+		ServerOrigin     string   `json:"server_origin"`
+		SuggestedOrigins []string `json:"suggested_origins"`
+	}
+	if err := json.NewDecoder(listRes.Body).Decode(&listBody); err != nil {
+		t.Fatal(err)
+	}
+	if listBody.ServerOrigin == "" || len(listBody.SuggestedOrigins) == 0 {
+		t.Fatalf("期望返回非空的 server_origin 与 suggested_origins，实际 %+v (tun=%s)", listBody, tun.ID)
+	}
+}

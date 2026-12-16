@@ -31,6 +31,8 @@ const error = ref('')
 const notice = ref('')
 const hasVNCInstaller = ref(true)
 const serverOrigin = ref('')
+const suggestedOrigins = ref<string[]>([])
+const selectedOrigin = ref('')
 
 const vncOp = reactive<{
   mode: 'install' | 'uninstall'
@@ -62,7 +64,7 @@ function stopVncTimer() {
   }
 }
 
-const serverURL = computed(() => defaultTunnelServerURL(serverOrigin.value))
+const serverURL = computed(() => defaultTunnelServerURL(selectedOrigin.value || serverOrigin.value || suggestedOrigins.value[0]))
 
 const installCommand = computed(() => {
   if (!tunnel.value || !revealedToken.value) return ''
@@ -115,6 +117,10 @@ async function refresh() {
     if (listRes) {
       hasVNCInstaller.value = (listRes.available_vnc_installers || []).length > 0
       serverOrigin.value = listRes.server_origin || ''
+      suggestedOrigins.value = listRes.suggested_origins || []
+      if (!selectedOrigin.value) {
+        selectedOrigin.value = listRes.server_origin || suggestedOrigins.value[0] || ''
+      }
     }
   } catch (err) {
     error.value = errorText(err, 'tunnel.loadFailed')
@@ -498,24 +504,21 @@ defineExpose({ show, close })
         <section class="tqm-section">
           <div class="tqm-row-head">
             <h3>{{ t('tunnel.installButton') }}</h3>
-            <div class="tqm-password-btns">
-              <button
-                v-if="allowInstallGuide"
-                type="button"
-                class="inline-link"
-                data-tqm-open-install
-                @click="const cur = tunnel; close(); if (cur) emit('open-install', cur)"
-              >
-                {{ t('tunnel.installButton') }}
-              </button>
-              <button type="button" class="inline-link" :disabled="tokenLoading" data-tqm-toggle-commands @click="toggleCommands">
-                {{ display(showCommands ? t('tunnel.hideCommands') : t('tunnel.showCommands')) }}
-              </button>
-            </div>
+            <button type="button" class="inline-link" :disabled="tokenLoading" data-tqm-toggle-commands @click="toggleCommands">
+              {{ display(showCommands ? t('tunnel.hideCommands') : t('tunnel.showCommands')) }}
+            </button>
           </div>
           <div v-if="showCommands" class="tqm-commands">
             <p v-if="tokenLoading" class="hint">{{ t('text.70b429a7bba7') }}</p>
             <template v-else-if="revealedToken">
+              <label v-if="suggestedOrigins.length" class="tqm-origin-row">
+                <span>{{ t('tunnel.connectAddressLabel') }}</span>
+                <select v-model="selectedOrigin" class="tqm-origin-select" data-tqm-origin-select>
+                  <option v-for="origin in suggestedOrigins" :key="origin" :value="origin">
+                    {{ display(origin) }}
+                  </option>
+                </select>
+              </label>
               <div class="tqm-cmd-block">
                 <div class="tqm-cmd-head">
                   <span>{{ t('tunnel.installCommandLabel') }}</span>
@@ -686,5 +689,27 @@ defineExpose({ show, close })
   font-family: var(--font-mono);
   font-size: 11px;
   word-break: break-all;
+}
+.tqm-origin-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.tqm-origin-row span {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tqm-origin-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
 }
 </style>

@@ -43,6 +43,9 @@ Section
  SetOutPath "$INSTDIR"
  File "${PROJECT_ROOT}\dist\ssh-gateway-desktop-windows.exe"
  File "${PROJECT_ROOT}\packaging\windows\MicrosoftEdgeWebview2Setup.exe"
+ SetOutPath "$INSTDIR\agents"
+ File /nonfatal /r "${PROJECT_ROOT}\bin\agents\*"
+ SetOutPath "$INSTDIR"
  ; Keep the signed runtime bootstrapper available for manual installation only.
  WriteUninstaller "$INSTDIR\uninstall.exe"
  CreateShortcut "$DESKTOP\SSH Gateway.lnk" "$INSTDIR\ssh-gateway-desktop-windows.exe"
@@ -64,6 +67,7 @@ Section "Uninstall"
  Delete "$INSTDIR\ssh-gateway-desktop-windows.exe"
  Delete "$INSTDIR\MicrosoftEdgeWebview2Setup.exe"
  Delete "$INSTDIR\uninstall.exe"
+ RMDir /r "$INSTDIR\agents"
  RMDir "$INSTDIR"
  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SSH Gateway"
  ; Keep the separate user data directory during uninstall.

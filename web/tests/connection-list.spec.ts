@@ -14,7 +14,7 @@ test('连接列表精简操作，编辑详情内确认删除，取消保留编�
   try {
     await page.reload()
     await page.getByLabel('筛选机器标签').selectOption('界面验收')
-    await expect(page.locator('.ssh-connections-table thead th').nth(0)).toContainText('序号')
+    await expect(page.locator('.ssh-connections-table thead th').nth(0)).toContainText('ID')
     await expect(page.locator('.ssh-connections-table thead th').nth(1)).toContainText('标签')
     await expect(page.locator('.ssh-connections-table thead th').nth(2)).toContainText('目标服务器')
     const dataRows = page.locator('.ssh-connections-table tbody tr')
@@ -27,11 +27,25 @@ test('连接列表精简操作，编辑详情内确认删除，取消保留编�
     expect(seq1).toBeGreaterThan(0)
     expect(seq2).toBeGreaterThan(seq1)
 
-    // 切换按分组排序：a-验收分组 排在 z-验收分组 前面；切回按序号排序恢复原序。
+    // 切换按分组排序：a-验收分组 排在 z-验收分组 前面，刷新页面后仍保留该排序。
     await page.getByLabel('排序方式').selectOption('tag')
     await expect(dataRows.nth(0)).toContainText('000-后建按序号排后面')
     await expect(dataRows.nth(1)).toContainText('精简连接验收')
-    await page.getByLabel('排序方式').selectOption('seq')
+    await page.reload()
+    await expect(page.getByLabel('排序方式')).toHaveValue('tag')
+    await page.getByLabel('筛选机器标签').selectOption('界面验收')
+    await expect(dataRows).toHaveCount(2)
+    await expect(dataRows.nth(0)).toContainText('000-后建按序号排后面')
+    await expect(dataRows.nth(1)).toContainText('精简连接验收')
+
+    // 点击表头切回按序号排序：恢复原序，刷新后同样记住。
+    await page.locator('.ssh-connections-table thead .seq-heading .table-sort-btn').click()
+    await expect(page.getByLabel('排序方式')).toHaveValue('seq')
+    await expect(dataRows.nth(0)).toContainText('精简连接验收')
+    await page.reload()
+    await expect(page.getByLabel('排序方式')).toHaveValue('seq')
+    await page.getByLabel('筛选机器标签').selectOption('界面验收')
+    await expect(dataRows).toHaveCount(2)
     await expect(dataRows.nth(0)).toContainText('精简连接验收')
 
     // 默认每页 50 条，不显示跳转输入框。

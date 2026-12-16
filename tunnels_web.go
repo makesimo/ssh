@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -40,6 +42,10 @@ func (web *Web) tunnelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/tunnels/{id}/forwards/{fid}", web.administrator(web.deleteTunnelForward))
 	// 统一在 /api/public/tunnels/* 暴露免 SSO 通道端点（均强制校验 Bearer 通道令牌），
 	// 方便外层反代仅放行 /api/public/*；同时保留 /api/tunnels/* 路径向后兼容。
+	web.registerPublicTunnelRoutes(mux)
+}
+
+func (web *Web) registerPublicTunnelRoutes(mux *http.ServeMux) {
 	for _, prefix := range []string{"/api/public/tunnels", "/api/tunnels"} {
 		mux.HandleFunc("GET "+prefix+"/connect", web.connectTunnel)
 		mux.HandleFunc("GET "+prefix+"/install.sh", web.tunnelInstallScript)
@@ -50,9 +56,159 @@ func (web *Web) tunnelRoutes(mux *http.ServeMux) {
 	}
 }
 
+// PublicTunnelHandler 仅暴露免 SSO 的反连通道公开端点（均强制校验 Bearer 通道令牌），
+// 供桌面端本机模式对外提供 Agent 下载、VNC 安装包下载与通道接入，不暴露后台管理页面。
+func (web *Web) PublicTunnelHandler() http.Handler {
+	mux := http.NewServeMux()
+	web.registerPublicTunnelRoutes(mux)
+	return mux
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "" || h == "localhost" || h == "wails.localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
+}
+
+func detectLocalLANIPv4s() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	privateIPs := []string{}
+	otherIPs := []string{}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			var ip net.IP
+			switch v := addr.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil {
+				continue
+			}
+			v4 := ip.To4()
+			if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() || v4.IsLinkLocalMulticast() || v4.IsUnspecified() {
+				continue
+			}
+			s := v4.String()
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
+			if v4.IsPrivate() {
+				privateIPs = append(privateIPs, s)
+			} else {
+				otherIPs = append(otherIPs, s)
+			}
+		}
+	}
+	sort.Strings(privateIPs)
+	sort.Strings(otherIPs)
+	return append(privateIPs, otherIPs...)
+}
+
+func (web *Web) tunnelHTTPPort(r *http.Request) string {
+	if web.tunnelHTTPAddress != "" {
+		if _, port, err := net.SplitHostPort(web.tunnelHTTPAddress); err == nil && port != "" {
+			return port
+		}
+	}
+	if r != nil && r.Host != "" {
+		if _, port, err := net.SplitHostPort(r.Host); err == nil && port != "" {
+			return port
+		}
+		if web.secureRequest(r) {
+			return "443"
+		}
+		return "80"
+	}
+	return "8080"
+}
+
+func formatOriginHostPort(scheme, host, port string) string {
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") || port == "" {
+		return scheme + "://" + host
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
+}
+
+func (web *Web) suggestedTunnelOrigins(r *http.Request) []string {
+	seen := map[string]struct{}{}
+	out := []string{}
+	add := func(raw string) {
+		v := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; ok {
+			return
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+
+	if web.publicOrigin != nil {
+		add(web.publicOrigin.String())
+	}
+
+	scheme := "http"
+	if r != nil && web.secureRequest(r) {
+		scheme = "https"
+	}
+	reqHostOnly := ""
+	if r != nil && r.Host != "" {
+		if h, _, err := net.SplitHostPort(r.Host); err == nil {
+			reqHostOnly = h
+		} else {
+			reqHostOnly = r.Host
+		}
+		if !isLoopbackHost(reqHostOnly) {
+			add(scheme + "://" + r.Host)
+		}
+	}
+
+	port := web.tunnelHTTPPort(r)
+	lanScheme := "http"
+	if !web.localDesktop && r != nil && web.secureRequest(r) {
+		lanScheme = "https"
+	}
+	if relayHost := strings.TrimSpace(web.relayHost); relayHost != "" && !isLoopbackHost(relayHost) {
+		add(formatOriginHostPort(lanScheme, relayHost, port))
+	}
+	for _, ip := range detectLocalLANIPv4s() {
+		add(formatOriginHostPort(lanScheme, ip, port))
+	}
+	if r != nil && r.Host != "" && isLoopbackHost(reqHostOnly) {
+		add(scheme + "://" + r.Host)
+	}
+	if len(out) == 0 {
+		add(formatOriginHostPort("http", "127.0.0.1", port))
+	}
+	return out
+}
+
 func (web *Web) requestOrigin(r *http.Request) string {
 	if web.publicOrigin != nil {
 		return web.publicOrigin.String()
+	}
+	if suggested := web.suggestedTunnelOrigins(r); len(suggested) > 0 {
+		return suggested[0]
 	}
 	scheme := "http"
 	if web.secureRequest(r) {
@@ -214,6 +370,7 @@ func (web *Web) listTunnels(w http.ResponseWriter, r *http.Request) {
 		"available_platforms":      web.availableTunnelPlatforms(),
 		"available_vnc_installers": web.availableTunnelVNCInstallers(),
 		"server_origin":            web.requestOrigin(r),
+		"suggested_origins":        web.suggestedTunnelOrigins(r),
 	})
 }
 
@@ -888,7 +1045,7 @@ fi
 const tunnelWindowsPowerShellInstallScript = `param(
   [string]$Server = "",
   [string]$Token = "",
-  [string]$Service = "ssh-gateway-tunnel",
+  [string]$Service = "ssh-ai-agent",
   [string]$DisplayName = "",
   [switch]$EnableSSH,
   [switch]$EnableVNC,
@@ -924,6 +1081,7 @@ $TrayLauncher = Join-Path $InstallDir "$Service.tray.vbs"
 $VncScript = Join-Path $InstallDir "$Service.vnc.ps1"
 $UninstallScript = Join-Path $InstallDir "$Service.uninstall.ps1"
 $RunRegPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+$UserRunRegPath = "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 $RunRegName = "$Service-Tray"
 $FriendlyName = if (-not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName.Trim() } else { $Service }
 $SafeShortcutSuffix = ($FriendlyName -replace '[\\/:*?"<>|]', '_').Trim()
@@ -937,9 +1095,48 @@ function Stop-TunnelTrayProcess {
   try {
     $procs = Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue
     foreach ($p in $procs) {
-      if ($p.CommandLine -and $p.CommandLine.IndexOf($ScriptPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      if ($p.ProcessId -eq $PID) { continue }
+      if ($p.CommandLine -and ($p.CommandLine.IndexOf($ScriptPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($p.CommandLine.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $p.CommandLine.IndexOf('.tray.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0))) {
         Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
       }
+    }
+  } catch {}
+}
+
+function Stop-TunnelAgentProcess {
+  param([string]$ExePath)
+  try {
+    $procs = Get-CimInstance Win32_Process -Filter "Name='ssh-ai-agent.exe'" -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+      if (-not $ExePath -or -not $p.ExecutablePath -or $p.ExecutablePath.Equals($ExePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+      }
+    }
+  } catch {}
+}
+
+function Remove-TightVncService {
+  try {
+    $svc = Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue
+    if ($svc) { Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue }
+    $roots = @(
+      'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+      'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+    foreach ($root in $roots) {
+      $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*TightVNC*' }
+      foreach ($item in $items) {
+        if ($item.PSChildName -match '^\{[0-9A-Fa-f-]+\}$') {
+          Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $item.PSChildName, '/qn', '/norestart') -Wait | Out-Null
+        }
+      }
+    }
+    if (Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue) {
+      & sc.exe stop tvnserver 2>$null | Out-Null
+      & sc.exe delete tvnserver 2>$null | Out-Null
+    }
+    if (Test-Path 'HKLM:\SOFTWARE\TightVNC') {
+      Remove-Item -Path 'HKLM:\SOFTWARE\TightVNC' -Recurse -Force -ErrorAction SilentlyContinue
     }
   } catch {}
 }
@@ -947,17 +1144,22 @@ function Stop-TunnelTrayProcess {
 if ($Uninstall) {
   Stop-TunnelTrayProcess -ScriptPath $TrayScript
   try { Remove-ItemProperty -Path $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue } catch {}
+  try { Remove-ItemProperty -Path $UserRunRegPath -Name $RunRegName -ErrorAction SilentlyContinue } catch {}
   if (Test-Path $DesktopShortcut) { Remove-Item -Force $DesktopShortcut -ErrorAction SilentlyContinue }
+  Remove-TightVncService
+  try { Stop-Service -Name $Service -Force -ErrorAction SilentlyContinue } catch {}
+  & sc.exe stop $Service 2>$null | Out-Null
+  Start-Sleep -Milliseconds 500
   if (Test-Path $BinPath) {
-    & $BinPath -service-uninstall -service-name $Service | Out-Null
-  } else {
-    & sc.exe stop $Service 2>$null | Out-Null
-    & sc.exe delete $Service 2>$null | Out-Null
+    & $BinPath -service-uninstall -service-name $Service 2>$null | Out-Null
   }
+  & sc.exe delete $Service 2>$null | Out-Null
+  Stop-TunnelAgentProcess -ExePath $BinPath
+  Start-Sleep -Milliseconds 300
   foreach ($f in @($EnvFile, $TrayScript, $TrayLauncher, $VncScript, $UninstallScript)) {
     if (Test-Path $f) { Remove-Item -Force $f -ErrorAction SilentlyContinue }
   }
-  Write-Host "Removed Windows service, tray icon, and desktop shortcut: $Service"
+  Write-Host "Removed Windows service, TightVNC, processes, tray icon, and desktop shortcut: $Service"
   exit 0
 }
 
@@ -1034,9 +1236,13 @@ if ($EnableVNC -and -not $SkipTightVNCInstall) {
   if (-not $existingTvn) {
     $VncMsiURL = "$Server/api/public/tunnels/vnc/windows/$Arch"
     $TmpMsi = Join-Path $env:TEMP "tightvnc-$Arch.msi"
-    Write-Host "TightVNC service not found; checking gateway-hosted MSI ($VncMsiURL)..."
+    $MsiLog = Join-Path $env:TEMP "tightvnc-install.log"
+    Write-Host "TightVNC service not found; downloading MSI from gateway ($VncMsiURL)..."
     try {
-      $msiResp = Invoke-WebRequest -Uri $VncMsiURL -Headers $headers -OutFile $TmpMsi -UseBasicParsing -PassThru
+      $iwrParams = @{ Uri = $VncMsiURL; Headers = $headers; OutFile = $TmpMsi; PassThru = $true }
+      if ($PSVersionTable.PSVersion.Major -lt 6) { $iwrParams['UseBasicParsing'] = $true }
+      elseif ($Insecure) { $iwrParams['SkipCertificateCheck'] = $true }
+      $msiResp = Invoke-WebRequest @iwrParams
       $expectedMsiSha = ""
       if ($msiResp.Headers["X-Installer-SHA256"]) {
         $expectedMsiSha = ([string]$msiResp.Headers["X-Installer-SHA256"]).Trim().ToLowerInvariant()
@@ -1049,8 +1255,10 @@ if ($EnableVNC -and -not $SkipTightVNCInstall) {
         }
       }
       Write-Host "Installing TightVNC Server silently as a loopback-only Windows service..."
-      $msiArgs = @(
-        "/i", $TmpMsi, "/qn", "/norestart",
+      $msiArgList = @(
+        "/i", ('"' + $TmpMsi + '"'),
+        "/qn", "/norestart",
+        "/L*v", ('"' + $MsiLog + '"'),
         "ADDLOCAL=Server",
         "SERVER_REGISTER_AS_SERVICE=1",
         "SERVER_ADD_FIREWALL_EXCEPTION=0",
@@ -1060,21 +1268,24 @@ if ($EnableVNC -and -not $SkipTightVNCInstall) {
         "SET_RFBPORT=1", "VALUE_OF_RFBPORT=$VNCPort"
       )
       if (-not [string]::IsNullOrWhiteSpace($VNCPassword)) {
-        $msiArgs += @("SET_USEVNCAUTHENTICATION=1", "VALUE_OF_USEVNCAUTHENTICATION=1", "SET_PASSWORD=1", "VALUE_OF_PASSWORD=$VNCPassword")
+        $msiArgList += @("SET_USEVNCAUTHENTICATION=1", "VALUE_OF_USEVNCAUTHENTICATION=1", "SET_PASSWORD=1", ('VALUE_OF_PASSWORD="' + $VNCPassword + '"'))
       } else {
-        $msiArgs += @("SET_USEVNCAUTHENTICATION=1", "VALUE_OF_USEVNCAUTHENTICATION=0")
+        $msiArgList += @("SET_USEVNCAUTHENTICATION=1", "VALUE_OF_USEVNCAUTHENTICATION=0")
       }
-      $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Wait -PassThru
+      $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList ($msiArgList -join ' ') -Wait -PassThru
       Remove-Item -Force $TmpMsi -ErrorAction SilentlyContinue
       if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
-        Write-Warning "TightVNC silent install exited with code $($proc.ExitCode)."
+        Write-Warning "TightVNC silent install exited with code $($proc.ExitCode). See log: $MsiLog"
       } else {
         Write-Host "TightVNC Server service installed successfully."
+        Remove-Item -Force $MsiLog -ErrorAction SilentlyContinue
       }
     } catch {
       Remove-Item -Force $TmpMsi -ErrorAction SilentlyContinue
-      Write-Warning "Skipped automatic TightVNC install (gateway may not host agents/tightvnc-windows-$Arch.msi): $_"
+      Write-Warning "TightVNC automatic install failed ($VncMsiURL): $_"
     }
+  } else {
+    Write-Host "TightVNC service (tvnserver) already installed; updating policy and password..."
   }
 }
 
@@ -1083,7 +1294,7 @@ if ($EnableVNC -and -not $SkipTightVNCHardening) {
   $tvnSvc = Get-Service -Name "tvnserver" -ErrorAction SilentlyContinue
   if ($tvnSvc -or (Test-Path $tvnRegPath)) {
     Write-Host "Hardening TightVNC Server to loopback-only (127.0.0.1:$VNCPort)..."
-    New-Item -Path $tvnRegPath -Force | Out-Null
+    if (-not (Test-Path $tvnRegPath)) { New-Item -Path $tvnRegPath -Force | Out-Null }
     New-ItemProperty -Path $tvnRegPath -Name "AllowLoopback" -Value 1 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $tvnRegPath -Name "LoopbackOnly" -Value 1 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $tvnRegPath -Name "RfbPort" -Value $VNCPort -PropertyType DWord -Force | Out-Null
@@ -1092,6 +1303,20 @@ if ($EnableVNC -and -not $SkipTightVNCHardening) {
       New-ItemProperty -Path $tvnRegPath -Name "UseVncAuthentication" -Value 0 -PropertyType DWord -Force | Out-Null
     } else {
       New-ItemProperty -Path $tvnRegPath -Name "UseVncAuthentication" -Value 1 -PropertyType DWord -Force | Out-Null
+      try {
+        $des = [System.Security.Cryptography.DES]::Create()
+        $des.Mode = [System.Security.Cryptography.CipherMode]::ECB
+        $des.Padding = [System.Security.Cryptography.PaddingMode]::None
+        $des.Key = [byte[]]@(0xe8, 0x4a, 0xd6, 0x60, 0xc4, 0x72, 0x1a, 0xe0)
+        $plain = New-Object byte[] 8
+        $pwdBytes = [System.Text.Encoding]::ASCII.GetBytes($VNCPassword)
+        [Array]::Copy($pwdBytes, $plain, [Math]::Min(8, $pwdBytes.Length))
+        $enc = $des.CreateEncryptor().TransformFinalBlock($plain, 0, 8)
+        $des.Dispose()
+        New-ItemProperty -Path $tvnRegPath -Name "Password" -Value ([byte[]]$enc) -PropertyType Binary -Force | Out-Null
+      } catch {
+        Write-Warning "Failed to update TightVNC registry password: $_"
+      }
     }
     if ($tvnSvc) {
       try {
@@ -1102,7 +1327,7 @@ if ($EnableVNC -and -not $SkipTightVNCHardening) {
       }
     }
   } else {
-    Write-Host "TightVNC service (tvnserver) not detected; skipping TightVNC loopback hardening."
+    Write-Warning "TightVNC service (tvnserver) was not installed; you can retry from the tray menu or web UI."
   }
 }
 
@@ -1138,19 +1363,48 @@ $runRegName = '__RUN_NAME__'
 try {
   $procs = Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue
   foreach ($p in $procs) {
-    if ($p.CommandLine -and $p.CommandLine.IndexOf($trayScript, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+    if ($p.ProcessId -eq $PID) { continue }
+    if ($p.CommandLine -and ($p.CommandLine.IndexOf($trayScript, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($p.CommandLine.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $p.CommandLine.IndexOf('.tray.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0))) {
       Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
   }
 } catch {}
 Remove-ItemProperty -Path $runRegPath -Name $runRegName -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name $runRegName -ErrorAction SilentlyContinue
 if (Test-Path $shortcutPath) { Remove-Item -Force $shortcutPath -ErrorAction SilentlyContinue }
+try {
+  $tvnSvc = Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue
+  if ($tvnSvc) { Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue }
+  foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+    $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*TightVNC*' }
+    foreach ($item in $items) {
+      if ($item.PSChildName -match '^\{[0-9A-Fa-f-]+\}$') {
+        Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $item.PSChildName, '/qn', '/norestart') -Wait | Out-Null
+      }
+    }
+  }
+  if (Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue) {
+    & sc.exe stop tvnserver 2>$null | Out-Null
+    & sc.exe delete tvnserver 2>$null | Out-Null
+  }
+  if (Test-Path 'HKLM:\SOFTWARE\TightVNC') { Remove-Item -Path 'HKLM:\SOFTWARE\TightVNC' -Recurse -Force -ErrorAction SilentlyContinue }
+} catch {}
+Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
+& sc.exe stop $svcName 2>$null | Out-Null
+Start-Sleep -Milliseconds 500
 if (Test-Path $binPath) {
-  & $binPath -service-uninstall -service-name $svcName | Out-Null
-} else {
-  & sc.exe stop $svcName 2>$null | Out-Null
-  & sc.exe delete $svcName 2>$null | Out-Null
+  & $binPath -service-uninstall -service-name $svcName 2>$null | Out-Null
 }
+& sc.exe delete $svcName 2>$null | Out-Null
+try {
+  $agentProcs = Get-CimInstance Win32_Process -Filter "Name='ssh-ai-agent.exe'" -ErrorAction SilentlyContinue
+  foreach ($ap in $agentProcs) {
+    if (-not $ap.ExecutablePath -or $ap.ExecutablePath.Equals($binPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+      Stop-Process -Id $ap.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+  }
+} catch {}
+Start-Sleep -Milliseconds 300
 foreach ($f in @($envFile, $trayScript, $trayLauncher, $vncScript)) {
   if (Test-Path $f) { Remove-Item -Force $f -ErrorAction SilentlyContinue }
 }
@@ -1512,26 +1766,36 @@ function New-ControlForm {
     }
   }
 
-  $btnStart.Add_Click({ Invoke-ElevatedServiceAction -Action 'start'; & $syncUI })
-  $btnStop.Add_Click({ Invoke-ElevatedServiceAction -Action 'stop'; & $syncUI })
-  $btnRestart.Add_Click({ Invoke-ElevatedServiceAction -Action 'restart'; & $syncUI })
-  $btnUninstall.Add_Click({ if (Invoke-UninstallAction) { $form.Close() } })
-  $btnVncInstall.Add_Click({ Invoke-VncAction -Action 'install'; & $syncUI })
-  $btnVncReinstall.Add_Click({ Invoke-VncAction -Action 'reinstall'; & $syncUI })
-  $btnVncUninstall.Add_Click({ Invoke-VncAction -Action 'uninstall'; & $syncUI })
+  $btnStart.Add_Click(({ Invoke-ElevatedServiceAction -Action 'start'; & $syncUI }).GetNewClosure())
+  $btnStop.Add_Click(({ Invoke-ElevatedServiceAction -Action 'stop'; & $syncUI }).GetNewClosure())
+  $btnRestart.Add_Click(({ Invoke-ElevatedServiceAction -Action 'restart'; & $syncUI }).GetNewClosure())
+  $btnUninstall.Add_Click(({ if (Invoke-UninstallAction) { $form.Close() } }).GetNewClosure())
+  $btnVncInstall.Add_Click(({ Invoke-VncAction -Action 'install'; & $syncUI }).GetNewClosure())
+  $btnVncReinstall.Add_Click(({ Invoke-VncAction -Action 'reinstall'; & $syncUI }).GetNewClosure())
+  $btnVncUninstall.Add_Click(({ Invoke-VncAction -Action 'uninstall'; & $syncUI }).GetNewClosure())
 
+  $syncUI = $syncUI.GetNewClosure()
   $form.Controls.AddRange(@($lblTitle, $lblSvc, $lblStatus, $btnStart, $btnStop, $btnRestart, $btnUninstall, $lblVncStatus, $btnVncInstall, $btnVncReinstall, $btnVncUninstall))
-  $form.Add_Shown({ & $syncUI })
+  & $syncUI
+  $formTimer = New-Object System.Windows.Forms.Timer
+  $formTimer.Interval = 2000
+  $formTimer.Add_Tick($syncUI)
+  $formTimer.Start()
+  $form.Add_Shown($syncUI)
   if ($HideOnClose) {
-    $form.Add_FormClosing({
+    $form.Add_FormClosing(({
       param($s, $e)
       if ($e.CloseReason -eq [System.Windows.Forms.CloseReason]::UserClosing) {
         $e.Cancel = $true
-        $form.Hide()
+        $formTimer.Stop()
+        $s.Visible = $false
+        $s.Hide()
       }
-    })
+    }).GetNewClosure())
+  } else {
+    $form.Add_FormClosed(({ $formTimer.Stop(); $formTimer.Dispose() }).GetNewClosure())
   }
-  return @{ Form = $form; Sync = $syncUI }
+  return @{ Form = $form; Sync = $syncUI; Timer = $formTimer }
 }
 
 $createdNew = $false
@@ -1583,6 +1847,7 @@ $updateTray = {
 
 $showPanelFn = {
   & $panel.Sync
+  $panel.Timer.Start()
   if (-not $panel.Form.Visible) { $panel.Form.Show() }
   $panel.Form.WindowState = 'Normal'
   $panel.Form.Activate()
@@ -1634,8 +1899,21 @@ CreateObject("WScript.Shell").Run "powershell.exe -NoProfile -ExecutionPolicy By
 
 if (-not $SkipTray) {
   Stop-TunnelTrayProcess -ScriptPath $TrayScript
-  New-Item -Path $RunRegPath -Force | Out-Null
-  New-ItemProperty -Path $RunRegPath -Name $RunRegName -Value ('wscript.exe "' + $TrayLauncher + '"') -PropertyType String -Force | Out-Null
+  $trayRunCmd = 'wscript.exe "' + $TrayLauncher + '"'
+  $runRegistered = $false
+  foreach ($regTarget in @($RunRegPath, $UserRunRegPath)) {
+    try {
+      if (-not (Test-Path $regTarget)) {
+        New-Item -Path $regTarget -Force | Out-Null
+      }
+      Set-ItemProperty -Path $regTarget -Name $RunRegName -Value $trayRunCmd -Type String -Force -ErrorAction Stop
+      $runRegistered = $true
+      break
+    } catch {}
+  }
+  if (-not $runRegistered) {
+    Write-Warning "Could not register tray autostart in registry; you can still launch it from the desktop shortcut."
+  }
   try {
     Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + $TrayLauncher + '"') -ErrorAction SilentlyContinue
   } catch {}

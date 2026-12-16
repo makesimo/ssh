@@ -131,6 +131,8 @@ type Desktop struct {
 	server        *Server
 	serverCancel  context.CancelFunc
 	serverDone    chan error
+	tunnelServer  *http.Server
+	tunnelAddress string
 	settings      DesktopSettings
 	address       string
 	listenError   string
@@ -215,8 +217,52 @@ func (d *Desktop) startLocked() {
 	d.server = NewServer(d.store, d.signer)
 	server, done := d.server, d.serverDone
 	go func() { done <- server.Serve(ctx, listener) }()
+
+	// 启动桌面端本机模式的通道公开 HTTP 监听（仅暴露 Bearer 令牌保护的 /api/public/tunnels/*）。
+	d.startTunnelHTTPLocked(host)
 }
+
+func (d *Desktop) startTunnelHTTPLocked(host string) {
+	candidates := []string{
+		net.JoinHostPort(host, "8080"),
+		net.JoinHostPort(host, "18080"),
+		net.JoinHostPort(host, "0"),
+	}
+	var ln net.Listener
+	var err error
+	for _, addr := range candidates {
+		ln, err = net.Listen("tcp", addr)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil || ln == nil {
+		return
+	}
+	d.tunnelAddress = ln.Addr().String()
+	d.web.tunnelHTTPAddress = d.tunnelAddress
+	srv := &http.Server{
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		Handler:           d.web.PublicTunnelHandler(),
+	}
+	d.tunnelServer = srv
+	d.workers.Add(1)
+	go func() {
+		defer d.workers.Done()
+		_ = srv.Serve(ln)
+	}()
+}
+
 func (d *Desktop) stopLocked() {
+	if d.tunnelServer != nil {
+		_ = d.tunnelServer.Close()
+		d.tunnelServer = nil
+	}
+	d.tunnelAddress = ""
+	if d.web != nil {
+		d.web.tunnelHTTPAddress = ""
+	}
 	if d.serverCancel != nil {
 		d.serverCancel()
 		<-d.serverDone

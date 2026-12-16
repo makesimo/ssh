@@ -68,6 +68,7 @@ export interface TunnelListResponse {
   available_platforms?: string[]
   available_vnc_installers?: string[]
   server_origin?: string
+  suggested_origins?: string[]
 }
 
 export interface TunnelInstallVNCResult {
@@ -104,6 +105,10 @@ function psQuote(value: string): string {
 export function tunnelServiceName(tunnelID: string): string {
   const safe = tunnelID.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 32)
   return safe ? `ssh-gateway-tunnel-${safe}` : 'ssh-gateway-tunnel'
+}
+
+export function windowsTunnelServiceName(): string {
+  return 'ssh-ai-agent'
 }
 
 export function buildTunnelInstallCommand(options: {
@@ -174,7 +179,7 @@ export function buildWindowsTunnelInstallCommand(options: {
   insecure?: boolean
 }): string {
   const base = (options.serverURL.trim() || defaultTunnelServerURL()).replace(/\/+$/, '')
-  const service = tunnelServiceName(options.tunnelID)
+  const service = windowsTunnelServiceName()
   const flags: string[] = [
     `-Server ${psQuote(base)}`,
     `-Token ${psQuote(options.token)}`,
@@ -212,13 +217,13 @@ export function buildWindowsTunnelUninstallCommand(options: {
   insecure?: boolean
 }): string {
   const base = (options.serverURL.trim() || defaultTunnelServerURL()).replace(/\/+$/, '')
-  const service = tunnelServiceName(options.tunnelID)
+  const service = windowsTunnelServiceName()
   const tlsBypass = options.insecure ? '[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}; ' : ''
   return `${tlsBypass}$p="$env:TEMP\\ssh-gateway-install.ps1"; irm -Headers @{Authorization=${psQuote(`Bearer ${options.token}`)}} ${psQuote(`${base}/api/public/tunnels/install.ps1`)} -OutFile $p; if ((Get-Content $p -TotalCount 1) -match '^\\s*<') { Remove-Item -Force $p; throw 'Downloaded HTML instead of install script; check server URL or reverse-proxy SSO/auth.' }; & $p -Service ${psQuote(service)} -Uninstall; Remove-Item -Force $p`
 }
 
-export function buildWindowsTunnelManageCommands(tunnelID: string): TunnelServiceCommand[] {
-  const service = tunnelServiceName(tunnelID)
+export function buildWindowsTunnelManageCommands(_tunnelID?: string): TunnelServiceCommand[] {
+  const service = windowsTunnelServiceName()
   return [
     { key: 'status', command: `Get-Service ${service}` },
     { key: 'logs', command: `sc.exe qc ${service}` },

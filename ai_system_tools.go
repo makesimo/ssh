@@ -1,0 +1,900 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type aiToolSpec struct {
+	Name        string
+	Label       string
+	Description string
+	Parameters  map[string]any
+}
+
+func systemToolSpecs() []aiToolSpec {
+	return []aiToolSpec{
+		{
+			Name:        "sys_list_targets",
+			Label:       "List SSH Targets",
+			Description: "List all SSH target servers configured in SSH Gateway (id, seq, name, host, port, user, auth_type, tags, remark, enabled, jump_target_id, tunnel_id).",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "Optional keyword filter on name, host, remark, tags, or id"},
+					"tag":   map[string]any{"type": "string", "description": "Optional exact tag filter"},
+				},
+			},
+		},
+		{
+			Name:        "sys_save_target",
+			Label:       "Save SSH Target",
+			Description: "Create or update an SSH target server in SSH Gateway. Omit id to create; provide id to update only the specified fields (unspecified fields are preserved). Always provide purpose.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":                    map[string]any{"type": "string", "description": "Existing target ID for update; omit to create new"},
+					"name":                  map[string]any{"type": "string", "description": "Display name of the SSH server"},
+					"host":                  map[string]any{"type": "string", "description": "Hostname or IP address"},
+					"port":                  map[string]any{"type": "integer", "description": "SSH port (default 22)"},
+					"user":                  map[string]any{"type": "string", "description": "SSH login username"},
+					"auth_type":             map[string]any{"type": "string", "enum": []string{"password", "key"}, "description": "Authentication type (default password)"},
+					"target_password":       map[string]any{"type": "string", "description": "Target SSH password (never echoed back)"},
+					"target_private_key":    map[string]any{"type": "string", "description": "Target SSH private key PEM (never echoed back)"},
+					"target_key_passphrase": map[string]any{"type": "string", "description": "Private key passphrase if encrypted"},
+					"relay_user":            map[string]any{"type": "string", "description": "Optional relay username"},
+					"relay_password":        map[string]any{"type": "string", "description": "Optional relay password (auto-generated on create if omitted)"},
+					"tags":                  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Tags list"},
+					"remark":                map[string]any{"type": "string", "description": "Short remark"},
+					"enabled":               map[string]any{"type": "boolean", "description": "Whether the target is enabled"},
+					"jump_target_id":        map[string]any{"type": "string", "description": "Optional jump host target ID (empty string to clear)"},
+					"tunnel_id":             map[string]any{"type": "string", "description": "Optional reverse tunnel ID (empty string to clear)"},
+					"purpose":               map[string]any{"type": "string", "description": "Short Chinese summary of this change"},
+				},
+			},
+		},
+		{
+			Name:        "sys_delete_target",
+			Label:       "Delete SSH Target",
+			Description: "Delete an SSH target server by id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":      map[string]any{"type": "string", "description": "Target ID to delete"},
+					"purpose": map[string]any{"type": "string", "description": "Short Chinese explanation"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "sys_list_mappings",
+			Label:       "List Port Mappings",
+			Description: "List all configured port mappings (local/remote/http proxy) and their runtime status.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"target_id": map[string]any{"type": "string", "description": "Optional target server ID filter"},
+					"query":     map[string]any{"type": "string", "description": "Optional keyword filter on name or ports"},
+				},
+			},
+		},
+		{
+			Name:        "sys_save_mapping",
+			Label:       "Save Port Mapping",
+			Description: "Create or update a port mapping in SSH Gateway. Omit id to create; provide id to update specified fields.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":           map[string]any{"type": "string", "description": "Existing mapping ID for update; omit to create"},
+					"target_id":    map[string]any{"type": "string", "description": "Target SSH server ID"},
+					"name":         map[string]any{"type": "string", "description": "Mapping name"},
+					"direction":    map[string]any{"type": "string", "enum": []string{"local", "remote", "http"}, "description": "Forwarding direction (default local)"},
+					"service_host": map[string]any{"type": "string", "description": "Destination service host (default 127.0.0.1)"},
+					"service_port": map[string]any{"type": "integer", "description": "Destination service port"},
+					"listen_port":  map[string]any{"type": "integer", "description": "Listening port (for local/remote)"},
+					"scope":        map[string]any{"type": "string", "enum": []string{"local", "shared"}, "description": "Bind scope: local (127.0.0.1) or shared (0.0.0.0)"},
+					"auto_start":   map[string]any{"type": "boolean", "description": "Whether to auto-start"},
+					"purpose":      map[string]any{"type": "string", "description": "Short Chinese summary of this change"},
+				},
+			},
+		},
+		{
+			Name:        "sys_toggle_mapping",
+			Label:       "Start or Stop Mapping",
+			Description: "Start or stop a port mapping by id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":      map[string]any{"type": "string", "description": "Mapping ID"},
+					"action":  map[string]any{"type": "string", "enum": []string{"start", "stop"}, "description": "Action to perform"},
+					"purpose": map[string]any{"type": "string", "description": "Short Chinese explanation"},
+				},
+				"required": []string{"id", "action"},
+			},
+		},
+		{
+			Name:        "sys_delete_mapping",
+			Label:       "Delete Port Mapping",
+			Description: "Delete a port mapping by id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":      map[string]any{"type": "string", "description": "Mapping ID to delete"},
+					"purpose": map[string]any{"type": "string", "description": "Short Chinese explanation"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "sys_list_users",
+			Label:       "List Web Users",
+			Description: "List all non-admin web user accounts and their authorized target_ids and tags.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "Optional username filter"},
+				},
+			},
+		},
+		{
+			Name:        "sys_save_user",
+			Label:       "Save Web User",
+			Description: "Create or update a web user account and its target/tag permissions. Password must be 12-72 bytes when creating (or changing password).",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":         map[string]any{"type": "string", "description": "Existing user ID for update; omit to create"},
+					"username":   map[string]any{"type": "string", "description": "Username (immutable once created)"},
+					"password":   map[string]any{"type": "string", "description": "Password (12-72 bytes, required when creating; never echoed back)"},
+					"enabled":    map[string]any{"type": "boolean", "description": "Whether account is enabled (default true)"},
+					"target_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Authorized SSH target IDs"},
+					"tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Authorized tag names"},
+					"purpose":    map[string]any{"type": "string", "description": "Short Chinese summary of this change"},
+				},
+			},
+		},
+		{
+			Name:        "sys_delete_user",
+			Label:       "Delete Web User",
+			Description: "Delete a web user account by id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":      map[string]any{"type": "string", "description": "User ID to delete"},
+					"purpose": map[string]any{"type": "string", "description": "Short Chinese explanation"},
+				},
+				"required": []string{"id"},
+			},
+		},
+	}
+}
+
+func systemOpenAITools() []map[string]any {
+	specs := systemToolSpecs()
+	out := make([]map[string]any, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        s.Name,
+				"description": s.Description,
+				"parameters":  s.Parameters,
+			},
+		})
+	}
+	return out
+}
+
+func systemAnthropicTools() []map[string]any {
+	specs := systemToolSpecs()
+	out := make([]map[string]any, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, map[string]any{
+			"name":         s.Name,
+			"description":  s.Description,
+			"input_schema": s.Parameters,
+		})
+	}
+	return out
+}
+
+func toGeminiSchema(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	res := make(map[string]any, len(m))
+	for k, val := range m {
+		switch k {
+		case "type":
+			if s, ok := val.(string); ok {
+				res[k] = strings.ToUpper(s)
+			} else {
+				res[k] = val
+			}
+		case "properties":
+			if pm, ok := val.(map[string]any); ok {
+				np := make(map[string]any, len(pm))
+				for pk, pv := range pm {
+					np[pk] = toGeminiSchema(pv)
+				}
+				res[k] = np
+			}
+		case "items":
+			res[k] = toGeminiSchema(val)
+		default:
+			res[k] = val
+		}
+	}
+	return res
+}
+
+func systemGeminiTools() []map[string]any {
+	specs := systemToolSpecs()
+	out := make([]map[string]any, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, map[string]any{
+			"name":        s.Name,
+			"description": s.Description,
+			"parameters":  toGeminiSchema(s.Parameters),
+		})
+	}
+	return out
+}
+
+func systemPiToolsJSON() string {
+	specs := systemToolSpecs()
+	arr := make([]map[string]any, 0, len(specs))
+	for _, s := range specs {
+		arr = append(arr, map[string]any{
+			"name":        s.Name,
+			"label":       s.Label,
+			"description": s.Description,
+			"parameters":  s.Parameters,
+		})
+	}
+	b, _ := json.Marshal(arr)
+	return string(b)
+}
+
+func buildSystemAISystemPrompt(mode string, genui bool) string {
+	var b strings.Builder
+	b.WriteString("You are the SSH Gateway System Operations Assistant (系统操作 AI) for the administrator.\n")
+	b.WriteString("You manage SSH Gateway resources directly through structured tools: SSH target servers (sys_list_targets, sys_save_target, sys_delete_target), port mappings (sys_list_mappings, sys_save_mapping, sys_toggle_mapping, sys_delete_mapping), and web users/permissions (sys_list_users, sys_save_user, sys_delete_user).\n")
+	b.WriteString(fmt.Sprintf("Current execution mode: %s.\n", mode))
+	switch mode {
+	case "chat":
+		b.WriteString("Chat-only mode: tools are disabled. Give concise advice only.\n")
+	case "full":
+		b.WriteString("Full mode: read and write system tools execute immediately. Double-check target/mapping/user IDs via list tools before modifying or deleting.\n")
+	default:
+		b.WriteString("Protected mode: read tools (sys_list_*) run immediately; write tools (sys_save_*, sys_delete_*, sys_toggle_*) generate an administrator approval card before taking effect.\n")
+	}
+	b.WriteString("Rules:\n")
+	b.WriteString("1. Always inspect existing resources with sys_list_* first when updating or deleting by name, so you pass the exact id.\n")
+	b.WriteString("2. Always fill `purpose` with a concise Chinese explanation of what the change does.\n")
+	b.WriteString("3. Never output or repeat raw passwords, private keys, or secrets in your reply.\n")
+	b.WriteString("4. Reply concisely in Chinese (unless the user writes in English).\n")
+	if genui {
+		b.WriteString("5. When listing multiple servers, mappings, or users, prefer a compact ```ui block (Card + Table/KeyValue) strictly following the DSL specification below.\n")
+		b.WriteString(aiGenUISystemPrompt)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+type gatewaySystemExecutor struct {
+	web       *Web
+	req       *http.Request
+	sessionID string
+	mode      string
+}
+
+var systemSecretKeys = map[string]bool{
+	"target_password":       true,
+	"target_private_key":    true,
+	"target_key_passphrase": true,
+	"relay_password":        true,
+	"password":              true,
+}
+
+func redactSystemArgs(args map[string]any) map[string]any {
+	clean := make(map[string]any, len(args))
+	for k, v := range args {
+		if systemSecretKeys[k] {
+			if s, ok := v.(string); ok && s != "" {
+				clean[k] = "[REDACTED]"
+				continue
+			}
+		}
+		clean[k] = v
+	}
+	return clean
+}
+
+func formatSystemCommandSummary(toolName string, args map[string]any) string {
+	b, _ := json.Marshal(redactSystemArgs(args))
+	return fmt.Sprintf("%s %s", toolName, string(b))
+}
+
+func (e *gatewaySystemExecutor) Execute(ctx context.Context, toolName string, args map[string]any) (string, AIToolTrace, *AIApproval, error) {
+	if !e.web.isAdmin(e.req) {
+		return "", AIToolTrace{}, nil, fail(403, "仅管理员可操作")
+	}
+	if e.mode == "chat" {
+		return "System tools are disabled in chat-only mode.", AIToolTrace{}, nil, fmt.Errorf("chat-only mode does not allow system operations")
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+
+	switch toolName {
+	case "sys_list_targets", "sys_list_mappings", "sys_list_users":
+		start := time.Now()
+		out, err := e.runSystemTool(ctx, toolName, args)
+		cmdLabel := formatSystemCommandSummary(toolName, args)
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: cmdLabel, Status: "error", Output: err.Error()}, nil, err
+		}
+		status := fmt.Sprintf("readonly · %dms", time.Since(start).Milliseconds())
+		return out, AIToolTrace{Name: toolName, Command: cmdLabel, Status: status, Output: out}, nil, nil
+
+	case "sys_save_target", "sys_delete_target",
+		"sys_save_mapping", "sys_toggle_mapping", "sys_delete_mapping",
+		"sys_save_user", "sys_delete_user":
+		cmdSummary := formatSystemCommandSummary(toolName, args)
+		purpose := strings.TrimSpace(strMapArg(args, "purpose"))
+		if purpose == "" {
+			purpose = defaultSystemToolPurpose(toolName, args)
+		}
+		if e.mode != "full" {
+			rawPayload, err := json.Marshal(args)
+			if err != nil {
+				return "", AIToolTrace{}, nil, err
+			}
+			encPayload, err := e.web.store.encryptAIKey("approval:"+e.sessionID, string(rawPayload))
+			if err != nil {
+				return "", AIToolTrace{}, nil, err
+			}
+			ap := &AIApproval{
+				Kind:       "write",
+				State:      "pending",
+				Title:      purpose,
+				Impact:     "系统配置变更：批准后将直接写入 SSH Gateway 配置并记录审计日志。",
+				ToolName:   toolName,
+				Command:    cmdSummary,
+				PayloadEnc: encPayload,
+			}
+			return "WAITING_FOR_USER_APPROVAL", AIToolTrace{}, ap, nil
+		}
+		start := time.Now()
+		out, err := e.runSystemTool(ctx, toolName, args)
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: cmdSummary, Status: "error", Output: err.Error(), Write: true}, nil, err
+		}
+		status := fmt.Sprintf("executed · %dms", time.Since(start).Milliseconds())
+		return out, AIToolTrace{Name: toolName, Command: cmdSummary, Status: status, Output: out, Write: true}, nil, nil
+
+	default:
+		return "", AIToolTrace{}, nil, fmt.Errorf("unknown system tool: %s", toolName)
+	}
+}
+
+func defaultSystemToolPurpose(toolName string, args map[string]any) string {
+	switch toolName {
+	case "sys_save_target":
+		if strMapArg(args, "id") != "" {
+			return "修改 SSH 主机配置"
+		}
+		return "新增 SSH 主机配置"
+	case "sys_delete_target":
+		return "删除 SSH 主机"
+	case "sys_save_mapping":
+		if strMapArg(args, "id") != "" {
+			return "修改端口映射"
+		}
+		return "新增端口映射"
+	case "sys_toggle_mapping":
+		if strMapArg(args, "action") == "stop" {
+			return "停止端口映射"
+		}
+		return "启动端口映射"
+	case "sys_delete_mapping":
+		return "删除端口映射"
+	case "sys_save_user":
+		if strMapArg(args, "id") != "" {
+			return "修改用户账号与权限"
+		}
+		return "新增用户账号"
+	case "sys_delete_user":
+		return "删除用户账号"
+	default:
+		return "执行系统操作"
+	}
+}
+
+func strMapArg(args map[string]any, key string) string {
+	if v, ok := args[key].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func intMapArg(args map[string]any, key string) (int, bool) {
+	v, exists := args[key]
+	if !exists || v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return int(i), true
+		}
+	}
+	return 0, false
+}
+
+func boolMapArg(args map[string]any, key string) (bool, bool) {
+	v, exists := args[key]
+	if !exists || v == nil {
+		return false, false
+	}
+	if b, ok := v.(bool); ok {
+		return b, true
+	}
+	return false, false
+}
+
+func strSliceMapArg(args map[string]any, key string) ([]string, bool) {
+	v, exists := args[key]
+	if !exists || v == nil {
+		return nil, false
+	}
+	raw, ok := v.([]any)
+	if !ok {
+		if ss, ok := v.([]string); ok {
+			return ss, true
+		}
+		return nil, false
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			s = strings.TrimSpace(s)
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out, true
+}
+
+func (e *gatewaySystemExecutor) runSystemTool(ctx context.Context, toolName string, args map[string]any) (string, error) {
+	if !e.web.isAdmin(e.req) {
+		return "", fail(403, "仅管理员可操作")
+	}
+	switch toolName {
+	case "sys_list_targets":
+		return e.toolListTargets(ctx, args)
+	case "sys_save_target":
+		return e.toolSaveTarget(ctx, args)
+	case "sys_delete_target":
+		return e.toolDeleteTarget(ctx, args)
+	case "sys_list_mappings":
+		return e.toolListMappings(ctx, args)
+	case "sys_save_mapping":
+		return e.toolSaveMapping(ctx, args)
+	case "sys_toggle_mapping":
+		return e.toolToggleMapping(ctx, args)
+	case "sys_delete_mapping":
+		return e.toolDeleteMapping(ctx, args)
+	case "sys_list_users":
+		return e.toolListUsers(ctx, args)
+	case "sys_save_user":
+		return e.toolSaveUser(ctx, args)
+	case "sys_delete_user":
+		return e.toolDeleteUser(ctx, args)
+	default:
+		return "", fmt.Errorf("unknown system tool: %s", toolName)
+	}
+}
+
+func (e *gatewaySystemExecutor) toolListTargets(ctx context.Context, args map[string]any) (string, error) {
+	items, err := e.web.store.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	q := strings.ToLower(strMapArg(args, "query"))
+	tagFilter := strMapArg(args, "tag")
+	type summary struct {
+		ID           string   `json:"id"`
+		Seq          int64    `json:"seq,omitempty"`
+		Name         string   `json:"name"`
+		Host         string   `json:"host"`
+		Port         int      `json:"port"`
+		User         string   `json:"user"`
+		AuthType     string   `json:"auth_type"`
+		Tags         []string `json:"tags,omitempty"`
+		Remark       string   `json:"remark,omitempty"`
+		Enabled      bool     `json:"enabled"`
+		JumpTargetID string   `json:"jump_target_id,omitempty"`
+		TunnelID     string   `json:"tunnel_id,omitempty"`
+		RelayUser    string   `json:"relay_user,omitempty"`
+	}
+	out := make([]summary, 0, len(items))
+	for _, t := range items {
+		if tagFilter != "" {
+			matched := false
+			for _, tg := range t.Tags {
+				if tg == tagFilter {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		if q != "" {
+			hay := strings.ToLower(strings.Join([]string{t.ID, t.Name, t.Host, t.User, t.Remark, strings.Join(t.Tags, " ")}, " "))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, summary{
+			ID:           t.ID,
+			Seq:          t.Seq,
+			Name:         t.Name,
+			Host:         t.Host,
+			Port:         t.Port,
+			User:         t.User,
+			AuthType:     t.AuthType,
+			Tags:         t.Tags,
+			Remark:       t.Remark,
+			Enabled:      t.Enabled,
+			JumpTargetID: t.JumpTargetID,
+			TunnelID:     t.TunnelID,
+			RelayUser:    t.RelayUser,
+		})
+	}
+	raw, _ := json.MarshalIndent(out, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolSaveTarget(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	var in PutInput
+	if id != "" {
+		existing, err := e.web.store.Get(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		in.Target = existing
+	} else {
+		in.Port = 22
+		in.AuthType = "password"
+		in.SourceMode = "private"
+		in.AllowedSources = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+		in.Enabled = true
+	}
+	if v := strMapArg(args, "name"); v != "" {
+		in.Name = v
+	}
+	if v := strMapArg(args, "host"); v != "" {
+		in.Host = v
+	}
+	if v, ok := intMapArg(args, "port"); ok {
+		in.Port = v
+	}
+	if v := strMapArg(args, "user"); v != "" {
+		in.User = v
+	}
+	if v := strMapArg(args, "auth_type"); v != "" {
+		in.AuthType = v
+	}
+	if v, ok := args["target_password"].(string); ok && v != "" {
+		in.TargetPassword = v
+	}
+	if v, ok := args["target_private_key"].(string); ok && v != "" {
+		in.TargetPrivateKey = v
+	}
+	if v, ok := args["target_key_passphrase"].(string); ok && v != "" {
+		in.TargetKeyPassphrase = v
+	}
+	if v := strMapArg(args, "relay_user"); v != "" {
+		in.RelayUser = v
+	}
+	if v, ok := args["relay_password"].(string); ok && v != "" {
+		in.RelayPassword = v
+	}
+	if tags, ok := strSliceMapArg(args, "tags"); ok {
+		in.Tags = tags
+	}
+	if _, exists := args["remark"]; exists {
+		in.Remark = strMapArg(args, "remark")
+	}
+	if enabled, ok := boolMapArg(args, "enabled"); ok {
+		in.Enabled = enabled
+	}
+	if _, exists := args["jump_target_id"]; exists {
+		in.JumpTargetID = strMapArg(args, "jump_target_id")
+	}
+	if _, exists := args["tunnel_id"]; exists {
+		in.TunnelID = strMapArg(args, "tunnel_id")
+	}
+
+	res, err := e.web.store.PutTarget(ctx, in)
+	if err != nil {
+		return "", err
+	}
+	saved, getErr := e.web.store.Get(ctx, res.ID)
+	if getErr != nil {
+		saved = in.Target
+		saved.ID = res.ID
+	}
+	action := "创建"
+	if id != "" {
+		action = "修改"
+	}
+	e.web.store.logEvent(res.ID, sourceIP(e.req), fmt.Sprintf("系统 AI %s SSH 主机：%s (%s:%d)", action, saved.Name, saved.Host, saved.Port))
+	resp := map[string]any{
+		"ok":      true,
+		"action":  action,
+		"id":      res.ID,
+		"name":    saved.Name,
+		"host":    saved.Host,
+		"port":    saved.Port,
+		"user":    saved.User,
+		"tags":    saved.Tags,
+		"enabled": saved.Enabled,
+	}
+	raw, _ := json.MarshalIndent(resp, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolDeleteTarget(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	if id == "" {
+		return "", fail(400, "缺少目标主机 ID")
+	}
+	existing, err := e.web.store.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if err := e.web.store.Delete(ctx, id); err != nil {
+		return "", err
+	}
+	e.web.store.logEvent(id, sourceIP(e.req), fmt.Sprintf("系统 AI 删除 SSH 主机：%s (%s)", existing.Name, id))
+	raw, _ := json.MarshalIndent(map[string]any{"ok": true, "deleted_id": id, "name": existing.Name}, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolListMappings(ctx context.Context, args map[string]any) (string, error) {
+	views, err := e.web.mappings.Views(ctx)
+	if err != nil {
+		return "", err
+	}
+	targetFilter := strMapArg(args, "target_id")
+	q := strings.ToLower(strMapArg(args, "query"))
+	out := make([]MappingView, 0, len(views))
+	for _, v := range views {
+		if targetFilter != "" && v.TargetID != targetFilter {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(fmt.Sprintf("%s %s %s %s %d %d", v.ID, v.Name, v.TargetID, v.ServiceHost, v.ServicePort, v.ListenPort))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, v)
+	}
+	raw, _ := json.MarshalIndent(out, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolSaveMapping(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	create := id == ""
+	var in Mapping
+	if !create {
+		rec, err := e.web.store.mapping(ctx, id)
+		if err != nil {
+			return "", fail(404, "映射不存在")
+		}
+		in = rec.Mapping
+	} else {
+		in.Direction = "local"
+		in.ServiceHost = "127.0.0.1"
+		in.Scope = "local"
+	}
+	if v := strMapArg(args, "target_id"); v != "" {
+		in.TargetID = v
+	}
+	if v := strMapArg(args, "name"); v != "" {
+		in.Name = v
+	}
+	if v := strMapArg(args, "direction"); v != "" {
+		in.Direction = v
+	}
+	if v := strMapArg(args, "service_host"); v != "" {
+		in.ServiceHost = v
+	}
+	if v, ok := intMapArg(args, "service_port"); ok {
+		in.ServicePort = v
+	}
+	if v, ok := intMapArg(args, "listen_port"); ok {
+		in.ListenPort = v
+	}
+	if v := strMapArg(args, "scope"); v != "" {
+		in.Scope = v
+	}
+	if v, ok := boolMapArg(args, "auto_start"); ok {
+		in.AutoStart = v
+	}
+	saved, err := e.web.mappings.Save(ctx, in, sourceIP(e.req), create)
+	if err != nil {
+		return "", err
+	}
+	e.web.store.logEvent(saved.TargetID, sourceIP(e.req), "系统 AI 保存端口映射："+saved.Name)
+	raw, _ := json.MarshalIndent(saved, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolToggleMapping(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	action := strMapArg(args, "action")
+	if id == "" || (action != "start" && action != "stop") {
+		return "", fail(400, "缺少有效的映射 ID 或操作类型(start/stop)")
+	}
+	rec, err := e.web.store.mapping(ctx, id)
+	if err != nil {
+		return "", fail(404, "映射不存在")
+	}
+	if action == "start" {
+		if err := e.web.mappings.Start(ctx, id, sourceIP(e.req)); err != nil {
+			return "", err
+		}
+		e.web.store.logEvent(rec.TargetID, sourceIP(e.req), "系统 AI 启动端口映射："+rec.Name)
+	} else {
+		e.web.mappings.Stop(id)
+		e.web.store.logEvent(rec.TargetID, sourceIP(e.req), "系统 AI 停止端口映射："+rec.Name)
+	}
+	raw, _ := json.MarshalIndent(map[string]any{"ok": true, "id": id, "name": rec.Name, "action": action}, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolDeleteMapping(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	if id == "" {
+		return "", fail(400, "缺少映射 ID")
+	}
+	if err := e.web.mappings.Delete(ctx, id); err != nil {
+		return "", err
+	}
+	e.web.store.logEvent("", sourceIP(e.req), "系统 AI 删除端口映射："+id)
+	raw, _ := json.MarshalIndent(map[string]any{"ok": true, "deleted_id": id}, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) listAccounts(ctx context.Context) ([]Account, error) {
+	rows, err := e.web.store.db.QueryContext(ctx,
+		`SELECT u.id,u.username,u.enabled,(SELECT json_group_array(target_id) FROM user_targets WHERE user_id=u.id),(SELECT json_group_array(tag) FROM user_tags WHERE user_id=u.id)
+		 FROM users u ORDER BY u.username, u.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]Account, 0)
+	for rows.Next() {
+		var item Account
+		var targets, tags string
+		if err := rows.Scan(&item.ID, &item.Username, &item.Enabled, &targets, &tags); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(targets), &item.TargetIDs)
+		_ = json.Unmarshal([]byte(tags), &item.Tags)
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (e *gatewaySystemExecutor) toolListUsers(ctx context.Context, args map[string]any) (string, error) {
+	items, err := e.listAccounts(ctx)
+	if err != nil {
+		return "", err
+	}
+	q := strings.ToLower(strMapArg(args, "query"))
+	out := make([]Account, 0, len(items))
+	for _, u := range items {
+		if q != "" && !strings.Contains(strings.ToLower(u.Username+" "+u.ID), q) {
+			continue
+		}
+		out = append(out, u)
+	}
+	raw, _ := json.MarshalIndent(out, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolSaveUser(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	var in accountInput
+	if id != "" {
+		items, err := e.listAccounts(ctx)
+		if err != nil {
+			return "", err
+		}
+		found := false
+		for _, u := range items {
+			if u.ID == id {
+				in.Username = u.Username
+				in.Enabled = u.Enabled
+				in.TargetIDs = u.TargetIDs
+				in.Tags = u.Tags
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", fail(404, "用户不存在")
+		}
+	} else {
+		in.Enabled = true
+	}
+	if v := strMapArg(args, "username"); v != "" {
+		in.Username = v
+	}
+	if v, ok := args["password"].(string); ok && v != "" {
+		in.Password = v
+	}
+	if v, ok := boolMapArg(args, "enabled"); ok {
+		in.Enabled = v
+	}
+	if v, ok := strSliceMapArg(args, "target_ids"); ok {
+		in.TargetIDs = v
+	}
+	if v, ok := strSliceMapArg(args, "tags"); ok {
+		in.Tags = v
+	}
+	savedID, err := e.web.store.saveAccount(ctx, id, in)
+	if err != nil {
+		return "", err
+	}
+	e.web.store.logEvent("", sourceIP(e.req), "系统 AI 保存帐号："+in.Username)
+	raw, _ := json.MarshalIndent(map[string]any{
+		"ok":         true,
+		"id":         savedID,
+		"username":   in.Username,
+		"enabled":    in.Enabled,
+		"target_ids": in.TargetIDs,
+		"tags":       in.Tags,
+	}, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolDeleteUser(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	if id == "" {
+		return "", fail(400, "缺少用户 ID")
+	}
+	result, err := e.web.store.db.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return "", fail(404, "用户不存在")
+	}
+	e.web.store.logEvent("", sourceIP(e.req), "系统 AI 删除帐号："+id)
+	raw, _ := json.MarshalIndent(map[string]any{"ok": true, "deleted_id": id}, "", "  ")
+	return string(raw), nil
+}

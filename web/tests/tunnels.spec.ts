@@ -108,7 +108,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/public/tunnels/install.ps1')
       await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableSSH')
       await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableVNC')
-      await expect(serviceGuide).toContainText(`Get-Service ssh-gateway-tunnel-${tunnelID}`)
+      await expect(serviceGuide).toContainText('Get-Service ssh-ai-agent')
       await installDialog.locator('[data-install-platform="linux"]').click()
       await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/public/tunnels/install.sh')
       await expect(serviceGuide).toContainText(`sudo systemctl start ssh-gateway-tunnel-${tunnelID}`)

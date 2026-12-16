@@ -27,7 +27,9 @@ const (
 
 type AISession struct {
 	ID             string `json:"id"`
+	Scope          string `json:"scope"`
 	TargetID       string `json:"target_id"`
+	TargetName     string `json:"target_name,omitempty"`
 	Title          string `json:"title"`
 	ModelID        string `json:"model_id"`
 	Thinking       string `json:"thinking"`
@@ -40,6 +42,17 @@ type AISession struct {
 	ContextSummary string `json:"-"`
 	CreatedAt      string `json:"created_at"`
 	UpdatedAt      string `json:"updated_at"`
+}
+
+func normalizeAIScope(scope string) (string, bool) {
+	switch strings.TrimSpace(scope) {
+	case "", "machine":
+		return "machine", true
+	case "system":
+		return "system", true
+	default:
+		return "", false
+	}
 }
 
 func aiBoolInt(v bool) int {
@@ -91,6 +104,14 @@ func normalizeAIThinking(level string) (string, bool) {
 
 func (web *Web) aiRoutes(mux *http.ServeMux) {
 	web.aiSettingsRoutes(mux)
+	mux.HandleFunc("GET /api/ai/sessions", web.protected(web.listAllAISessions))
+	mux.HandleFunc("POST /api/ai/sessions", web.protected(web.createUnifiedAISession))
+	mux.HandleFunc("PATCH /api/ai/sessions/{sessionId}", web.protected(web.updateUnifiedAISession))
+	mux.HandleFunc("DELETE /api/ai/sessions/{sessionId}", web.protected(web.deleteUnifiedAISession))
+	mux.HandleFunc("GET /api/ai/sessions/{sessionId}/messages", web.protected(web.listUnifiedAIMessages))
+	mux.HandleFunc("POST /api/ai/sessions/{sessionId}/messages", web.protected(web.sendUnifiedAIMessage))
+	mux.HandleFunc("POST /api/ai/sessions/{sessionId}/approvals/{messageId}", web.protected(web.decideUnifiedAIApproval))
+
 	mux.HandleFunc("GET /api/targets/{id}/ai/sessions", web.machineProtected(web.listAISessions))
 	mux.HandleFunc("POST /api/targets/{id}/ai/sessions", web.machineProtected(web.createAISession))
 	mux.HandleFunc("PATCH /api/targets/{id}/ai/sessions/{sessionId}", web.machineProtected(web.updateAISession))
@@ -104,12 +125,33 @@ func (s *Store) getAISession(ctx context.Context, sessionID, targetID, userID st
 	var item AISession
 	var genuiInt int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, target_id, title, model_id, thinking, mode, genui_enabled, input_tokens, output_tokens, total_tokens, context_tokens, context_summary, created_at, updated_at
+		`SELECT id, scope, target_id, title, model_id, thinking, mode, genui_enabled, input_tokens, output_tokens, total_tokens, context_tokens, context_summary, created_at, updated_at
 		 FROM ai_sessions WHERE id=? AND target_id=? AND user_id=?`,
 		sessionID, targetID, userID,
-	).Scan(&item.ID, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ContextTokens, &item.ContextSummary, &item.CreatedAt, &item.UpdatedAt)
+	).Scan(&item.ID, &item.Scope, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ContextTokens, &item.ContextSummary, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, fail(404, "AI 会话不存在")
+	}
+	if item.Scope == "" {
+		item.Scope = "machine"
+	}
+	item.GenUI = genuiInt != 0
+	return item, err
+}
+
+func (s *Store) getAISessionByID(ctx context.Context, sessionID, userID string) (AISession, error) {
+	var item AISession
+	var genuiInt int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, scope, target_id, title, model_id, thinking, mode, genui_enabled, input_tokens, output_tokens, total_tokens, context_tokens, context_summary, created_at, updated_at
+		 FROM ai_sessions WHERE id=? AND user_id=?`,
+		sessionID, userID,
+	).Scan(&item.ID, &item.Scope, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ContextTokens, &item.ContextSummary, &item.CreatedAt, &item.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return item, fail(404, "AI 会话不存在")
+	}
+	if item.Scope == "" {
+		item.Scope = "machine"
 	}
 	item.GenUI = genuiInt != 0
 	return item, err
@@ -144,6 +186,7 @@ func (s *Store) listAIMessagesForSession(ctx context.Context, sessionID string) 
 		if approvalJSON != "" {
 			var ap AIApproval
 			if err := json.Unmarshal([]byte(approvalJSON), &ap); err == nil && ap.Command != "" {
+				ap.PayloadEnc = ""
 				msg.Approval = &ap
 			}
 		}
@@ -195,11 +238,98 @@ func (s *Store) insertAIMessage(ctx context.Context, msg AIMessage) (AIMessage, 
 	return msg, nil
 }
 
+func (web *Web) authorizeAISession(r *http.Request, session AISession) error {
+	if session.Scope == "system" {
+		if !web.isAdmin(r) {
+			return fail(403, "仅管理员可操作")
+		}
+		return nil
+	}
+	if !web.canAccess(r, session.TargetID) {
+		return fail(403, "没有此机器的访问权限")
+	}
+	return nil
+}
+
+func (web *Web) listAllAISessions(w http.ResponseWriter, r *http.Request) {
+	userID := web.sessionID(r)
+	isAdmin := web.isAdmin(r)
+	scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope"))
+	targetFilter := strings.TrimSpace(r.URL.Query().Get("target_id"))
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+
+	rows, err := web.store.db.QueryContext(r.Context(),
+		`SELECT id, scope, target_id, title, model_id, thinking, mode, genui_enabled, input_tokens, output_tokens, total_tokens, context_tokens, created_at, updated_at
+		 FROM ai_sessions WHERE user_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 200`,
+		userID,
+	)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	rawItems := make([]AISession, 0)
+	for rows.Next() {
+		var item AISession
+		var genuiInt int
+		if err := rows.Scan(&item.ID, &item.Scope, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ContextTokens, &item.CreatedAt, &item.UpdatedAt); err != nil {
+			rows.Close()
+			machineFailure(w, err)
+			return
+		}
+		if item.Scope == "" {
+			item.Scope = "machine"
+		}
+		item.GenUI = genuiInt != 0
+		rawItems = append(rawItems, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		machineFailure(w, err)
+		return
+	}
+	rows.Close()
+
+	targetNames := map[string]string{}
+	if targets, err := web.store.List(r.Context()); err == nil {
+		for _, t := range targets {
+			targetNames[t.ID] = t.Name
+		}
+	}
+
+	items := make([]AISession, 0, len(rawItems))
+	for _, item := range rawItems {
+		if item.Scope == "system" {
+			if !isAdmin {
+				continue
+			}
+		} else {
+			if !web.canAccess(r, item.TargetID) {
+				continue
+			}
+			item.TargetName = targetNames[item.TargetID]
+		}
+		if scopeFilter != "" && item.Scope != scopeFilter {
+			continue
+		}
+		if targetFilter != "" && item.TargetID != targetFilter {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(item.Title + " " + item.TargetName)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		items = append(items, item)
+	}
+	jsonResponse(w, 200, map[string]any{"items": items})
+}
+
 func (web *Web) listAISessions(w http.ResponseWriter, r *http.Request) {
 	targetID := r.PathValue("id")
 	userID := web.sessionID(r)
 	rows, err := web.store.db.QueryContext(r.Context(),
-		`SELECT id, target_id, title, model_id, thinking, mode, genui_enabled, input_tokens, output_tokens, total_tokens, context_tokens, created_at, updated_at
+		`SELECT id, scope, target_id, title, model_id, thinking, mode, genui_enabled, input_tokens, output_tokens, total_tokens, context_tokens, created_at, updated_at
 		 FROM ai_sessions WHERE target_id=? AND user_id=? ORDER BY updated_at DESC, rowid DESC LIMIT 50`,
 		targetID, userID,
 	)
@@ -212,9 +342,12 @@ func (web *Web) listAISessions(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var item AISession
 		var genuiInt int
-		if err := rows.Scan(&item.ID, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ContextTokens, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.Scope, &item.TargetID, &item.Title, &item.ModelID, &item.Thinking, &item.Mode, &genuiInt, &item.InputTokens, &item.OutputTokens, &item.TotalTokens, &item.ContextTokens, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			machineFailure(w, err)
 			return
+		}
+		if item.Scope == "" {
+			item.Scope = "machine"
 		}
 		item.GenUI = genuiInt != 0
 		items = append(items, item)
@@ -227,6 +360,8 @@ func (web *Web) listAISessions(w http.ResponseWriter, r *http.Request) {
 }
 
 type aiSessionInput struct {
+	Scope    string `json:"scope"`
+	TargetID string `json:"target_id"`
 	Title    string `json:"title"`
 	ModelID  string `json:"model_id"`
 	Thinking string `json:"thinking"`
@@ -234,9 +369,7 @@ type aiSessionInput struct {
 	GenUI    *bool  `json:"genui,omitempty"`
 }
 
-func (web *Web) createAISession(w http.ResponseWriter, r *http.Request) {
-	targetID := r.PathValue("id")
-	userID := web.sessionID(r)
+func (web *Web) createUnifiedAISession(w http.ResponseWriter, r *http.Request) {
 	var in aiSessionInput
 	if r.Body != nil {
 		if err := decodeJSON(w, r, &in); err != nil {
@@ -244,6 +377,49 @@ func (web *Web) createAISession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	scope, ok := normalizeAIScope(in.Scope)
+	if !ok {
+		apiError(w, 400, "会话类型无效")
+		return
+	}
+	targetID := strings.TrimSpace(in.TargetID)
+	targetName := ""
+	if scope == "system" {
+		if !web.isAdmin(r) {
+			apiError(w, 403, "仅管理员可操作")
+			return
+		}
+		targetID = ""
+	} else {
+		if targetID == "" || !web.canAccess(r, targetID) {
+			apiError(w, 403, "没有此机器的访问权限")
+			return
+		}
+		if rec, err := web.store.Get(r.Context(), targetID); err == nil {
+			targetName = rec.Name
+		}
+	}
+	web.createAISessionWithInput(w, r, scope, targetID, targetName, in)
+}
+
+func (web *Web) createAISession(w http.ResponseWriter, r *http.Request) {
+	targetID := r.PathValue("id")
+	var in aiSessionInput
+	if r.Body != nil {
+		if err := decodeJSON(w, r, &in); err != nil {
+			apiError(w, 400, err.Error())
+			return
+		}
+	}
+	targetName := ""
+	if rec, err := web.store.Get(r.Context(), targetID); err == nil {
+		targetName = rec.Name
+	}
+	web.createAISessionWithInput(w, r, "machine", targetID, targetName, in)
+}
+
+func (web *Web) createAISessionWithInput(w http.ResponseWriter, r *http.Request, scope, targetID, targetName string, in aiSessionInput) {
+	userID := web.sessionID(r)
 	mode, ok := normalizeAIMode(in.Mode)
 	if !ok {
 		apiError(w, 400, "执行模式无效")
@@ -256,7 +432,11 @@ func (web *Web) createAISession(w http.ResponseWriter, r *http.Request) {
 	}
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
-		title = "新会话"
+		if scope == "system" {
+			title = "系统助手"
+		} else {
+			title = "新会话"
+		}
 	}
 	if !utf8.ValidString(title) || len(utf16.Encode([]rune(title))) > 48 {
 		apiError(w, 400, "会话标题需为 48 字以内的有效文本")
@@ -274,26 +454,43 @@ func (web *Web) createAISession(w http.ResponseWriter, r *http.Request) {
 		genui = *in.GenUI
 	}
 	item := AISession{
-		ID:        uuid.NewString(),
-		TargetID:  targetID,
-		Title:     title,
-		ModelID:   modelID,
-		Thinking:  thinking,
-		Mode:      mode,
-		GenUI:     genui,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:         uuid.NewString(),
+		Scope:      scope,
+		TargetID:   targetID,
+		TargetName: targetName,
+		Title:      title,
+		ModelID:    modelID,
+		Thinking:   thinking,
+		Mode:       mode,
+		GenUI:      genui,
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	_, err := web.store.db.ExecContext(r.Context(),
-		`INSERT INTO ai_sessions(id, target_id, user_id, title, model_id, thinking, mode, genui_enabled, created_at, updated_at)
-		 VALUES(?,?,?,?,?,?,?,?,?,?)`,
-		item.ID, item.TargetID, userID, item.Title, item.ModelID, item.Thinking, item.Mode, aiBoolInt(item.GenUI), item.CreatedAt, item.UpdatedAt,
+		`INSERT INTO ai_sessions(id, scope, target_id, user_id, title, model_id, thinking, mode, genui_enabled, created_at, updated_at)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		item.ID, item.Scope, item.TargetID, userID, item.Title, item.ModelID, item.Thinking, item.Mode, aiBoolInt(item.GenUI), item.CreatedAt, item.UpdatedAt,
 	)
 	if err != nil {
 		machineFailure(w, err)
 		return
 	}
 	jsonResponse(w, 200, item)
+}
+
+func (web *Web) updateUnifiedAISession(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	current, err := web.store.getAISessionByID(r.Context(), sessionID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	if err := web.authorizeAISession(r, current); err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.updateAISessionCore(w, r, current, userID)
 }
 
 func (web *Web) updateAISession(w http.ResponseWriter, r *http.Request) {
@@ -305,6 +502,10 @@ func (web *Web) updateAISession(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, err)
 		return
 	}
+	web.updateAISessionCore(w, r, current, userID)
+}
+
+func (web *Web) updateAISessionCore(w http.ResponseWriter, r *http.Request, current AISession, userID string) {
 	var in aiSessionInput
 	if err := decodeJSON(w, r, &in); err != nil {
 		apiError(w, 400, err.Error())
@@ -341,15 +542,43 @@ func (web *Web) updateAISession(w http.ResponseWriter, r *http.Request) {
 		current.GenUI = *in.GenUI
 	}
 	current.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	_, err = web.store.db.ExecContext(r.Context(),
-		`UPDATE ai_sessions SET title=?, model_id=?, thinking=?, mode=?, genui_enabled=?, updated_at=? WHERE id=? AND target_id=? AND user_id=?`,
-		current.Title, current.ModelID, current.Thinking, current.Mode, aiBoolInt(current.GenUI), current.UpdatedAt, current.ID, targetID, userID,
+	_, err := web.store.db.ExecContext(r.Context(),
+		`UPDATE ai_sessions SET title=?, model_id=?, thinking=?, mode=?, genui_enabled=?, updated_at=? WHERE id=? AND user_id=?`,
+		current.Title, current.ModelID, current.Thinking, current.Mode, aiBoolInt(current.GenUI), current.UpdatedAt, current.ID, userID,
 	)
 	if err != nil {
 		machineFailure(w, err)
 		return
 	}
 	jsonResponse(w, 200, current)
+}
+
+func (web *Web) deleteUnifiedAISession(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	current, err := web.store.getAISessionByID(r.Context(), sessionID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	if err := web.authorizeAISession(r, current); err != nil {
+		machineFailure(w, err)
+		return
+	}
+	result, err := web.store.db.ExecContext(r.Context(),
+		`DELETE FROM ai_sessions WHERE id=? AND user_id=?`,
+		sessionID, userID,
+	)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	n, _ := result.RowsAffected()
+	if n == 0 {
+		apiError(w, 404, "AI 会话不存在")
+		return
+	}
+	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 
 func (web *Web) deleteAISession(w http.ResponseWriter, r *http.Request) {
@@ -370,6 +599,31 @@ func (web *Web) deleteAISession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, 200, map[string]bool{"ok": true})
+}
+
+func (web *Web) listUnifiedAIMessages(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISessionByID(r.Context(), sessionID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	if err := web.authorizeAISession(r, session); err != nil {
+		machineFailure(w, err)
+		return
+	}
+	if session.Scope == "machine" && session.TargetID != "" {
+		if rec, err := web.store.Get(r.Context(), session.TargetID); err == nil {
+			session.TargetName = rec.Name
+		}
+	}
+	messages, err := web.store.listAIMessagesForSession(r.Context(), session.ID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]any{"session": session, "items": messages})
 }
 
 func (web *Web) listAIMessages(w http.ResponseWriter, r *http.Request) {
@@ -1086,13 +1340,22 @@ const aiGenUISystemPrompt = `
 This chat renders ` + "```ui" + ` fenced blocks as live interactive cards. Use ` + "```ui" + ` when structured visualization or interactive controls make the answer clearer (health summaries, metrics, tables, charts, security findings, remediation plans, parameter calculators, or clickable follow-ups/terminal commands). Keep simple short answers in plain text.
 Open with one brief plain-text sentence before a ` + "```ui" + ` block, wrap each UI in one Card(...), and ground all numbers/status in actual tool output (never fabricate metrics or embed secrets).
 
-DSL syntax: one statement per line. ` + "`$x = 10`" + ` declares reactive local state; ` + "`name = expr`" + ` binds a value; ` + "`f = (a, b) => expr`" + ` defines a helper; bare expressions render. JS expressions (` + "`?: ?? ?. ...spread`" + `, array/string methods, ` + "`Math.*`" + `, ` + "`round(x, d)`" + `, ` + "`fmt(x, d)`" + `, ` + "`sum(list)`" + `) are supported; no ` + "`if`" + `, ` + "`for`" + `, or reassignment. Named arguments go last, e.g. ` + "`Slider($n, 1, 100, label: \"Workers\")`" + `.
+DSL syntax: function-call expressions only (NEVER YAML or indented blocks like ` + "`Card\\n  Title: ...`" + `). One statement per line; quote all strings with double quotes and wrap children/rows in ` + "`[...]`" + `. ` + "`$x = 10`" + ` declares reactive local state; ` + "`name = expr`" + ` binds a value; ` + "`f = (a, b) => expr`" + ` defines a helper; bare expressions render. JS expressions (` + "`?: ?? ?. ...spread`" + `, array/string methods, ` + "`Math.*`" + `, ` + "`round(x, d)`" + `, ` + "`fmt(x, d)`" + `, ` + "`sum(list)`" + `) are supported; no ` + "`if`" + `, ` + "`for`" + `, or reassignment. Named arguments go last, e.g. ` + "`Slider($n, 1, 100, label: \"Workers\")`" + `.
 Components (tone: neutral|good|warn|bad|info):
 - Layout: Card(title, children) · Row(children) · Stack(children) · Grid(children, columns?) · Tabs(labels, children) · Details(title, children, open?) · Divider()
 - Content: Text(text, tone?) · Callout(text, tone?, title?) · Metric(label, value, note?, tone?) · Badge(text, tone?) · KeyValue(pairs) · List(items)
 - Data: Table(columns, rows) · Chart(type: "bar"|"line"|"area"|"pie", labels, series, unit?, stacked?) · Sparkline(values, tone?) · Progress(value, max?, label?, tone?) · Gauge(value, min?, max?, label?, tone?) · SegmentedBar(parts, unit?) · Steps(items) · Timeline(items) · Code(code, language?) · Logs(output, command?, exit?) · Findings(items, title?) · Status(items) · Plan(steps, submit?)
 - Inputs: Slider($v, min, max, step?, label?) · Toggle($v, label) · Choice($v, options, label?) · Select($v, options, label?) · Checklist($v, options, label?) · Input($v, label?, placeholder?) · TextArea($v, label?, placeholder?) · Button(label, action?, variant: "primary"|"secondary"|"destructive"?) · Form(children, submit?) · FollowUps(prompts)
-Actions: Send(text) · FillTerminal(command) · Set($state, value) · Copy(text) — an array runs in order. FillTerminal(command) fills the WebSSH terminal input for user review without auto-executing.`
+Actions: Send(text) · FillTerminal(command) · Set($state, value) · Copy(text) — an array runs in order. FillTerminal(command) fills the WebSSH terminal input for user review without auto-executing.
+Example:
+` + "```ui" + `
+Card("SSH Hosts (2)", [
+  Table(["Name", "Address", "Status"], [
+    ["web-1", "10.0.0.1:22", Badge("Enabled", tone: "good")],
+    ["db-1", "10.0.0.2:22", Badge("Disabled", tone: "warn")]
+  ])
+])
+` + "```" + ``
 
 func buildMachineSystemPrompt(target Target, mode string, genui bool) string {
 	var b strings.Builder
@@ -1183,6 +1446,21 @@ func (web *Web) compactSessionHistory(ctx context.Context, piPath string, model 
 	return source
 }
 
+func (web *Web) sendUnifiedAIMessage(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISessionByID(r.Context(), sessionID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	if err := web.authorizeAISession(r, session); err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.sendAIMessageCore(w, r, session, userID)
+}
+
 func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 	targetID := r.PathValue("id")
 	sessionID := r.PathValue("sessionId")
@@ -1193,6 +1471,11 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, err)
 		return
 	}
+	web.sendAIMessageCore(w, r, session, userID)
+}
+
+func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, session AISession, userID string) {
+	targetID := session.TargetID
 	var in aiSendMessageInput
 	if err := decodeLargeAIJSON(w, r, &in); err != nil {
 		apiError(w, 400, err.Error())
@@ -1251,7 +1534,7 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 自动使用首条问题更新默认标题
-	if session.Title == "新会话" || session.Title == "New chat" {
+	if session.Title == "新会话" || session.Title == "系统助手" || session.Title == "New chat" || session.Title == "System Assistant" {
 		firstLine := strings.TrimSpace(strings.Split(content, "\n")[0])
 		runes := []rune(firstLine)
 		if len(runes) > 22 {
@@ -1263,8 +1546,8 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	session.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	_, _ = web.store.db.ExecContext(r.Context(),
-		`UPDATE ai_sessions SET title=?, model_id=?, thinking=?, mode=?, genui_enabled=?, updated_at=? WHERE id=? AND target_id=? AND user_id=?`,
-		session.Title, session.ModelID, session.Thinking, session.Mode, aiBoolInt(session.GenUI), session.UpdatedAt, session.ID, targetID, userID,
+		`UPDATE ai_sessions SET title=?, model_id=?, thinking=?, mode=?, genui_enabled=?, updated_at=? WHERE id=? AND user_id=?`,
+		session.Title, session.ModelID, session.Thinking, session.Mode, aiBoolInt(session.GenUI), session.UpdatedAt, session.ID, userID,
 	)
 
 	displayUserContent := content
@@ -1326,20 +1609,38 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetRecord, err := web.store.Get(r.Context(), targetID)
-	if err != nil {
-		machineFailure(w, err)
-		return
-	}
-
-	var executor aiToolExecutor
-	if session.Mode != "chat" {
-		executor = &gatewayRemoteExecutor{
-			web:      web,
-			req:      r,
-			targetID: targetID,
-			mode:     session.Mode,
-			denyList: cfg.DenyList,
+	var (
+		systemPrompt string
+		toolScope    string
+		executor     aiToolExecutor
+	)
+	if session.Scope == "system" {
+		toolScope = "system"
+		systemPrompt = buildSystemAISystemPrompt(session.Mode, session.GenUI)
+		if session.Mode != "chat" {
+			executor = &gatewaySystemExecutor{
+				web:       web,
+				req:       r,
+				sessionID: session.ID,
+				mode:      session.Mode,
+			}
+		}
+	} else {
+		targetRecord, err := web.store.Get(r.Context(), targetID)
+		if err != nil {
+			machineFailure(w, err)
+			return
+		}
+		session.TargetName = targetRecord.Name
+		systemPrompt = buildMachineSystemPrompt(targetRecord, session.Mode, session.GenUI)
+		if session.Mode != "chat" {
+			executor = &gatewayRemoteExecutor{
+				web:      web,
+				req:      r,
+				targetID: targetID,
+				mode:     session.Mode,
+				denyList: cfg.DenyList,
+			}
 		}
 	}
 
@@ -1382,7 +1683,8 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 		PiPath:       cfg.PiPath,
 		Model:        resolvedModel,
 		Thinking:     effectiveThinking,
-		SystemPrompt: buildMachineSystemPrompt(targetRecord, session.Mode, session.GenUI),
+		ToolScope:    toolScope,
+		SystemPrompt: systemPrompt,
 		History:      history,
 		UserPrompt:   promptForModel,
 		Images:       images,
@@ -1450,6 +1752,11 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, err)
 		return
 	}
+	if assistantMsg.Approval != nil {
+		cp := *assistantMsg.Approval
+		cp.PayloadEnc = ""
+		assistantMsg.Approval = &cp
+	}
 	if result.Usage.TotalTokens > 0 || result.Usage.InputTokens > 0 || result.Usage.OutputTokens > 0 {
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		ctxTokens := result.Usage.ContextTokens
@@ -1457,8 +1764,8 @@ func (web *Web) sendAIMessage(w http.ResponseWriter, r *http.Request) {
 			ctxTokens = result.Usage.TotalTokens
 		}
 		if _, uerr := web.store.db.ExecContext(r.Context(),
-			`UPDATE ai_sessions SET input_tokens=input_tokens+?, output_tokens=output_tokens+?, total_tokens=total_tokens+?, context_tokens=CASE WHEN ?>0 THEN ? ELSE context_tokens END, updated_at=? WHERE id=? AND target_id=? AND user_id=?`,
-			result.Usage.InputTokens, result.Usage.OutputTokens, result.Usage.TotalTokens, ctxTokens, ctxTokens, now, session.ID, targetID, userID,
+			`UPDATE ai_sessions SET input_tokens=input_tokens+?, output_tokens=output_tokens+?, total_tokens=total_tokens+?, context_tokens=CASE WHEN ?>0 THEN ? ELSE context_tokens END, updated_at=? WHERE id=? AND user_id=?`,
+			result.Usage.InputTokens, result.Usage.OutputTokens, result.Usage.TotalTokens, ctxTokens, ctxTokens, now, session.ID, userID,
 		); uerr == nil {
 			session.InputTokens += result.Usage.InputTokens
 			session.OutputTokens += result.Usage.OutputTokens
@@ -1487,6 +1794,22 @@ type aiApprovalDecisionInput struct {
 	Decision string `json:"decision"` // "approve" | "reject"
 }
 
+func (web *Web) decideUnifiedAIApproval(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	messageID := r.PathValue("messageId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISessionByID(r.Context(), sessionID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	if err := web.authorizeAISession(r, session); err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.decideAIApprovalCore(w, r, session, messageID)
+}
+
 func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 	targetID := r.PathValue("id")
 	sessionID := r.PathValue("sessionId")
@@ -1498,6 +1821,11 @@ func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, err)
 		return
 	}
+	web.decideAIApprovalCore(w, r, session, messageID)
+}
+
+func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, session AISession, messageID string) {
+	targetID := session.TargetID
 	var in aiApprovalDecisionInput
 	if err := decodeJSON(w, r, &in); err != nil {
 		apiError(w, 400, err.Error())
@@ -1509,7 +1837,7 @@ func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var approvalJSON string
-	err = web.store.db.QueryRowContext(r.Context(),
+	err := web.store.db.QueryRowContext(r.Context(),
 		`SELECT approval_json FROM ai_messages WHERE id=? AND session_id=?`,
 		messageID, session.ID,
 	).Scan(&approvalJSON)
@@ -1535,13 +1863,71 @@ func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 	if in.Decision == "reject" {
 		ap.State = "rejected"
 		ap.DecidedAt = now
+		ap.PayloadEnc = ""
 		updatedJSON, _ := json.Marshal(ap)
 		_, _ = web.store.db.ExecContext(r.Context(), `UPDATE ai_messages SET approval_json=? WHERE id=? AND session_id=?`, string(updatedJSON), messageID, session.ID)
 		web.store.logEvent(targetID, sourceIP(r), "拒绝 AI 建议操作："+truncateAudit(ap.Command))
+		cancelText := "已取消该操作，不会对目标机器进行任何修改。"
+		if session.Scope == "system" {
+			cancelText = "已取消该系统配置操作，未做任何修改。"
+		}
 		followMsg, err := web.store.insertAIMessage(r.Context(), AIMessage{
 			SessionID: session.ID,
 			Role:      "assistant",
-			Content:   "已取消该操作，不会对目标机器进行任何修改。",
+			Content:   cancelText,
+		})
+		if err != nil {
+			machineFailure(w, err)
+			return
+		}
+		jsonResponse(w, 200, map[string]any{"approval": ap, "followup": followMsg})
+		return
+	}
+
+	if session.Scope == "system" {
+		if !web.isAdmin(r) {
+			apiError(w, 403, "仅管理员可操作")
+			return
+		}
+		if ap.PayloadEnc == "" {
+			apiError(w, 400, "审批记录缺少可执行参数")
+			return
+		}
+		plainPayload, err := web.store.decryptAIKey("approval:"+session.ID, ap.PayloadEnc)
+		if err != nil {
+			machineFailure(w, err)
+			return
+		}
+		var args map[string]any
+		if err := json.Unmarshal([]byte(plainPayload), &args); err != nil {
+			apiError(w, 400, "审批参数解析失败")
+			return
+		}
+		sysExec := &gatewaySystemExecutor{web: web, req: r, sessionID: session.ID, mode: "full"}
+		start := time.Now()
+		out, execErr := sysExec.runSystemTool(r.Context(), ap.ToolName, args)
+		if execErr != nil {
+			machineFailure(w, execErr)
+			return
+		}
+		ap.State = "approved"
+		ap.DecidedAt = now
+		ap.Output = out
+		ap.PayloadEnc = ""
+		updatedJSON, _ := json.Marshal(ap)
+		_, _ = web.store.db.ExecContext(r.Context(), `UPDATE ai_messages SET approval_json=? WHERE id=? AND session_id=?`, string(updatedJSON), messageID, session.ID)
+		trace := AIToolTrace{
+			Name:    ap.ToolName,
+			Command: ap.Command,
+			Status:  fmt.Sprintf("approved · %dms", time.Since(start).Milliseconds()),
+			Output:  out,
+			Write:   true,
+		}
+		followMsg, err := web.store.insertAIMessage(r.Context(), AIMessage{
+			SessionID: session.ID,
+			Role:      "assistant",
+			Content:   "已按你的批准完成系统配置操作，结果见上方工具详情。",
+			Tools:     []AIToolTrace{trace},
 		})
 		if err != nil {
 			machineFailure(w, err)
