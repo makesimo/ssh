@@ -1,0 +1,1 @@
+import{n as e,t}from"./typescript-DEZZox3d.js";export{t as conf,e as language};

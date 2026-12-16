@@ -58,6 +58,7 @@ export interface AIToolTrace {
   output: string
   write?: boolean
   redacted?: boolean
+  image?: AIImage
 }
 
 export interface AIBlock {

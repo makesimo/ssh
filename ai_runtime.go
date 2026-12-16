@@ -81,12 +81,13 @@ func validateAIImages(inputs []AIImage) ([]AIImage, error) {
 }
 
 type AIToolTrace struct {
-	Name     string `json:"name"`
-	Command  string `json:"command"`
-	Status   string `json:"status"`
-	Output   string `json:"output"`
-	Write    bool   `json:"write,omitempty"`
-	Redacted bool   `json:"redacted,omitempty"`
+	Name     string   `json:"name"`
+	Command  string   `json:"command"`
+	Status   string   `json:"status"`
+	Output   string   `json:"output"`
+	Write    bool     `json:"write,omitempty"`
+	Redacted bool     `json:"redacted,omitempty"`
+	Image    *AIImage `json:"image,omitempty"`
 }
 
 type AIBlock struct {
@@ -1019,6 +1020,61 @@ func openAIToolDefinitions() []map[string]any {
 				},
 			},
 		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "remote_screenshot",
+				"description": "Capture a live desktop screenshot via VNC from the current or another authorized machine (read-only). Requires VNC to be enabled on the target.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"purpose":   map[string]any{"type": "string", "description": "Short Chinese explanation of why the screenshot is needed"},
+						"target_id": map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "remote_record_gif",
+				"description": "Record a short animated GIF (1-15s, 1-6 FPS) of the remote desktop via VNC (read-only) to observe dynamic changes or progress.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"duration_sec": map[string]any{"type": "integer", "description": "Recording duration in seconds (1-15, default 5)"},
+						"fps":          map[string]any{"type": "integer", "description": "Frames per second (1-6, default 3)"},
+						"purpose":      map[string]any{"type": "string", "description": "Short Chinese explanation of why the recording is needed"},
+						"target_id":    map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "remote_desktop_action",
+				"description": "Perform or propose a GUI action (click, move, scroll, type text, or key combo) on a VNC-enabled remote desktop. Modifying operation: asks user approval in readonly/ask modes.",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"action":     map[string]any{"type": "string", "enum": []string{"click", "move", "scroll", "type", "key"}, "description": "Desktop action type"},
+						"x":          map[string]any{"type": "integer", "description": "X coordinate in pixels (for click/move/scroll)"},
+						"y":          map[string]any{"type": "integer", "description": "Y coordinate in pixels (for click/move/scroll)"},
+						"button":     map[string]any{"type": "string", "enum": []string{"left", "right", "middle"}, "description": "Mouse button for click (default left)"},
+						"double":     map[string]any{"type": "boolean", "description": "Double-click when true"},
+						"delta":      map[string]any{"type": "integer", "description": "Scroll ticks (+up, -down)"},
+						"text":       map[string]any{"type": "string", "description": "Text to type when action is type"},
+						"keys":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Key names for key combo, e.g. [\"ctrl\",\"s\"] or [\"enter\"]"},
+						"ref_width":  map[string]any{"type": "integer", "description": "Screenshot width used to pick x/y (for auto scaling)"},
+						"ref_height": map[string]any{"type": "integer", "description": "Screenshot height used to pick x/y (for auto scaling)"},
+						"purpose":    map[string]any{"type": "string", "description": "Short Chinese explanation shown on the approval card"},
+						"target_id":  map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
+					},
+					"required": []string{"action"},
+				},
+			},
+		},
 	}
 }
 
@@ -1261,6 +1317,7 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 		messages = append(messages, assistantMsg)
 
 		stopForApproval := false
+		var pendingToolImages []AIImage
 		for _, tc := range toolCalls {
 			args := map[string]any{}
 			_ = json.Unmarshal([]byte(tc.Function.Arguments), &args)
@@ -1270,6 +1327,9 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 				appendToolBlock(&blocks, trace)
 				if req.OnTool != nil {
 					req.OnTool(trace)
+				}
+				if trace.Image != nil && trace.Image.Data != "" {
+					pendingToolImages = append(pendingToolImages, *trace.Image)
 				}
 			}
 			if pending != nil && approval == nil {
@@ -1284,6 +1344,17 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 				"tool_call_id": tc.ID,
 				"content":      out,
 			})
+		}
+		if len(pendingToolImages) > 0 && !stopForApproval {
+			parts := make([]map[string]any, 0, len(pendingToolImages)+1)
+			parts = append(parts, map[string]any{"type": "text", "text": "[Desktop screenshot(s) captured by tool]"})
+			for _, img := range pendingToolImages {
+				parts = append(parts, map[string]any{
+					"type":      "image_url",
+					"image_url": map[string]any{"url": fmt.Sprintf("data:%s;base64,%s", img.MimeType, img.Data)},
+				})
+			}
+			messages = append(messages, map[string]any{"role": "user", "content": parts})
 		}
 		if stopForApproval {
 			if msgText != "" {
@@ -1361,6 +1432,21 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 			"name":         "machine_note_write",
 			"description":  "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note (mode: replace or append), keeping it concise and strictly fact-only without troubleshooting steps, command logs, or process narration.",
 			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"content": map[string]any{"type": "string"}, "mode": map[string]any{"type": "string", "enum": []string{"replace", "append"}}, "target_id": map[string]any{"type": "string"}}, "required": []string{"content"}},
+		},
+		{
+			"name":         "remote_screenshot",
+			"description":  "Capture a live desktop screenshot via VNC from the current or another authorized machine (read-only).",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"purpose": map[string]any{"type": "string"}, "target_id": map[string]any{"type": "string"}}},
+		},
+		{
+			"name":         "remote_record_gif",
+			"description":  "Record a short animated GIF (1-15s, 1-6 FPS) of the remote desktop via VNC (read-only).",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"duration_sec": map[string]any{"type": "integer"}, "fps": map[string]any{"type": "integer"}, "purpose": map[string]any{"type": "string"}, "target_id": map[string]any{"type": "string"}}},
+		},
+		{
+			"name":         "remote_desktop_action",
+			"description":  "Perform or propose a GUI action (click, move, scroll, type, or key combo) on a VNC-enabled remote desktop.",
+			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"click", "move", "scroll", "type", "key"}}, "x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"}, "button": map[string]any{"type": "string"}, "double": map[string]any{"type": "boolean"}, "delta": map[string]any{"type": "integer"}, "text": map[string]any{"type": "string"}, "keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "ref_width": map[string]any{"type": "integer"}, "ref_height": map[string]any{"type": "integer"}, "purpose": map[string]any{"type": "string"}, "target_id": map[string]any{"type": "string"}}, "required": []string{"action"}},
 		},
 	}
 
@@ -1475,10 +1561,24 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 			if execErr != nil {
 				out = "Error: " + execErr.Error()
 			}
+			var toolContent any = out
+			if trace.Image != nil && trace.Image.Data != "" {
+				toolContent = []map[string]any{
+					{"type": "text", "text": out},
+					{
+						"type": "image",
+						"source": map[string]any{
+							"type":       "base64",
+							"media_type": trace.Image.MimeType,
+							"data":       trace.Image.Data,
+						},
+					},
+				}
+			}
 			results = append(results, map[string]any{
 				"type":        "tool_result",
 				"tool_use_id": tu.ID,
-				"content":     out,
+				"content":     toolContent,
 			})
 		}
 		messages = append(messages, map[string]any{"role": "user", "content": results})
@@ -1553,6 +1653,21 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 			"name":        "machine_note_write",
 			"description": "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note (mode: replace or append), keeping it concise and strictly fact-only without troubleshooting steps, command logs, or process narration.",
 			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"content": map[string]any{"type": "STRING"}, "mode": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"content"}},
+		},
+		{
+			"name":        "remote_screenshot",
+			"description": "Capture a live desktop screenshot via VNC from the current or another authorized machine (read-only).",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"purpose": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}},
+		},
+		{
+			"name":        "remote_record_gif",
+			"description": "Record a short animated GIF (1-15s, 1-6 FPS) of the remote desktop via VNC (read-only).",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"duration_sec": map[string]any{"type": "INTEGER"}, "fps": map[string]any{"type": "INTEGER"}, "purpose": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}},
+		},
+		{
+			"name":        "remote_desktop_action",
+			"description": "Perform or propose a GUI action (click, move, scroll, type, or key combo) on a VNC-enabled remote desktop.",
+			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"action": map[string]any{"type": "STRING"}, "x": map[string]any{"type": "INTEGER"}, "y": map[string]any{"type": "INTEGER"}, "button": map[string]any{"type": "STRING"}, "double": map[string]any{"type": "BOOLEAN"}, "delta": map[string]any{"type": "INTEGER"}, "text": map[string]any{"type": "STRING"}, "keys": map[string]any{"type": "ARRAY", "items": map[string]any{"type": "STRING"}}, "ref_width": map[string]any{"type": "INTEGER"}, "ref_height": map[string]any{"type": "INTEGER"}, "purpose": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"action"}},
 		},
 	}
 
@@ -1663,6 +1778,14 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 					"response": map[string]any{"output": out},
 				},
 			})
+			if trace.Image != nil && trace.Image.Data != "" {
+				fnRespParts = append(fnRespParts, map[string]any{
+					"inlineData": map[string]any{
+						"mimeType": trace.Image.MimeType,
+						"data":     trace.Image.Data,
+					},
+				})
+			}
 		}
 		contents = append(contents, map[string]any{"role": "user", "parts": fnRespParts})
 		if stopForApproval {

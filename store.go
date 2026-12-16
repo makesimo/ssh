@@ -44,6 +44,10 @@ type Target struct {
 	AllowedSources  []string      `json:"allowed_sources"`
 	SourceMode      string        `json:"source_mode"`
 	Enabled          bool          `json:"enabled"`
+	VNCEnabled       bool          `json:"vnc_enabled,omitempty"`
+	VNCHost          string        `json:"vnc_host,omitempty"`
+	VNCPort          int           `json:"vnc_port,omitempty"`
+	HasVNCPassword   bool          `json:"has_vnc_password,omitempty"`
 	RootPasswordMode string        `json:"root_password_mode,omitempty"`
 	HasRootPassword  bool          `json:"has_root_password,omitempty"`
 	Revision         int64         `json:"revision"`
@@ -60,6 +64,8 @@ type PutInput struct {
 	TargetPrivateKey    string             `json:"target_private_key"`
 	TargetKeyPassphrase string             `json:"target_key_passphrase"`
 	RootPassword        string             `json:"root_password,omitempty"`
+	VNCPassword         string             `json:"vnc_password,omitempty"`
+	ClearVNCPassword    bool               `json:"clear_vnc_password,omitempty"`
 	RelayPassword       string             `json:"relay_password"`
 }
 
@@ -190,6 +196,9 @@ CREATE TRIGGER IF NOT EXISTS delete_target_mappings AFTER DELETE ON targets
 CREATE TABLE IF NOT EXISTS relay_passwords (target_id TEXT PRIMARY KEY, passwords TEXT NOT NULL);
 CREATE TRIGGER IF NOT EXISTS delete_target_relay_passwords AFTER DELETE ON targets
  BEGIN DELETE FROM relay_passwords WHERE target_id=OLD.id; END;
+CREATE TABLE IF NOT EXISTS vnc_passwords (target_id TEXT PRIMARY KEY, password BLOB NOT NULL);
+CREATE TRIGGER IF NOT EXISTS delete_target_vnc_passwords AFTER DELETE ON targets
+ BEGIN DELETE FROM vnc_passwords WHERE target_id=OLD.id; END;
 CREATE TABLE IF NOT EXISTS global_ips (ip TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS shortcuts (
@@ -306,6 +315,12 @@ func validate(t Target) error {
 	if t.Port < 1 || t.Port > 65535 {
 		return fmt.Errorf("端口必须在 1～65535 之间")
 	}
+	if t.VNCHost != "" && strings.ContainsAny(t.VNCHost, " \t\r\n/[]") {
+		return fmt.Errorf("VNC 主机应为 IP 或域名，不含端口")
+	}
+	if t.VNCPort < 0 || t.VNCPort > 65535 {
+		return fmt.Errorf("VNC 端口必须在 1～65535 之间")
+	}
 	if t.HostFingerprint != "" {
 		fp, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(t.HostFingerprint, "SHA256:"))
 		if !strings.HasPrefix(t.HostFingerprint, "SHA256:") || err != nil || len(fp) != 32 {
@@ -343,6 +358,13 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 	in.Remark = strings.TrimSpace(in.Remark)
 	in.JumpTargetID = strings.TrimSpace(in.JumpTargetID)
 	in.TunnelID = strings.TrimSpace(in.TunnelID)
+	in.VNCHost = strings.TrimSpace(in.VNCHost)
+	if !in.VNCEnabled {
+		in.VNCHost = ""
+		in.VNCPort = 0
+	} else if in.VNCPort == 0 {
+		in.VNCPort = TunnelAgentVNCPort
+	}
 	if in.ID == "" {
 		in.ID = newTargetID()
 	}
@@ -405,6 +427,21 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 	}
 	if err := validate(in.Target); err != nil {
 		return PutResult{}, err
+	}
+	var sealedVNCPassword []byte
+	deleteVNCPassword := false
+	switch {
+	case !in.VNCEnabled || in.ClearVNCPassword:
+		in.HasVNCPassword = false
+		deleteVNCPassword = true
+	case in.VNCPassword != "":
+		sealedVNCPassword, err = s.encryptVNCPassword(in.ID, in.VNCPassword)
+		if err != nil {
+			return PutResult{}, err
+		}
+		in.HasVNCPassword = true
+	default:
+		in.HasVNCPassword = !creating && old.HasVNCPassword
 	}
 	in.Revision = 0
 	config, err := json.Marshal(in.Target)
@@ -537,6 +574,15 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO relay_passwords(target_id,passwords) VALUES(?,?) ON CONFLICT(target_id) DO UPDATE SET passwords=excluded.passwords`, in.ID, relaySecrets); err != nil {
 		return PutResult{}, err
+	}
+	if deleteVNCPassword {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM vnc_passwords WHERE target_id=?`, in.ID); err != nil {
+			return PutResult{}, err
+		}
+	} else if len(sealedVNCPassword) > 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO vnc_passwords(target_id,password) VALUES(?,?) ON CONFLICT(target_id) DO UPDATE SET password=excluded.password`, in.ID, sealedVNCPassword); err != nil {
+			return PutResult{}, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return PutResult{}, err

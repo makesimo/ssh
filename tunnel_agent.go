@@ -58,6 +58,16 @@ type TunnelAgentConfig struct {
 	Version            string
 	AllowAll           bool
 	AllowCIDRs         []string
+	EnableSSH          bool
+	SSHUser            string
+	SSHPassword        string
+	SSHAuthorizedKeys  string
+	SSHHostKeyFile     string
+	SSHShell           string
+	EnableVNC          bool
+	VNCPort            int
+	VNCBinary          string
+	VNCArgs            []string
 	InsecureSkipVerify bool
 	DialTimeout        time.Duration
 	ReconnectMin       time.Duration
@@ -201,6 +211,21 @@ func RunTunnelAgent(ctx context.Context, cfg TunnelAgentConfig) error {
 	if err != nil {
 		return err
 	}
+	agentSSH, err := newAgentSSHRuntime(cfg, signer)
+	if err != nil {
+		return err
+	}
+	if agentSSH != nil {
+		slog.Info("Agent 内置 Go SSH 已启用", "虚拟地址", fmt.Sprintf("%s:%d", TunnelAgentSSHHost, TunnelAgentSSHPort), "主机指纹", agentSSH.Fingerprint())
+	}
+	agentVNC, err := newAgentVNCManager(cfg)
+	if err != nil {
+		return err
+	}
+	if agentVNC != nil {
+		agentVNC.Start(ctx)
+		defer agentVNC.Close()
+	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -216,7 +241,7 @@ func RunTunnelAgent(ctx context.Context, cfg TunnelAgentConfig) error {
 			return nil
 		}
 		started := time.Now()
-		err := runTunnelAgentOnce(ctx, wsURL, cfg, signer, httpClient, extraPrefixes)
+		err := runTunnelAgentOnce(ctx, wsURL, cfg, signer, agentSSH, agentVNC, httpClient, extraPrefixes)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -297,7 +322,7 @@ func detectAgentLocalIPs() []string {
 	return all
 }
 
-func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig, signer ssh.Signer, httpClient *http.Client, extraPrefixes []netip.Prefix) error {
+func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig, signer ssh.Signer, agentSSH *agentSSHRuntime, agentVNC *agentVNCManager, httpClient *http.Client, extraPrefixes []netip.Prefix) error {
 	dialCtx, dialCancel := context.WithTimeout(ctx, cfg.DialTimeout)
 	defer dialCancel()
 	headers := http.Header{}
@@ -443,7 +468,7 @@ func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig
 			go func(ch ssh.NewChannel) {
 				defer wg.Done()
 				defer func() { <-slots }()
-				handleTunnelDirectTCPIP(connCtx, ch, cfg.DialTimeout, cfg.AllowAll, extraPrefixes)
+				handleTunnelDirectTCPIP(connCtx, ch, cfg.DialTimeout, cfg.AllowAll, extraPrefixes, agentSSH, agentVNC)
 			}(incoming)
 		}
 	}()
@@ -505,17 +530,56 @@ func dialAllowedLANTarget(ctx context.Context, host string, port uint32, timeout
 	return nil, lastErr
 }
 
-func handleTunnelDirectTCPIP(ctx context.Context, incoming ssh.NewChannel, timeout time.Duration, allowAll bool, extra []netip.Prefix) {
+func handleTunnelDirectTCPIP(ctx context.Context, incoming ssh.NewChannel, timeout time.Duration, allowAll bool, extra []netip.Prefix, agentSSH *agentSSHRuntime, agentVNC *agentVNCManager) {
 	var payload directTCPIPPayload
 	if err := ssh.Unmarshal(incoming.ExtraData(), &payload); err != nil {
 		_ = incoming.Reject(ssh.ConnectionFailed, "invalid direct-tcpip payload")
 		return
+	}
+	if strings.EqualFold(strings.TrimSpace(payload.DestAddr), TunnelAgentSSHHost) {
+		switch payload.DestPort {
+		case TunnelAgentSSHPort:
+			if agentSSH == nil {
+				_ = incoming.Reject(ssh.Prohibited, "agent built-in SSH is not enabled")
+				return
+			}
+			channel, requests, err := incoming.Accept()
+			if err != nil {
+				return
+			}
+			go ssh.DiscardRequests(requests)
+			origin := payload.OriginAddr
+			if origin != "" && payload.OriginPort > 0 {
+				origin = net.JoinHostPort(origin, strconv.FormatUint(uint64(payload.OriginPort), 10))
+			}
+			serveAgentSSHChannel(ctx, channel, origin, agentSSH)
+			return
+		case TunnelAgentVNCPort:
+			if agentVNC == nil {
+				_ = incoming.Reject(ssh.Prohibited, "agent VNC is not enabled")
+				return
+			}
+			targetConn, err := agentVNC.Dial(ctx, timeout)
+			if err != nil {
+				_ = incoming.Reject(ssh.ConnectionFailed, err.Error())
+				return
+			}
+			bridgeDirectTCPIPChannel(ctx, incoming, targetConn)
+			return
+		default:
+			_ = incoming.Reject(ssh.Prohibited, "unsupported agent internal port")
+			return
+		}
 	}
 	targetConn, err := dialAllowedLANTarget(ctx, payload.DestAddr, payload.DestPort, timeout, allowAll, extra)
 	if err != nil {
 		_ = incoming.Reject(ssh.ConnectionFailed, err.Error())
 		return
 	}
+	bridgeDirectTCPIPChannel(ctx, incoming, targetConn)
+}
+
+func bridgeDirectTCPIPChannel(ctx context.Context, incoming ssh.NewChannel, targetConn net.Conn) {
 	defer targetConn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = targetConn.Close() })
 	defer stop()

@@ -16,6 +16,7 @@
     "demo:serve": "npm run build && node demo/serve.mjs"
   },
   "dependencies": {
+    "@novnc/novnc": "^1.7.0",
     "@wailsio/runtime": "3.0.0-beta.20",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",

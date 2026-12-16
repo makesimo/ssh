@@ -61,6 +61,7 @@ export interface TunnelOption {
 export interface TunnelListResponse {
   items: Tunnel[]
   available_arches: string[]
+  available_platforms?: string[]
   server_origin?: string
 }
 
@@ -80,6 +81,10 @@ export function defaultTunnelServerURL(serverOrigin?: string): string {
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+function psQuote(value: string): string {
+  return `'${value.replace(/'/g, `''`)}'`
 }
 
 export function tunnelServiceName(tunnelID: string): string {
@@ -142,5 +147,69 @@ export function buildTunnelManageCommands(tunnelID: string): TunnelServiceComman
     { key: 'start', command: `sudo systemctl start ${service}` },
     { key: 'stop', command: `sudo systemctl stop ${service}` },
     { key: 'restart', command: `sudo systemctl restart ${service}` },
+  ]
+}
+
+export function buildWindowsTunnelInstallCommand(options: {
+  serverURL: string
+  token: string
+  tunnelID: string
+  enableSSH?: boolean
+  enableVNC?: boolean
+  allowAll?: boolean
+  insecure?: boolean
+}): string {
+  const base = (options.serverURL.trim() || defaultTunnelServerURL()).replace(/\/+$/, '')
+  const service = tunnelServiceName(options.tunnelID)
+  const flags: string[] = [
+    `-Server ${psQuote(base)}`,
+    `-Token ${psQuote(options.token)}`,
+    `-Service ${psQuote(service)}`,
+  ]
+  if (options.enableSSH) flags.push('-EnableSSH')
+  if (options.enableVNC) flags.push('-EnableVNC')
+  if (options.allowAll) flags.push('-AllowAll')
+  if (options.insecure) flags.push('-Insecure')
+  const tlsBypass = options.insecure ? '[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}; ' : ''
+  return `${tlsBypass}$p="$env:TEMP\\ssh-gateway-install.ps1"; irm -Headers @{Authorization=${psQuote(`Bearer ${options.token}`)}} ${psQuote(`${base}/api/tunnels/install.ps1`)} -OutFile $p; & $p ${flags.join(' ')}; Remove-Item -Force $p`
+}
+
+export function buildWindowsTunnelForegroundCommand(options: {
+  serverURL: string
+  token: string
+  enableSSH?: boolean
+  enableVNC?: boolean
+  allowAll?: boolean
+  insecure?: boolean
+}): string {
+  const base = (options.serverURL.trim() || defaultTunnelServerURL()).replace(/\/+$/, '')
+  const flags = [`-server ${psQuote(base)}`]
+  if (options.enableSSH) flags.push('-enable-ssh')
+  if (options.enableVNC) flags.push('-enable-vnc')
+  if (options.allowAll) flags.push('-allow-all')
+  if (options.insecure) flags.push('-insecure')
+  return `$env:SSH_GATEWAY_TUNNEL_TOKEN=${psQuote(options.token)}; .\\ssh-gateway-tunnel.exe ${flags.join(' ')}`
+}
+
+export function buildWindowsTunnelUninstallCommand(options: {
+  serverURL: string
+  token: string
+  tunnelID: string
+  insecure?: boolean
+}): string {
+  const base = (options.serverURL.trim() || defaultTunnelServerURL()).replace(/\/+$/, '')
+  const service = tunnelServiceName(options.tunnelID)
+  const tlsBypass = options.insecure ? '[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}; ' : ''
+  return `${tlsBypass}$p="$env:TEMP\\ssh-gateway-install.ps1"; irm -Headers @{Authorization=${psQuote(`Bearer ${options.token}`)}} ${psQuote(`${base}/api/tunnels/install.ps1`)} -OutFile $p; & $p -Service ${psQuote(service)} -Uninstall; Remove-Item -Force $p`
+}
+
+export function buildWindowsTunnelManageCommands(tunnelID: string): TunnelServiceCommand[] {
+  const service = tunnelServiceName(tunnelID)
+  return [
+    { key: 'status', command: `Get-Service ${service}` },
+    { key: 'logs', command: `sc.exe qc ${service}` },
+    { key: 'start', command: `Start-Service ${service}` },
+    { key: 'stop', command: `Stop-Service ${service}` },
+    { key: 'restart', command: `Restart-Service ${service}` },
   ]
 }

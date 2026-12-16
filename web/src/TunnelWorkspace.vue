@@ -9,6 +9,10 @@ import {
   buildTunnelInstallCommand,
   buildTunnelManageCommands,
   buildTunnelUninstallCommand,
+  buildWindowsTunnelForegroundCommand,
+  buildWindowsTunnelInstallCommand,
+  buildWindowsTunnelManageCommands,
+  buildWindowsTunnelUninstallCommand,
   defaultTunnelServerURL,
   tunnelServiceName,
   type Tunnel,
@@ -22,6 +26,7 @@ const emit = defineEmits<{ copied: [message: string]; updated: [] }>()
 
 const items = ref<Tunnel[]>([])
 const availableArches = ref<string[]>([])
+const availablePlatforms = ref<string[]>([])
 const serverOrigin = ref('')
 const loading = ref(false)
 const loaded = ref(false)
@@ -36,6 +41,9 @@ const selectedID = ref('')
 const revealedToken = ref('')
 const showToken = ref(false)
 const serverURL = ref(defaultTunnelServerURL())
+const installPlatform = ref<'linux' | 'windows'>('linux')
+const winEnableSSH = ref(true)
+const winEnableVNC = ref(true)
 const allowAll = ref(false)
 const insecureTLS = ref(false)
 const dialogError = ref('')
@@ -71,42 +79,76 @@ const selectedItem = computed(() => items.value.find(item => item.id === selecte
 const forwardsTunnel = computed(() => items.value.find(item => item.id === forwardsTunnelID.value) || null)
 const onlineCount = computed(() => items.value.filter(item => item.online).length)
 
-const installCommand = computed(() =>
-  selectedItem.value && revealedToken.value
-    ? buildTunnelInstallCommand({
-        serverURL: serverURL.value,
-        token: revealedToken.value,
-        tunnelID: selectedItem.value.id,
-        allowAll: allowAll.value,
-        insecure: insecureTLS.value,
-      })
-    : '',
-)
+const hasWindowsBinary = computed(() => availablePlatforms.value.some(p => p.startsWith('windows/')))
 
-const foregroundCommand = computed(() =>
-  selectedItem.value && revealedToken.value
-    ? buildTunnelForegroundCommand({
-        serverURL: serverURL.value,
-        token: revealedToken.value,
-        allowAll: allowAll.value,
-        insecure: insecureTLS.value,
-      })
-    : '',
-)
+const installCommand = computed(() => {
+  if (!selectedItem.value || !revealedToken.value) return ''
+  if (installPlatform.value === 'windows') {
+    return buildWindowsTunnelInstallCommand({
+      serverURL: serverURL.value,
+      token: revealedToken.value,
+      tunnelID: selectedItem.value.id,
+      enableSSH: winEnableSSH.value,
+      enableVNC: winEnableVNC.value,
+      allowAll: allowAll.value,
+      insecure: insecureTLS.value,
+    })
+  }
+  return buildTunnelInstallCommand({
+    serverURL: serverURL.value,
+    token: revealedToken.value,
+    tunnelID: selectedItem.value.id,
+    allowAll: allowAll.value,
+    insecure: insecureTLS.value,
+  })
+})
 
-const uninstallCommand = computed(() =>
-  selectedItem.value && revealedToken.value
-    ? buildTunnelUninstallCommand({
-        serverURL: serverURL.value,
-        token: revealedToken.value,
-        tunnelID: selectedItem.value.id,
-        insecure: insecureTLS.value,
-      })
-    : '',
-)
+const foregroundCommand = computed(() => {
+  if (!selectedItem.value || !revealedToken.value) return ''
+  if (installPlatform.value === 'windows') {
+    return buildWindowsTunnelForegroundCommand({
+      serverURL: serverURL.value,
+      token: revealedToken.value,
+      enableSSH: winEnableSSH.value,
+      enableVNC: winEnableVNC.value,
+      allowAll: allowAll.value,
+      insecure: insecureTLS.value,
+    })
+  }
+  return buildTunnelForegroundCommand({
+    serverURL: serverURL.value,
+    token: revealedToken.value,
+    allowAll: allowAll.value,
+    insecure: insecureTLS.value,
+  })
+})
+
+const uninstallCommand = computed(() => {
+  if (!selectedItem.value || !revealedToken.value) return ''
+  if (installPlatform.value === 'windows') {
+    return buildWindowsTunnelUninstallCommand({
+      serverURL: serverURL.value,
+      token: revealedToken.value,
+      tunnelID: selectedItem.value.id,
+      insecure: insecureTLS.value,
+    })
+  }
+  return buildTunnelUninstallCommand({
+    serverURL: serverURL.value,
+    token: revealedToken.value,
+    tunnelID: selectedItem.value.id,
+    insecure: insecureTLS.value,
+  })
+})
 
 const serviceName = computed(() => (selectedItem.value ? tunnelServiceName(selectedItem.value.id) : ''))
-const manageCommands = computed(() => (selectedItem.value ? buildTunnelManageCommands(selectedItem.value.id) : []))
+const manageCommands = computed(() =>
+  selectedItem.value
+    ? installPlatform.value === 'windows'
+      ? buildWindowsTunnelManageCommands(selectedItem.value.id)
+      : buildTunnelManageCommands(selectedItem.value.id)
+    : [],
+)
 
 function manageCommandLabel(key: 'status' | 'logs' | 'start' | 'stop' | 'restart'): string {
   switch (key) {
@@ -173,6 +215,7 @@ async function refresh(silent = false) {
     const result = await api<TunnelListResponse>('/tunnels')
     items.value = result.items || []
     availableArches.value = result.available_arches || []
+    availablePlatforms.value = result.available_platforms || []
     serverOrigin.value = result.server_origin || ''
     if (!serverURL.value.trim() || serverURL.value === 'http://127.0.0.1:8080') {
       serverURL.value = defaultTunnelServerURL(result.server_origin)
@@ -769,7 +812,27 @@ defineExpose({ close, refresh })
           </span>
         </div>
 
-        <p v-if="!availableArches.length" class="error" role="alert">{{ t('tunnel.noBinariesHint') }}</p>
+        <div class="tunnel-platform-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            data-install-platform="linux"
+            :aria-selected="installPlatform === 'linux'"
+            :class="{ active: installPlatform === 'linux' }"
+            @click="installPlatform = 'linux'"
+          >{{ t('tunnel.platformLinux') }}</button>
+          <button
+            type="button"
+            role="tab"
+            data-install-platform="windows"
+            :aria-selected="installPlatform === 'windows'"
+            :class="{ active: installPlatform === 'windows' }"
+            @click="installPlatform = 'windows'"
+          >{{ t('tunnel.platformWindows') }}</button>
+        </div>
+
+        <p v-if="installPlatform === 'linux' && !availableArches.length" class="error" role="alert">{{ t('tunnel.noBinariesHint') }}</p>
+        <p v-if="installPlatform === 'windows' && !hasWindowsBinary" class="error" role="alert">{{ t('tunnel.noWindowsBinariesHint') }}</p>
 
         <div class="tunnel-field-group">
           <label for="tunnel-server-url">{{ t('tunnel.serverUrlLabel') }}</label>
@@ -785,6 +848,14 @@ defineExpose({ close, refresh })
         </div>
 
         <div class="tunnel-options-row">
+          <label v-if="installPlatform === 'windows'" class="inline-checkbox">
+            <input v-model="winEnableSSH" type="checkbox" />
+            {{ t('tunnel.windowsEnableSSH') }}
+          </label>
+          <label v-if="installPlatform === 'windows'" class="inline-checkbox">
+            <input v-model="winEnableVNC" type="checkbox" />
+            {{ t('tunnel.windowsEnableVNC') }}
+          </label>
           <label class="inline-checkbox">
             <input v-model="allowAll" type="checkbox" />
             {{ t('tunnel.allowAllOption') }}
@@ -797,13 +868,13 @@ defineExpose({ close, refresh })
 
         <div class="tunnel-command-block">
           <div class="tunnel-command-header">
-            <strong>{{ t('tunnel.installCommandTitle') }}</strong>
+            <strong>{{ display(installPlatform === 'windows' ? t('tunnel.windowsInstallCommandTitle') : t('tunnel.installCommandTitle')) }}</strong>
             <button type="button" class="primary" @click="copyValue(installCommand, 'tunnel.installCopied')">
               {{ t('tunnel.copyCommand') }}
             </button>
           </div>
           <pre class="tunnel-command-code"><code>{{ display(installCommand) }}</code></pre>
-          <p class="hint">{{ t('tunnel.installCommandHint') }}</p>
+          <p class="hint">{{ display(installPlatform === 'windows' ? t('tunnel.windowsInstallHint') : t('tunnel.installCommandHint')) }}</p>
         </div>
 
         <section class="tunnel-service-guide" :aria-label="t('tunnel.serviceGuideTitle')">
@@ -811,7 +882,7 @@ defineExpose({ close, refresh })
             <strong>{{ t('tunnel.serviceGuideTitle') }}</strong>
             <code class="tunnel-service-name">{{ display(serviceName) }}</code>
           </div>
-          <p class="hint">{{ t('tunnel.serviceGuideHint') }}</p>
+          <p class="hint">{{ display(installPlatform === 'windows' ? t('tunnel.windowsServiceGuideHint') : t('tunnel.serviceGuideHint')) }}</p>
           <div class="tunnel-manage-list">
             <div v-for="entry in manageCommands" :key="entry.key" class="tunnel-manage-row">
               <span class="tunnel-manage-label">{{ display(manageCommandLabel(entry.key)) }}</span>
@@ -1297,10 +1368,36 @@ defineExpose({ close, refresh })
 }
 
 .tunnel-options-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  font-size: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle, var(--panel));
+}
+
+.inline-checkbox {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.inline-checkbox input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent, #2563eb);
+  cursor: pointer;
 }
 
 .tunnel-command-block {
@@ -1357,6 +1454,31 @@ defineExpose({ close, refresh })
 .input-action input {
   flex: 1 1 220px;
   min-width: 0;
+}
+
+.tunnel-platform-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle, var(--panel));
+  width: fit-content;
+}
+
+.tunnel-platform-tabs button {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tunnel-platform-tabs button.active {
+  background: var(--accent, #2563eb);
+  color: #fff;
 }
 
 @media (max-width: 780px) {

@@ -907,6 +907,148 @@ func (e *gatewayRemoteExecutor) Execute(ctx context.Context, toolName string, ar
 		summary := fmt.Sprintf("已更新机器笔记（%s，共 %d 字符，version=%s）", writeMode, utf8.RuneCountInString(nextContent), res["version"])
 		return summary, AIToolTrace{Name: toolName, Command: traceCmd, Status: fmt.Sprintf("saved · %d chars", utf8.RuneCountInString(nextContent)), Output: summary, Write: true}, nil, nil
 
+	case "remote_screenshot":
+		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: "capture desktop screenshot", Status: "error", Output: err.Error()}, nil, err
+		}
+		traceCmd := formatToolTargetCommand(targetName, isRemote, "capture desktop screenshot")
+		purpose := strArg("purpose")
+		if purpose == "" {
+			purpose = "抓取远程桌面截图以查看当前界面状态"
+		}
+		if e.mode == "ask" {
+			impact := "当前为每步确认模式，批准后将通过 VNC 抓取一帧目标机桌面截图（只读）。"
+			if isRemote {
+				impact = fmt.Sprintf("当前为每步确认模式，批准后将抓取跨机目标「%s」的桌面截图（只读）。", targetName)
+			}
+			ap := &AIApproval{
+				Kind:       "readonly",
+				State:      "pending",
+				Title:      purpose,
+				Impact:     impact,
+				ToolName:   "remote_screenshot",
+				Command:    "capture desktop screenshot",
+				TargetID:   execTargetID,
+				TargetName: targetName,
+			}
+			return "WAITING_FOR_USER_APPROVAL", AIToolTrace{}, ap, nil
+		}
+		start := time.Now()
+		summary, img, err := e.captureDesktopScreenshot(ctx, execTargetID)
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error()}, nil, err
+		}
+		return summary, AIToolTrace{
+			Name:    toolName,
+			Command: traceCmd,
+			Status:  fmt.Sprintf("readonly · %dms", time.Since(start).Milliseconds()),
+			Output:  summary,
+			Image:   img,
+		}, nil, nil
+
+	case "remote_record_gif":
+		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: "record desktop GIF", Status: "error", Output: err.Error()}, nil, err
+		}
+		durationSec := intArg(args, "duration_sec")
+		if durationSec <= 0 {
+			durationSec = 5
+		}
+		if durationSec > 15 {
+			durationSec = 15
+		}
+		fps := intArg(args, "fps")
+		if fps <= 0 {
+			fps = 3
+		}
+		if fps > 6 {
+			fps = 6
+		}
+		cmdLabel := fmt.Sprintf("record desktop GIF (%ds @ %dfps)", durationSec, fps)
+		traceCmd := formatToolTargetCommand(targetName, isRemote, cmdLabel)
+		purpose := strArg("purpose")
+		if purpose == "" {
+			purpose = fmt.Sprintf("录制 %d 秒远程桌面 GIF 观察动态变化", durationSec)
+		}
+		if e.mode == "ask" {
+			paramJSON, _ := json.Marshal(map[string]int{"duration_sec": durationSec, "fps": fps})
+			impact := fmt.Sprintf("当前为每步确认模式，批准后将通过 VNC 录制 %d 秒（%d FPS）桌面 GIF（只读）。", durationSec, fps)
+			if isRemote {
+				impact = fmt.Sprintf("当前为每步确认模式，批准后将录制跨机目标「%s」的 %d 秒桌面 GIF（只读）。", targetName, durationSec)
+			}
+			ap := &AIApproval{
+				Kind:       "readonly",
+				State:      "pending",
+				Title:      purpose,
+				Impact:     impact,
+				ToolName:   "remote_record_gif",
+				Command:    string(paramJSON),
+				TargetID:   execTargetID,
+				TargetName: targetName,
+			}
+			return "WAITING_FOR_USER_APPROVAL", AIToolTrace{}, ap, nil
+		}
+		start := time.Now()
+		summary, img, err := e.recordDesktopGIF(ctx, execTargetID, durationSec, fps)
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error()}, nil, err
+		}
+		return summary, AIToolTrace{
+			Name:    toolName,
+			Command: traceCmd,
+			Status:  fmt.Sprintf("readonly · %dms", time.Since(start).Milliseconds()),
+			Output:  summary,
+			Image:   img,
+		}, nil, nil
+
+	case "remote_desktop_action":
+		act, err := parseVNCActionFromArgs(args)
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: strArg("action"), Status: "error", Output: err.Error(), Write: true}, nil, err
+		}
+		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: summarizeVNCAction(act), Status: "error", Output: err.Error(), Write: true}, nil, err
+		}
+		actionSummary := summarizeVNCAction(act)
+		traceCmd := formatToolTargetCommand(targetName, isRemote, actionSummary)
+		purpose := strArg("purpose")
+		if purpose == "" {
+			purpose = "远程桌面操作：" + actionSummary
+		}
+		if e.mode != "full" {
+			actionJSON, _ := json.Marshal(act)
+			impact := fmt.Sprintf("将在目标机远程桌面执行 GUI 操作：%s。请核对坐标/按键后批准。", actionSummary)
+			if isRemote {
+				impact = fmt.Sprintf("将在跨机目标「%s」远程桌面执行 GUI 操作：%s。请核对后批准。", targetName, actionSummary)
+			}
+			ap := &AIApproval{
+				Kind:       "write",
+				State:      "pending",
+				Title:      purpose,
+				Impact:     impact,
+				ToolName:   "remote_desktop_action",
+				Command:    string(actionJSON),
+				TargetID:   execTargetID,
+				TargetName: targetName,
+			}
+			return "WAITING_FOR_USER_APPROVAL", AIToolTrace{}, ap, nil
+		}
+		start := time.Now()
+		result, err := e.performDesktopAction(ctx, execTargetID, act)
+		if err != nil {
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error(), Write: true}, nil, err
+		}
+		return result, AIToolTrace{
+			Name:    toolName,
+			Command: traceCmd,
+			Status:  fmt.Sprintf("executed · %dms", time.Since(start).Milliseconds()),
+			Output:  result,
+			Write:   true,
+		}, nil, nil
+
 	default:
 		return "", AIToolTrace{}, nil, fmt.Errorf("unknown tool: %s", toolName)
 	}
@@ -978,6 +1120,9 @@ func buildMachineSystemPrompt(target Target, mode string, genui bool) string {
 		b.WriteString("\nTool explanation rule: Whenever calling remote_inspect, remote_read_file, or remote_exec, always fill `purpose` (or `title` + `impact`) with a short, plain Chinese explanation of what the command does so the administrator immediately understands its purpose on any approval card.")
 		b.WriteString("\nMulti-server tools: You can call list_authorized_targets (with optional `query` or `tag`) to discover other SSH servers authorized for the current logged-in account, and pass their `target_id` to remote_inspect, remote_read_file, remote_exec, machine_note_read, or machine_note_write to inspect or coordinate across multiple servers simultaneously (strictly enforced by the current account's permissions and execution policy).")
 		b.WriteString("\nMachine notes tools: You can call machine_note_read to read saved operational notes. ONLY call machine_note_write when the user explicitly asks to record or update a note (never write notes proactively). When writing, keep notes concise and strictly fact-only: record verified facts (hosts/ports, service paths, versions, key configs, dependencies, known issues/conclusions). Do NOT record investigation steps, command history, trial-and-error logs, or process narration; merge and deduplicate facts when updating instead of appending verbose logs.")
+		if target.VNCEnabled {
+			b.WriteString("\nRemote desktop (VNC) tools: VNC is enabled on this machine. You can call remote_screenshot (read-only) to inspect the live GUI desktop, remote_record_gif (read-only, 1-15s) to capture animated desktop progress, and propose GUI clicks/typing/key combos via remote_desktop_action (requires user approval outside full mode; always pass ref_width and ref_height matching the screenshot dimensions).")
+		}
 	}
 	if genui {
 		b.WriteString("\n")
@@ -1434,11 +1579,32 @@ func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	var out string
 	var redacted bool
+	var traceImage *AIImage
 	var execErr error
-	if ap.ToolName == "remote_read_file" {
+	switch ap.ToolName {
+	case "remote_read_file":
 		out, redacted, execErr = executor.readRemoteFile(r.Context(), execTargetID, ap.Command)
 		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 读取文件："+truncateAudit(ap.Command))
-	} else {
+	case "remote_screenshot":
+		out, traceImage, execErr = executor.captureDesktopScreenshot(r.Context(), execTargetID)
+		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 抓取远程桌面截图")
+	case "remote_record_gif":
+		var params struct {
+			DurationSec int `json:"duration_sec"`
+			FPS         int `json:"fps"`
+		}
+		_ = json.Unmarshal([]byte(ap.Command), &params)
+		out, traceImage, execErr = executor.recordDesktopGIF(r.Context(), execTargetID, params.DurationSec, params.FPS)
+		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 录制远程桌面 GIF")
+	case "remote_desktop_action":
+		var act VNCAction
+		if err := json.Unmarshal([]byte(ap.Command), &act); err != nil {
+			apiError(w, 400, "审批记录中的桌面操作参数无效")
+			return
+		}
+		out, execErr = executor.performDesktopAction(r.Context(), execTargetID, act)
+		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 操作远程桌面："+truncateAudit(summarizeVNCAction(act)))
+	default:
 		out, redacted, execErr = executor.runCommand(r.Context(), execTargetID, ap.Command)
 		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 执行命令："+truncateAudit(ap.Command))
 	}
@@ -1464,6 +1630,7 @@ func (web *Web) decideAIApproval(w http.ResponseWriter, r *http.Request) {
 		Output:   out,
 		Write:    ap.Kind == "write",
 		Redacted: redacted,
+		Image:    traceImage,
 	}
 
 	followText := "已按你的批准在目标机执行完成，执行输出见上方折叠详情。"

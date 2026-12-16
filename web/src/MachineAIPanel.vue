@@ -855,6 +855,12 @@ defineExpose({ submitPrompt, refreshModels })
                           <span class="ai-pill" :class="item.tool.write ? 'danger' : item.tool.redacted ? 'accent' : 'ok'">{{ display(item.tool.status) }}</span>
                         </button>
                         <pre v-if="openTools[`${m.id}:${bIdx}:${tIdx}`]" class="ai-tool-out">{{ display(item.tool.output) }}</pre>
+                        <img
+                          v-if="item.tool.image?.data"
+                          class="ai-tool-screenshot"
+                          :src="`data:${item.tool.image.mime_type || 'image/jpeg'};base64,${item.tool.image.data}`"
+                          :alt="display(item.tool.image.name || 'desktop screenshot')"
+                        />
                       </div>
                     </template>
                   </div>
@@ -875,6 +881,12 @@ defineExpose({ submitPrompt, refreshModels })
                   <div v-if="openTools[`${m.id}:${bIdx}`]" class="ai-tool-detail">
                     <div class="ai-tool-cmd-full">$ {{ display(block.tool.command) }}</div>
                     <pre class="ai-tool-out">{{ display(block.tool.output) }}</pre>
+                    <img
+                      v-if="block.tool.image?.data"
+                      class="ai-tool-screenshot"
+                      :src="`data:${block.tool.image.mime_type || 'image/jpeg'};base64,${block.tool.image.data}`"
+                      :alt="display(block.tool.image.name || 'desktop screenshot')"
+                    />
                   </div>
                 </div>
                 <details v-else-if="block.type === 'thinking' && block.text" class="ai-thinking-block">
@@ -991,6 +1003,12 @@ defineExpose({ submitPrompt, refreshModels })
                         <span class="ai-pill" :class="item.tool.write ? 'danger' : item.tool.redacted ? 'accent' : 'ok'">{{ display(item.tool.status) }}</span>
                       </button>
                       <pre v-if="openTools[`${streamingMsg.id}:${bIdx}:${tIdx}`]" class="ai-tool-out">{{ display(item.tool.output) }}</pre>
+                      <img
+                        v-if="item.tool.image?.data"
+                        class="ai-tool-screenshot"
+                        :src="`data:${item.tool.image.mime_type || 'image/jpeg'};base64,${item.tool.image.data}`"
+                        :alt="display(item.tool.image.name || 'desktop screenshot')"
+                      />
                     </div>
                   </template>
                 </div>

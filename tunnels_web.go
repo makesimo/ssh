@@ -34,6 +34,7 @@ func (web *Web) tunnelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/tunnels/{id}/forwards/{fid}", web.administrator(web.deleteTunnelForward))
 	mux.HandleFunc("GET /api/tunnels/connect", web.connectTunnel)
 	mux.HandleFunc("GET /api/tunnels/install.sh", web.tunnelInstallScript)
+	mux.HandleFunc("GET /api/tunnels/install.ps1", web.tunnelWindowsInstallScript)
 	mux.HandleFunc("GET /api/tunnels/agent/{os}/{arch}", web.tunnelAgentBinary)
 }
 
@@ -66,11 +67,25 @@ func (web *Web) tunnelAgentSearchDirs() []string {
 	return dirs
 }
 
-func (web *Web) findTunnelAgentBinary(goos, goarch string) (string, bool) {
-	if goos != "linux" || (goarch != "amd64" && goarch != "arm64") {
+func tunnelAgentFilename(goos, goarch string) (string, bool) {
+	if goarch != "amd64" && goarch != "arm64" {
 		return "", false
 	}
-	filename := fmt.Sprintf("ssh-gateway-tunnel-%s-%s", goos, goarch)
+	switch goos {
+	case "linux":
+		return fmt.Sprintf("ssh-gateway-tunnel-%s-%s", goos, goarch), true
+	case "windows":
+		return fmt.Sprintf("ssh-gateway-tunnel-%s-%s.exe", goos, goarch), true
+	default:
+		return "", false
+	}
+}
+
+func (web *Web) findTunnelAgentBinary(goos, goarch string) (string, bool) {
+	filename, ok := tunnelAgentFilename(goos, goarch)
+	if !ok {
+		return "", false
+	}
 	for _, dir := range web.tunnelAgentSearchDirs() {
 		candidate := filepath.Join(dir, filename)
 		info, err := os.Stat(candidate)
@@ -91,6 +106,18 @@ func (web *Web) availableTunnelArches() []string {
 	return arches
 }
 
+func (web *Web) availableTunnelPlatforms() []string {
+	platforms := []string{}
+	for _, goos := range []string{"linux", "windows"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			if _, ok := web.findTunnelAgentBinary(goos, arch); ok {
+				platforms = append(platforms, goos+"/"+arch)
+			}
+		}
+	}
+	return platforms
+}
+
 func (web *Web) listTunnels(w http.ResponseWriter, r *http.Request) {
 	items, err := web.store.ListTunnels(r.Context())
 	if err != nil {
@@ -98,9 +125,10 @@ func (web *Web) listTunnels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, 200, map[string]any{
-		"items":            items,
-		"available_arches": web.availableTunnelArches(),
-		"server_origin":    web.requestOrigin(r),
+		"items":               items,
+		"available_arches":    web.availableTunnelArches(),
+		"available_platforms": web.availableTunnelPlatforms(),
+		"server_origin":       web.requestOrigin(r),
 	})
 }
 
@@ -472,8 +500,9 @@ func (web *Web) tunnelAgentBinary(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "读取反连通道程序失败")
 		return
 	}
+	downloadName, _ := tunnelAgentFilename(goos, goarch)
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="ssh-gateway-tunnel-%s-%s"`, goos, goarch))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, downloadName))
 	w.Header().Set("X-Agent-SHA256", hex.EncodeToString(sum.Sum(nil)))
 	w.Header().Set("Content-Length", fmt.Sprint(info.Size()))
 	w.WriteHeader(http.StatusOK)
@@ -487,6 +516,15 @@ func (web *Web) tunnelInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, tunnelLinuxInstallScript)
+}
+
+func (web *Web) tunnelWindowsInstallScript(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := web.authenticateTunnelRequest(w, r); !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, tunnelWindowsPowerShellInstallScript)
 }
 
 const tunnelLinuxInstallScript = `#!/bin/sh
@@ -622,4 +660,148 @@ else
   echo "systemd not found. Installed binary to $BIN_PATH and env file to $ENV_FILE."
   echo "Start manually: set -a && . $ENV_FILE && set +a && $BIN_PATH"
 fi
+`
+
+const tunnelWindowsPowerShellInstallScript = `param(
+  [string]$Server = "",
+  [string]$Token = "",
+  [string]$Service = "ssh-gateway-tunnel",
+  [switch]$EnableSSH,
+  [switch]$EnableVNC,
+  [int]$VNCPort = 5900,
+  [string]$VNCBinary = "",
+  [switch]$SkipTightVNCHardening,
+  [switch]$AllowAll,
+  [switch]$Insecure,
+  [switch]$Uninstall
+)
+
+$ErrorActionPreference = "Stop"
+
+if ($Service -notmatch '^[A-Za-z0-9._-]+$') {
+  throw "Invalid service name: $Service"
+}
+
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  throw "Please run this installer in an elevated (Administrator) PowerShell."
+}
+
+$InstallDir = Join-Path $env:ProgramData "SSHGatewayTunnel"
+$BinPath = Join-Path $InstallDir "ssh-gateway-tunnel.exe"
+$EnvFile = Join-Path $InstallDir "$Service.env"
+$HostKeyFile = Join-Path $InstallDir "$Service.hostkey"
+
+if ($Uninstall) {
+  if (Test-Path $BinPath) {
+    & $BinPath -service-uninstall -service-name $Service | Out-Null
+  } else {
+    & sc.exe stop $Service 2>$null | Out-Null
+    & sc.exe delete $Service 2>$null | Out-Null
+  }
+  if (Test-Path $EnvFile) {
+    Remove-Item -Force $EnvFile
+  }
+  Write-Host "Removed Windows service: $Service"
+  exit 0
+}
+
+if ([string]::IsNullOrWhiteSpace($Server) -or [string]::IsNullOrWhiteSpace($Token)) {
+  throw "Usage: install.ps1 -Server <gateway-url> -Token <tunnel-token> [-Service name] [-EnableSSH] [-EnableVNC] [-VNCPort 5900] [-VNCBinary path] [-AllowAll] [-Insecure]"
+}
+
+$rawArch = $env:PROCESSOR_ARCHITECTURE
+switch -Regex ($rawArch) {
+  '^(AMD64|x86_64)$' { $Arch = "amd64" }
+  '^ARM64$'          { $Arch = "arm64" }
+  default            { throw "Unsupported CPU architecture: $rawArch" }
+}
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if ($Insecure) {
+  try {
+    add-type @"
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+public class TrustAllCertsPolicy : ICertificatePolicy {
+  public bool CheckValidationResult(ServicePoint sp, X509Certificate cert, WebRequest req, int problem) { return true; }
+}
+"@
+    [System.Net.ServicePointManager]::CertificatePolicy = New-Object TrustAllCertsPolicy
+  } catch {}
+}
+
+$Server = $Server.TrimEnd('/')
+$DownloadURL = "$Server/api/tunnels/agent/windows/$Arch"
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$TmpBin = Join-Path $InstallDir "$Service.download.exe"
+
+Write-Host "Downloading ssh-gateway-tunnel (windows/$Arch)..."
+$headers = @{ Authorization = "Bearer $Token" }
+$resp = Invoke-WebRequest -Uri $DownloadURL -Headers $headers -OutFile $TmpBin -UseBasicParsing -PassThru
+$expectedSha = ""
+if ($resp.Headers["X-Agent-SHA256"]) {
+  $expectedSha = ([string]$resp.Headers["X-Agent-SHA256"]).Trim().ToLowerInvariant()
+}
+if (-not [string]::IsNullOrWhiteSpace($expectedSha)) {
+  $actualSha = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.Trim().ToLowerInvariant()
+  if ($actualSha -ne $expectedSha) {
+    Remove-Item -Force $TmpBin
+    throw "SHA256 checksum mismatch!"
+  }
+}
+
+# Stop existing service before replacing the binary.
+& sc.exe stop $Service 2>$null | Out-Null
+Start-Sleep -Milliseconds 500
+Move-Item -Force $TmpBin $BinPath
+
+$envLines = @(
+  "SSH_GATEWAY_TUNNEL_SERVER=$Server",
+  "SSH_GATEWAY_TUNNEL_TOKEN=$Token",
+  "SSH_GATEWAY_TUNNEL_ALLOW_ALL=$(if ($AllowAll) { '1' } else { '0' })",
+  "SSH_GATEWAY_TUNNEL_INSECURE=$(if ($Insecure) { '1' } else { '0' })",
+  "SSH_GATEWAY_TUNNEL_ENABLE_SSH=$(if ($EnableSSH) { '1' } else { '0' })",
+  "SSH_GATEWAY_TUNNEL_SSH_HOST_KEY_FILE=$HostKeyFile",
+  "SSH_GATEWAY_TUNNEL_ENABLE_VNC=$(if ($EnableVNC) { '1' } else { '0' })",
+  "SSH_GATEWAY_TUNNEL_VNC_PORT=$VNCPort"
+)
+if (-not [string]::IsNullOrWhiteSpace($VNCBinary)) {
+  $envLines += "SSH_GATEWAY_TUNNEL_VNC_BIN=$VNCBinary"
+}
+[System.IO.File]::WriteAllLines($EnvFile, $envLines, [System.Text.UTF8Encoding]::new($false))
+
+# Restrict ACLs on the env file so only SYSTEM and Administrators can read secrets.
+& icacls $EnvFile /inheritance:r /grant:r "SYSTEM:(R,W)" "Administrators:(R,W)" | Out-Null
+
+if ($EnableVNC -and -not $SkipTightVNCHardening) {
+  $tvnRegPath = "HKLM:\SOFTWARE\TightVNC\Server"
+  $tvnSvc = Get-Service -Name "tvnserver" -ErrorAction SilentlyContinue
+  if ($tvnSvc -or (Test-Path $tvnRegPath)) {
+    Write-Host "Hardening TightVNC Server to loopback-only (127.0.0.1:$VNCPort)..."
+    New-Item -Path $tvnRegPath -Force | Out-Null
+    New-ItemProperty -Path $tvnRegPath -Name "AllowLoopback" -Value 1 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path $tvnRegPath -Name "LoopbackOnly" -Value 1 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path $tvnRegPath -Name "RfbPort" -Value $VNCPort -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path $tvnRegPath -Name "AcceptHttpConnections" -Value 0 -PropertyType DWord -Force | Out-Null
+    if ($tvnSvc) {
+      try {
+        Restart-Service -Name "tvnserver" -Force -ErrorAction Stop
+        Write-Host "Restarted TightVNC service (tvnserver) with loopback-only policy."
+      } catch {
+        Write-Warning "Updated TightVNC registry settings, but failed to restart tvnserver: $_"
+      }
+    }
+  } else {
+    Write-Host "TightVNC service (tvnserver) not detected; skipping TightVNC loopback hardening."
+  }
+}
+
+& $BinPath -service-install -service-name $Service -env-file $EnvFile
+if ($LASTEXITCODE -ne 0) {
+  throw "Failed to install and start Windows service $Service (exit code $LASTEXITCODE)"
+}
+
+Write-Host "Installed and started Windows service: $Service"
+Write-Host "Config file: $EnvFile"
 `

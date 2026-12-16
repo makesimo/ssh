@@ -157,6 +157,7 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/global-ips", web.administrator(web.globalIPs))
 	mux.HandleFunc("GET /api/events", web.administrator(web.eventPage))
 	mux.HandleFunc("GET /api/targets/{id}/terminal", web.machineProtected(web.terminal))
+	mux.HandleFunc("GET /api/targets/{id}/vnc", web.machineProtected(web.vnc))
 	mux.HandleFunc("POST /api/targets/{id}/favorites", web.machineProtected(web.favorites))
 	mux.HandleFunc("POST /api/targets/{id}/notes", web.machineProtected(web.notes))
 	mux.HandleFunc("POST /api/targets/{id}/files", web.machineProtected(web.files))

@@ -11,6 +11,24 @@ const emit = defineEmits<{ saved: [result: PutResult]; delete: [target: Target] 
 type Login = TargetLogin & { auth_mode: 'password' | 'private_key' | 'shared'; credential_target_id: string; credential_login_id: string; passwordVisible: boolean; revealedPassword: string; keyVisible: boolean; revealedKey: string; passphraseVisible: boolean; revealedPassphrase: string; target_password: string; target_private_key: string; target_key_passphrase: string; saved_type: string; importVersion: number }
 type Relay = TargetRelay & { password: string; automatic: boolean; saved: boolean; expires: string; expiryPreset: number | null }
 const dialog = ref<HTMLDialogElement>()
+const windowsGuideDialog = ref<HTMLDialogElement>()
+function openWindowsGuide() {
+  windowsGuideDialog.value?.showModal()
+}
+function closeWindowsGuide() {
+  windowsGuideDialog.value?.close()
+}
+function applyWindowsPreset() {
+  form.host = 'agent.internal'
+  form.port = 22
+  form.host_fingerprint = ''
+  form.vnc_enabled = true
+  if (!form.vnc_port) form.vnc_port = 5900
+  vncSection.value = true
+  const def = form.logins.find(item => item.id === form.default_login_id) || form.logins[0]
+  if (def && !def.user.trim()) def.user = 'windows'
+  closeWindowsGuide()
+}
 const revealingPassword = ref(false)
 let revealVersion = 0
 type SecretKind = 'password' | 'key' | 'passphrase'
@@ -52,8 +70,8 @@ const formElement = ref<HTMLFormElement>()
 const originalTarget = ref<Target>()
 const editing = ref(false), busy = ref(false), probing = ref(false), testing = ref(false), error = ref(''), testNotice = ref('')
 const tagInput = ref(''), pickingTags = ref(false), activeLogin = ref('')
-const relaySection = ref(false), sourceSection = ref(true), fingerprintSection = ref(false)
-const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '', root_password_mode: 'same_as_login' as 'same_as_login' | 'custom', root_password: '', has_root_password: false })
+const relaySection = ref(false), sourceSection = ref(true), fingerprintSection = ref(false), vncSection = ref(false)
+const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, vnc_enabled: false, vnc_host: '', vnc_port: 5900, vnc_password: '', has_vnc_password: false, clear_vnc_password: false, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '', root_password_mode: 'same_as_login' as 'same_as_login' | 'custom', root_password: '', has_root_password: false })
 const rootPasswordVisible = ref(false)
 watch(activeLogin, () => {
  revealVersion++; revealingPassword.value = false
@@ -153,7 +171,8 @@ async function show(target?: Target, showRelays = false) {
   if (!logins.length) logins.push(makeLogin())
   const defaultID = target?.default_login_id || logins[0]!.id
   const relays = target?.relays?.length ? target.relays.map(relay => makeRelay(defaultID, relay)) : [makeRelay(defaultID, target ? { id: 'default', username: target.relay_user, login_id: defaultID, enabled: true, expires_at: target.relay_expires_at } : undefined)]
-  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources, root_password_mode: target?.root_password_mode === 'custom' ? 'custom' : 'same_as_login', root_password: '', has_root_password: !!target?.has_root_password })
+  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, vnc_enabled: !!target?.vnc_enabled, vnc_host: target?.vnc_host || '', vnc_port: target?.vnc_port || 5900, vnc_password: '', has_vnc_password: !!target?.has_vnc_password, clear_vnc_password: false, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources, root_password_mode: target?.root_password_mode === 'custom' ? 'custom' : 'same_as_login', root_password: '', has_root_password: !!target?.has_root_password })
+  vncSection.value = !!target?.vnc_enabled
   activeLogin.value = logins[0]!.id
   tagInput.value = ''; pickingTags.value = false; error.value = ''; testNotice.value = ''
   sourceSection.value = true
@@ -320,7 +339,7 @@ async function save() {
   busy.value = true
   try {
     const result = await api<PutResult>(editing.value ? `/targets/${encodeURIComponent(form.id)}` : '/targets', editing.value ? 'PUT' : 'POST', {
-      id: form.id, revision: form.revision, name: form.name, slug: form.slug, remark: form.remark, jump_target_id: form.jump_target_id, tunnel_id: form.tunnel_id, host: form.host, port: Number(form.port), enabled: form.enabled, tags: form.tags,
+      id: form.id, revision: form.revision, name: form.name, slug: form.slug, remark: form.remark, jump_target_id: form.jump_target_id, tunnel_id: form.tunnel_id, host: form.host, port: Number(form.port), enabled: form.enabled, vnc_enabled: form.vnc_enabled, vnc_host: form.vnc_enabled ? form.vnc_host.trim() : '', vnc_port: form.vnc_enabled ? Number(form.vnc_port || 5900) : 0, vnc_password: form.vnc_enabled ? form.vnc_password : '', clear_vnc_password: form.vnc_enabled && form.clear_vnc_password && !form.vnc_password, tags: form.tags,
       default_login_id: form.default_login_id, host_fingerprint: form.host_fingerprint, source_mode: 'custom', allowed_sources: form.sources.split(/[\s,，]+/).filter(Boolean),
       root_password_mode: form.root_password_mode,
       root_password: form.root_password_mode === 'custom' ? form.root_password : '',
@@ -377,6 +396,10 @@ defineExpose({ show, duplicate, close })
                 <p id="target-jump-hint" class="hint">{{ t('target.jumpHint') }}</p>
               </div>
             </div>
+            <div class="windows-guide-banner">
+              <span>{{ t('editor.windowsSupportNote') }}</span>
+              <button type="button" class="editor-link" data-open-windows-guide @click="openWindowsGuide">{{ t('editor.windowsGuideButton') }}</button>
+            </div>
             <label>{{ t('target.remark') }}<textarea v-model="form.remark" rows="1" maxlength="500" :placeholder="t('target.remarkPlaceholder')" /></label>
             <div class="tag-picker">
               <div class="editor-section-heading"><span class="tag-picker-label">{{ t('text.dd81be2f32d7') }} <small>{{ t('text.537352400c49') }}</small></span><button type="button" class="editor-link" :aria-expanded="pickingTags" @click="pickingTags = !pickingTags">{{ t('text.e530f798e6f4') }}</button></div>
@@ -387,6 +410,27 @@ defineExpose({ show, duplicate, close })
           <section class="editor-fold" data-fingerprint>
             <div class="fingerprint-summary"><button class="fold-toggle" type="button" :aria-expanded="fingerprintSection" @click="fingerprintSection = !fingerprintSection"><span>{{ t('text.e78509a5f05a') }}</span><small :class="{ 'needs-input': !form.host_fingerprint }">{{ display(form.host_fingerprint ? t('text.fbf7fc3ed9ec') : t('text.24ae77da351a')) }}</small><ChevronIcon :direction="fingerprintSection ? 'up' : 'down'" /></button><button type="button" class="editor-link" :disabled="probing || busy || !form.host" @click="probe">{{ display(probing ? t('text.346ff60e6c7c') : t('text.b578cbb09126')) }}</button></div>
             <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('editor.fingerprintOptionalHint') }}</p></div>
+          </section>
+          <section class="editor-fold" data-vnc>
+            <div class="fingerprint-summary">
+              <button class="fold-toggle" type="button" :aria-expanded="vncSection" @click="vncSection = !vncSection">
+                <span>{{ t('vnc.sectionTitle') }}</span>
+                <small>{{ display(form.vnc_enabled ? t('vnc.enabledBadge') : t('vnc.disabledBadge')) }}</small>
+                <ChevronIcon :direction="vncSection ? 'up' : 'down'" />
+              </button>
+            </div>
+            <div v-show="vncSection" class="fold-body">
+              <label class="checkbox-label"><input v-model="form.vnc_enabled" type="checkbox" /> {{ t('vnc.enableCheckbox') }}</label>
+              <div v-if="form.vnc_enabled" class="editor-fields">
+                <label>{{ t('vnc.hostLabel') }}<input v-model="form.vnc_host" :placeholder="t('vnc.hostPlaceholder')" /></label>
+                <label class="port-field">{{ t('vnc.portLabel') }}<input v-model.number="form.vnc_port" type="number" min="1" max="65535" /></label>
+              </div>
+              <div v-if="form.vnc_enabled" class="editor-fields">
+                <label>{{ t('vnc.passwordLabel') }}<input v-model="form.vnc_password" type="password" autocomplete="new-password" :placeholder="form.has_vnc_password && !form.clear_vnc_password ? t('vnc.passwordSavedPlaceholder') : t('vnc.passwordOptionalPlaceholder')" @input="form.clear_vnc_password = form.vnc_password ? false : form.clear_vnc_password" /></label>
+                <label v-if="form.has_vnc_password" class="checkbox-label"><input v-model="form.clear_vnc_password" type="checkbox" :disabled="!!form.vnc_password" /> {{ t('vnc.clearPassword') }}</label>
+              </div>
+              <p class="hint">{{ t('vnc.sectionHint') }}</p>
+            </div>
           </section>
         </div>
         <div class="editor-column">
@@ -567,6 +611,37 @@ defineExpose({ show, duplicate, close })
       </div>
       <footer class="target-editor-footer"><p v-if="error" class="error" role="alert">{{ display(error) }}</p><p v-else-if="testNotice" class="test-success" role="status">{{ display(testNotice) }}</p><div class="editor-footer-row"><span>{{ t('text.aa8c7ac8293c') }}</span><button type="button" :disabled="busy || probing || testing || !form.host.trim()" @click="testConnection">{{ display(testing ? t('editor.testingConnection') : t('editor.testConnection')) }}</button><button type="button" :disabled="busy || testing" @click="close">{{ t('text.2cd0f3be8738') }}</button><button class="primary" :disabled="busy || probing || testing">{{ display(busy ? t('text.ff509c9ba052') : t('text.f5dede740ee0')) }}</button></div></footer>
     </form>
+  </dialog>
+  <dialog ref="windowsGuideDialog" class="windows-guide-dialog" data-windows-guide-dialog aria-labelledby="windows-guide-title">
+    <div class="windows-guide-header">
+      <h3 id="windows-guide-title">{{ t('editor.windowsGuideTitle') }}</h3>
+      <button type="button" class="close-button" :aria-label="t('text.64280f0409a6')" @click="closeWindowsGuide">×</button>
+    </div>
+    <div class="windows-guide-body">
+      <p class="hint">{{ t('editor.windowsGuideIntro') }}</p>
+      <ol class="windows-guide-steps">
+        <li>
+          <strong>{{ t('editor.windowsStep1Title') }}</strong>
+          <p>{{ t('editor.windowsStep1Desc') }}</p>
+        </li>
+        <li>
+          <strong>{{ t('editor.windowsStep2Title') }}</strong>
+          <p>{{ t('editor.windowsStep2Desc') }}</p>
+        </li>
+        <li>
+          <strong>{{ t('editor.windowsStep3Title') }}</strong>
+          <p>{{ t('editor.windowsStep3Desc') }}</p>
+        </li>
+        <li>
+          <strong>{{ t('editor.windowsStep4Title') }}</strong>
+          <p>{{ t('editor.windowsStep4Desc') }}</p>
+        </li>
+      </ol>
+    </div>
+    <div class="windows-guide-footer">
+      <button type="button" class="primary" data-apply-windows-preset @click="applyWindowsPreset">{{ t('editor.windowsApplyPreset') }}</button>
+      <button type="button" @click="closeWindowsGuide">{{ t('feature.close') }}</button>
+    </div>
   </dialog>
 </template>
 
@@ -1355,6 +1430,86 @@ defineExpose({ show, duplicate, close })
   .editor-switch {
     font-size: 11px;
   }
+}
+
+.windows-guide-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle, var(--panel));
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.windows-guide-dialog {
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel, #fff);
+  color: var(--text);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+}
+
+.windows-guide-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.windows-guide-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.windows-guide-header h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.windows-guide-body {
+  padding: 14px 18px;
+  overflow-y: auto;
+  max-height: 65vh;
+}
+
+.windows-guide-steps {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.windows-guide-steps li strong {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 3px;
+}
+
+.windows-guide-steps li p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.windows-guide-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
 }
 
 @media (max-width: 600px) {

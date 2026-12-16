@@ -27,6 +27,10 @@ export interface Target {
   allowed_sources: string[]
   source_mode: string
   enabled: boolean
+  vnc_enabled?: boolean
+  vnc_host?: string
+  vnc_port?: number
+  has_vnc_password?: boolean
   root_password_mode?: 'same_as_login' | 'custom'
   has_root_password?: boolean
   revision: number

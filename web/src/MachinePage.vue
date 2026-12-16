@@ -14,6 +14,7 @@ import type { Target } from './api'
 import type { TerminalConnectionInfo } from './terminal-transport'
 import TerminalPanel from './TerminalPanel.vue'
 import TerminalQuickActions from './TerminalQuickActions.vue'
+import VncPanel from './VncPanel.vue'
 import FileWorkspace from './FileWorkspace.vue'
 import MachineInfo from './MachineInfo.vue'
 import MachineAIPanel from './MachineAIPanel.vue'
@@ -53,6 +54,18 @@ provide(connectionErrorsKey, {
 
 const files = ref<InstanceType<typeof FileWorkspace>>()
 const connectionInfo = ref<InstanceType<typeof ConnectionInfo>>()
+const mainMode = ref<'terminal' | 'vnc'>('terminal')
+const vncMounted = ref(false)
+const vncConnected = ref(false)
+const vncStatus = ref('')
+function openDesktopMode() {
+  if (!props.target.vnc_enabled) return
+  vncMounted.value = true
+  mainMode.value = 'vnc'
+}
+watch(() => props.target.vnc_enabled, (enabled) => {
+  if (!enabled && mainMode.value === 'vnc') mainMode.value = 'terminal'
+})
 const dirty = ref(0),
   transferring = ref(false),
   leaving = ref(false)
@@ -550,13 +563,13 @@ defineExpose({ leave })
               v-for="session in sessions"
               :key="session.id"
               class="terminal-tab"
-              :class="{ active: session.id === activeID }"
+              :class="{ active: mainMode === 'terminal' && session.id === activeID }"
             >
               <button
                 role="tab"
-                :aria-selected="session.id === activeID"
+                :aria-selected="mainMode === 'terminal' && session.id === activeID"
                 :title="display(session.status)"
-                @click="activeID = session.id"
+                @click="mainMode = 'terminal'; activeID = session.id"
               >
                 <i :class="{ online: session.connected }" />{{
                   display(session.name)
@@ -568,9 +581,25 @@ defineExpose({ leave })
                 ×
               </button>
             </div>
-            <button :aria-label="t('text.14ee5380fc86')" :disabled="!target.enabled" @click="addTerminal()">＋</button>
+            <button :aria-label="t('text.14ee5380fc86')" :disabled="!target.enabled" @click="mainMode = 'terminal'; addTerminal()">＋</button>
+            <div
+              v-if="target.vnc_enabled"
+              class="terminal-tab vnc-mode-tab"
+              :class="{ active: mainMode === 'vnc' }"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-vnc-tab
+                :aria-selected="mainMode === 'vnc'"
+                :title="display(vncStatus || t('vnc.tabLabel'))"
+                @click="openDesktopMode"
+              >
+                <i :class="{ online: vncConnected }" />{{ t('vnc.tabLabel') }}
+              </button>
+            </div>
           </div>
-          <div class="terminal-tabs-actions">
+          <div v-show="mainMode === 'terminal'" class="terminal-tabs-actions">
             <button
               class="terminal-root-password-button"
               :title="t('machine.rootPasswordHint')"
@@ -596,10 +625,10 @@ defineExpose({ leave })
           :selection="selection"
           :ref="(instance) => setTerminalRef(session.id, instance)"
           v-for="session in sessions"
-          v-show="session.id === activeID"
+          v-show="mainMode === 'terminal' && session.id === activeID"
           :key="session.id"
           :target="target"
-          :active="session.id === activeID"
+          :active="mainMode === 'terminal' && session.id === activeID"
           :initial-directory="session.initialDirectory"
           :theme="theme"
           @connection="session.connection = $event"
@@ -611,11 +640,26 @@ defineExpose({ leave })
             }
           "
         />
-        <div v-if="!sessions.length" class="terminal-empty">
+        <VncPanel
+          v-if="vncMounted && target.vnc_enabled"
+          v-show="mainMode === 'vnc'"
+          :target="target"
+          :selection="selection"
+          :active="mainMode === 'vnc'"
+          :theme="theme"
+          @status="
+            (status, connected) => {
+              vncStatus = status
+              vncConnected = connected
+            }
+          "
+        />
+        <div v-if="mainMode === 'terminal' && !sessions.length" class="terminal-empty">
           <p>{{ display(target.enabled ? t('text.0c1413f34b4a') : t('text.08e9c5ba2803')) }}</p>
           <button :disabled="!target.enabled" @click="addTerminal()">{{ t('text.14ee5380fc86') }}</button>
         </div>
         <TerminalQuickActions
+          v-show="mainMode === 'terminal'"
           :can-manage="canManage"
           :target-id="target.id"
           :target-name="target.name"

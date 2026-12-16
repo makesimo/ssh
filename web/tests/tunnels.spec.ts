@@ -98,6 +98,15 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(serviceGuide).toBeVisible()
       await expect(serviceGuide).toContainText(`sudo systemctl status ssh-gateway-tunnel-${tunnelID}`)
       await expect(serviceGuide).toContainText(`sudo systemctl stop ssh-gateway-tunnel-${tunnelID}`)
+
+      // Switch to Windows (PowerShell) tab and verify PowerShell one-click install + service commands.
+      await installDialog.locator('[data-install-platform="windows"]').click()
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/tunnels/install.ps1')
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableSSH')
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableVNC')
+      await expect(serviceGuide).toContainText(`Get-Service ssh-gateway-tunnel-${tunnelID}`)
+      await installDialog.locator('[data-install-platform="linux"]').click()
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/tunnels/install.sh')
       await expect(serviceGuide).toContainText(`sudo systemctl start ssh-gateway-tunnel-${tunnelID}`)
 
       // 2. Start the real standalone tunnel agent process and verify the UI flips to Online automatically.
