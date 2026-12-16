@@ -277,10 +277,11 @@ async function jumpToPath() {
     pathInput.value = root.value || ''
     return
   }
+  const isWindowsDrivePath = /^[a-zA-Z]:([\\/].*)?$/.test(raw)
   if (
     raw.includes('\0') ||
     raw.length > 4096 ||
-    (raw !== '~' && !raw.startsWith('~/') && !raw.startsWith('/'))
+    (raw !== '~' && !raw.startsWith('~/') && !raw.startsWith('/') && !isWindowsDrivePath)
   ) {
     pathError.value = msg('files.invalidJumpPath')
     return
@@ -341,9 +342,6 @@ function selectEntry(entry: FileEntry) {
   pathInput.value = root.value
   pathError.value = ''
   rememberDirectory(root.value)
-  if (entry.kind !== 'directory') {
-    void open(entry)
-  }
 }
 async function toggle(entry: FileEntry) {
   selectEntry(entry)

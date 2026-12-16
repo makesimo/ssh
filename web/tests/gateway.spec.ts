@@ -13,7 +13,7 @@ test('登录、录入、中转设置、网页终端、来源限制、日志与�
   await page.getByRole('button', { name: '进入中转台' }).click()
   await expect(page.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
 
-  await page.locator('.page-heading-actions').getByRole('button', { name: '＋ 添加 SSH', exact: true }).click()
+  await page.locator('.page-heading-actions').getByRole('button', { name: '＋ 添加终端', exact: true }).click()
   const editor = page.locator('.target-editor')
   await editor.getByLabel('名称', { exact: true }).fill('浏览器验证机器')
   await editor.getByLabel('主机 IP / 域名').fill(fixture.target.host)

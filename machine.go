@@ -173,6 +173,88 @@ type fileEntry struct {
 	Modified time.Time `json:"modified"`
 }
 
+func isWindowsDriveName(name string) bool {
+	if len(name) != 2 || name[1] != ':' {
+		return false
+	}
+	return (name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z')
+}
+
+func isWindowsDriveRoot(p string) bool {
+	return len(p) == 3 && p[0] == '/' && isWindowsDriveName(p[1:])
+}
+
+const windowsDrivesScript = `$ErrorActionPreference='SilentlyContinue'
+[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { $_.Name.TrimEnd('\') }`
+
+var windowsDrivesCommand = encodePowerShellCommand(windowsDrivesScript)
+
+func parseWindowsDrives(data string) []fileEntry {
+	seen := make(map[string]struct{})
+	var items []fileEntry
+	for _, line := range strings.Split(data, "\n") {
+		drive := strings.TrimSpace(line)
+		drive = strings.TrimRight(drive, "\\/")
+		if !isWindowsDriveName(drive) {
+			continue
+		}
+		drive = strings.ToUpper(drive)
+		if _, ok := seen[drive]; ok {
+			continue
+		}
+		seen[drive] = struct{}{}
+		items = append(items, fileEntry{
+			Name: drive,
+			Path: "/" + drive,
+			Kind: "directory",
+		})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	return items
+}
+
+func listWindowsRootDrives(ctx context.Context, client *ssh.Client, c *sftp.Client) ([]fileEntry, error) {
+	// 优先直接读取 SFTP "/"（不经过 RealPath，避免 Windows RealPath("/") 解析为当前盘或 //./）。
+	if entries, err := c.ReadDirContext(ctx, "/"); err == nil && len(entries) > 0 {
+		allDrives := true
+		items := make([]fileEntry, 0, len(entries))
+		for _, st := range entries {
+			name := strings.TrimRight(st.Name(), "\\/")
+			if !isWindowsDriveName(name) {
+				allDrives = false
+				break
+			}
+			drive := strings.ToUpper(name)
+			items = append(items, fileEntry{
+				Name:     drive,
+				Path:     "/" + drive,
+				Kind:     "directory",
+				Modified: st.ModTime(),
+			})
+		}
+		if allDrives && len(items) > 0 {
+			sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+			return items, nil
+		}
+	}
+	// 兼容未启用 WindowsRootEnumeratesDrives 的旧版 Agent 或 OpenSSH for Windows：通过只读 PowerShell 枚举盘符。
+	session, err := client.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	defer session.Close()
+	out, err := session.Output(windowsDrivesCommand)
+	if err != nil {
+		return nil, err
+	}
+	items := parseWindowsDrives(string(out))
+	if len(items) == 0 {
+		return nil, fail(404, "未找到可用的 Windows 磁盘驱动器")
+	}
+	return items, nil
+}
+
 func cleanRemote(p string) (string, error) {
 	if strings.ContainsRune(p, 0) || len(p) > 4096 {
 		return "", fail(400, "文件路径无效")
@@ -185,6 +267,23 @@ func cleanRemote(p string) (string, error) {
 	}
 	return path.Clean(p), nil
 }
+func normalizeWindowsPath(p string) (string, bool) {
+	if len(p) < 2 || p[1] != ':' {
+		return p, false
+	}
+	drive := p[0]
+	if !((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) {
+		return p, false
+	}
+	if len(p) > 2 && p[2] != '\\' && p[2] != '/' {
+		return p, false
+	}
+	rest := strings.ReplaceAll(p[2:], "\\", "/")
+	if rest == "" {
+		return "/" + p[:2], true
+	}
+	return "/" + p[:2] + rest, true
+}
 func cleanLocatePath(p string) (string, bool, error) {
 	if strings.ContainsRune(p, 0) || len(p) > 4096 || !utf8.ValidString(p) {
 		return "", false, fail(400, "文件路径无效")
@@ -194,6 +293,9 @@ func cleanLocatePath(p string) (string, bool, error) {
 	}
 	if strings.HasPrefix(p, "~/") {
 		return strings.TrimPrefix(p, "~/"), true, nil
+	}
+	if normalized, ok := normalizeWindowsPath(p); ok {
+		p = normalized
 	}
 	if !path.IsAbs(p) {
 		return "", false, fail(400, "请使用绝对路径")
@@ -412,8 +514,18 @@ func (web *Web) files(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.Close()
 	var result any = map[string]bool{"ok": true}
+	isWin := web.isWindowsMachine(ctx, client)
 	switch in.Op {
 	case "list":
+		if isWin && p == "/" {
+			var items []fileEntry
+			items, err = listWindowsRootDrives(ctx, client, c)
+			if err != nil {
+				break
+			}
+			result = map[string]any{"path": "/", "entries": items}
+			break
+		}
 		p, err = c.RealPath(p)
 		if err != nil {
 			break
@@ -425,6 +537,16 @@ func (web *Web) files(w http.ResponseWriter, r *http.Request) {
 		}
 		result = map[string]any{"path": p, "entries": items}
 	case "locate":
+		if !locateHome && isWin && p == "/" {
+			var items []fileEntry
+			items, err = listWindowsRootDrives(ctx, client, c)
+			if err != nil {
+				err = locateError(err)
+				break
+			}
+			result = map[string]any{"path": "/", "kind": "directory", "entries": items}
+			break
+		}
 		if locateHome {
 			var home string
 			home, err = c.RealPath(".")
@@ -531,13 +653,13 @@ func (web *Web) files(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "delete":
-		if p == "." || p == "/" {
+		if p == "." || p == "/" || (isWin && isWindowsDriveRoot(p)) {
 			err = fail(400, "不能删除根目录")
 			break
 		}
 		err = removeRemote(ctx, c, p, 0)
 	case "rename":
-		if p == "." || p == "/" || in.Name == "" || in.Name == "." || in.Name == ".." || strings.ContainsAny(in.Name, "/\x00") || !utf8.ValidString(in.Name) {
+		if p == "." || p == "/" || (isWin && isWindowsDriveRoot(p)) || in.Name == "" || in.Name == "." || in.Name == ".." || strings.ContainsAny(in.Name, "/\x00") || !utf8.ValidString(in.Name) {
 			err = fail(400, "文件路径无效")
 			break
 		}
@@ -629,6 +751,19 @@ func (web *Web) transfer(w http.ResponseWriter, r *http.Request) {
 
 const resourceCommand = "uname -s; head -n 1 /proc/stat; cat /proc/meminfo; printf '\n__GW_DISK__\n'; LC_ALL=C df -Pk / 2>/dev/null; true"
 
+const windowsResourceScript = `$ErrorActionPreference='SilentlyContinue'
+[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+$cpu=Get-CimInstance Win32_PerfRawData_PerfOS_Processor -Filter "Name='_Total'"
+$os=Get-CimInstance Win32_OperatingSystem
+$drive=if($env:SystemDrive){$env:SystemDrive}else{'C:'}
+$di=[System.IO.DriveInfo]::new($drive)
+Write-Output 'Windows'
+if($cpu){Write-Output ('CPU ' + $cpu.Timestamp_Sys100NS + ' ' + $cpu.PercentProcessorTime)}
+if($os){Write-Output ('MEM ' + $os.TotalVisibleMemorySize + ' ' + $os.FreePhysicalMemory)}
+if($di -and $di.TotalSize -gt 0){Write-Output ('DISK ' + $di.TotalSize + ' ' + $di.AvailableFreeSpace)}`
+
+var windowsResourceCommand = encodePowerShellCommand(windowsResourceScript)
+
 type resourceSample struct {
 	Time            time.Time `json:"time"`
 	Total           uint64    `json:"cpu_total"`
@@ -639,6 +774,50 @@ type resourceSample struct {
 	MemoryReady     bool      `json:"memory_ready"`
 	DiskUsage       float64   `json:"disk_usage"`
 	DiskReady       bool      `json:"disk_ready"`
+}
+
+func parseWindowsResources(data string) (resourceSample, error) {
+	out := resourceSample{Time: time.Now().UTC()}
+	lines := strings.Split(data, "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "Windows" {
+		return out, fail(422, "无法读取目标 Windows 资源信息")
+	}
+	for _, line := range lines[1:] {
+		f := strings.Fields(line)
+		if len(f) < 3 {
+			continue
+		}
+		switch f[0] {
+		case "CPU":
+			total, err1 := strconv.ParseUint(f[1], 10, 64)
+			idle, err2 := strconv.ParseUint(f[2], 10, 64)
+			if err1 == nil && err2 == nil && total > 0 {
+				// 100ns ticks 换算为毫秒，避免超过 JavaScript Number.MAX_SAFE_INTEGER 导致差值精度丢失。
+				out.Total = total / 10000
+				out.Idle = idle / 10000
+				out.CPUReady = true
+			}
+		case "MEM":
+			totalKB, err1 := strconv.ParseUint(f[1], 10, 64)
+			freeKB, err2 := strconv.ParseUint(f[2], 10, 64)
+			if err1 == nil && err2 == nil && totalKB > 0 && freeKB <= totalKB && totalKB < 1<<54 {
+				out.MemoryTotal = totalKB * 1024
+				out.MemoryAvailable = freeKB * 1024
+				out.MemoryReady = true
+			}
+		case "DISK":
+			total, err1 := strconv.ParseUint(f[1], 10, 64)
+			avail, err2 := strconv.ParseUint(f[2], 10, 64)
+			if err1 == nil && err2 == nil && total > 0 && avail <= total {
+				usage := float64(total-avail) / float64(total) * 100
+				if usage >= 0 && usage <= 100 {
+					out.DiskUsage = usage
+					out.DiskReady = true
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func parseResources(data string) (resourceSample, error) {
@@ -698,7 +877,7 @@ func parseResources(data string) (resourceSample, error) {
 	return out, nil
 }
 func (web *Web) resources(w http.ResponseWriter, r *http.Request) {
-	client, _, done, err := web.machineClient(r, 4*time.Second)
+	client, ctx, done, err := web.machineClient(r, 8*time.Second)
 	if err != nil {
 		machineFailure(w, err)
 		return
@@ -711,6 +890,20 @@ func (web *Web) resources(w http.ResponseWriter, r *http.Request) {
 	}
 	defer session.Close()
 	// 固定命令，不拼接用户路径，不读取进程或环境凭证。
+	if web.isWindowsMachine(ctx, client) {
+		out, err := session.Output(windowsResourceCommand)
+		if err != nil {
+			machineFailure(w, fail(422, "无法读取目标 Windows 资源信息"))
+			return
+		}
+		sample, err := parseWindowsResources(string(out))
+		if err != nil {
+			machineFailure(w, err)
+			return
+		}
+		jsonResponse(w, 200, sample)
+		return
+	}
 	out, err := session.Output(resourceCommand)
 	if err != nil {
 		machineFailure(w, fail(422, "无法读取目标 Linux 资源信息"))

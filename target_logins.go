@@ -240,7 +240,7 @@ func (s *Store) prepareLogins(ctx context.Context, in *PutInput, old record, res
 			if secret.Password == "" && exists && previous.AuthType == input.AuthType {
 				secret = previous
 			}
-			if secret.Password == "" {
+			if secret.Password == "" && !isTunnelAgentSSHTarget(in.TunnelID, in.Host) {
 				return nil, nil, fmt.Errorf("请填写目标账号 %s 的密码", input.User)
 			}
 		case "private_key":

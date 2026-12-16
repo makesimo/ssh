@@ -450,6 +450,13 @@ func (s *Store) draftAuthMethod(ctx context.Context, in DraftTestInput) (ssh.Aut
 				password = sec.Password
 			}
 		}
+		if password == "" && isTunnelAgentSSHTarget(in.TunnelID, in.Host) {
+			token, err := s.RevealTunnelToken(ctx, in.TunnelID)
+			if err != nil {
+				return nil, err
+			}
+			password = token
+		}
 		if password == "" {
 			return nil, fmt.Errorf("请填写目标密码")
 		}

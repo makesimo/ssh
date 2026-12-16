@@ -14,13 +14,8 @@ import (
 	gateway "ssh-gateway"
 )
 
-func (a *App) machineCore() (*gateway.Desktop, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core == nil {
-		return nil, fmt.Errorf("服务未初始化")
-	}
-	return a.core, nil
+func (a *App) machineCore() (gateway.DesktopBackend, error) {
+	return a.activeBackend()
 }
 func (a *App) MachineCall(id, target, operation, body string) (gateway.DesktopReply, error) {
 	return a.MachineCallConnection(id, target, operation, body, "")
@@ -209,6 +204,60 @@ func (a *App) openMachineWindow(target, selection string) error {
 	// Keep the one-use login ticket on the loopback server; never send it to an external browser.
 	a.application.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title: machineWindowTitle(machine.Name), URL: a.windowLanguage(address),
+		Width: 1440, Height: 960, MinWidth: 800, MinHeight: 600,
+	})
+	return nil
+}
+
+// OpenVNCWindow opens a standalone VNC remote desktop window for a target or tunnel.
+func (a *App) OpenVNCWindow(kind, id, selection string) error {
+	core, err := a.machineCore()
+	if err != nil {
+		return err
+	}
+	var name string
+	switch kind {
+	case "target":
+		reply, err := core.Call("GET", "/targets/"+url.PathEscape(id), "")
+		if err != nil {
+			return err
+		}
+		if reply.Status != 200 {
+			return replyError(reply)
+		}
+		var machine struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(reply.Data, &machine); err != nil {
+			return err
+		}
+		name = machine.Name
+	case "tunnel":
+		reply, err := core.Call("GET", "/tunnels/"+url.PathEscape(id), "")
+		if err != nil {
+			return err
+		}
+		if reply.Status != 200 {
+			return replyError(reply)
+		}
+		var body struct {
+			Item struct {
+				Name string `json:"name"`
+			} `json:"item"`
+		}
+		if err := json.Unmarshal(reply.Data, &body); err != nil {
+			return err
+		}
+		name = body.Item.Name
+	default:
+		return fmt.Errorf("不支持的 VNC 窗口类型")
+	}
+	address, err := core.VNCWindowURL(kind, id, selection)
+	if err != nil {
+		return err
+	}
+	a.application.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title: "VNC-" + name + " — SSH Gateway", URL: a.windowLanguage(address),
 		Width: 1440, Height: 960, MinWidth: 800, MinHeight: 600,
 	})
 	return nil

@@ -53,6 +53,7 @@ var defaultTunnelLANPrefixes = []netip.Prefix{
 type TunnelAgentConfig struct {
 	ServerURL          string
 	Token              string
+	ClientID           string
 	Hostname           string
 	LocalIPs           []string
 	Version            string
@@ -108,8 +109,8 @@ func normalizeTunnelWebSocketURL(raw string) (string, error) {
 	u.Fragment = ""
 	u.RawQuery = ""
 	p := strings.TrimRight(u.Path, "/")
-	if !strings.HasSuffix(p, "/api/tunnels/connect") {
-		u.Path = p + "/api/tunnels/connect"
+	if !strings.HasSuffix(p, "/api/public/tunnels/connect") && !strings.HasSuffix(p, "/api/tunnels/connect") {
+		u.Path = p + "/api/public/tunnels/connect"
 	} else {
 		u.Path = p
 	}
@@ -189,6 +190,7 @@ func RunTunnelAgent(ctx context.Context, cfg TunnelAgentConfig) error {
 			cfg.Hostname = h
 		}
 	}
+	cfg.ClientID = resolveAgentClientID(cfg.ClientID, cfg.Hostname)
 	if cfg.Version == "" {
 		cfg.Version = updater.Version
 	}
@@ -327,6 +329,9 @@ func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig
 	defer dialCancel()
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+cfg.Token)
+	if cfg.ClientID != "" {
+		headers.Set("X-Tunnel-Client-ID", cfg.ClientID)
+	}
 	if cfg.Hostname != "" {
 		headers.Set("X-Tunnel-Hostname", cfg.Hostname)
 	}

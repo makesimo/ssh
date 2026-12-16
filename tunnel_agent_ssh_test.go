@@ -344,6 +344,32 @@ func TestTunnelAgentBuiltInSSHTokenFallbackAndPublicKeyAuth(t *testing.T) {
 	}
 	_ = c.Close()
 
+	// A2. 网关创建 agent.internal:22 目标时留空密码，后端自动使用所选通道令牌完成 CheckTarget 与 TestDraft。
+	autoTokenTarget := PutInput{
+		Target: Target{
+			ID:             "win-auto-token",
+			Name:           "免填密码 Windows 终端",
+			OSType:         "windows",
+			TunnelID:       tunToken.ID,
+			Host:           TunnelAgentSSHHost,
+			Port:           TunnelAgentSSHPort,
+			User:           "windows",
+			AuthType:       "password",
+			RelayUser:      "relay-win-auto-token",
+			AllowedSources: []string{"127.0.0.1"},
+			SourceMode:     "private",
+			Enabled:        true,
+		},
+		TargetPassword: "",
+		RelayPassword:  "relay-auto-token-1234",
+	}
+	if res := f.request(t, "POST", "/api/targets", autoTokenTarget, nil); res.StatusCode != 200 {
+		t.Fatalf("agent.internal 留空密码创建目标失败：%d", res.StatusCode)
+	}
+	if err := f.store.CheckTarget(context.Background(), "win-auto-token"); err != nil {
+		t.Fatalf("留空密码目标自动使用通道令牌连接失败：%v", err)
+	}
+
 	// B. 公钥认证模式：授权公钥通过，未授权公钥拒绝。
 	pubGood, privGood, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

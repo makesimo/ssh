@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/ssh"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"ssh-gateway/updater"
 	"strings"
 	"sync"
@@ -25,17 +27,74 @@ type DesktopSettings struct {
 	Port        int    `json:"port"`
 	ConnectHost string `json:"connect_host"`
 }
+
+type RemoteServerEntry struct {
+	URL         string `json:"url"`
+	Label       string `json:"label,omitempty"`
+	InsecureTLS bool   `json:"insecure_tls,omitempty"`
+}
+
 type DesktopInfo struct {
-	MessageKey    string          `json:"message_key,omitempty"`
-	MessageParams []any           `json:"message_params,omitempty"`
-	Ready         bool            `json:"ready"`
-	NeedsSetup    bool            `json:"needs_setup"`
-	DataDir       string          `json:"data_dir"`
-	Listen        string          `json:"listen"`
-	Error         string          `json:"error"`
-	Active        int64           `json:"active"`
-	Settings      DesktopSettings `json:"settings"`
-	Version       string          `json:"version"`
+	MessageKey       string              `json:"message_key,omitempty"`
+	MessageParams    []any               `json:"message_params,omitempty"`
+	Ready            bool                `json:"ready"`
+	NeedsSetup       bool                `json:"needs_setup"`
+	DataDir          string              `json:"data_dir"`
+	Listen           string              `json:"listen"`
+	Error            string              `json:"error"`
+	Active           int64               `json:"active"`
+	Settings         DesktopSettings     `json:"settings"`
+	Version          string              `json:"version"`
+	Mode             string              `json:"mode,omitempty"`
+	ServerURL        string              `json:"server_url,omitempty"`
+	ServerLabel      string              `json:"server_label,omitempty"`
+	InsecureTLS      bool                `json:"insecure_tls,omitempty"`
+	LocalInitialized bool                `json:"local_initialized"`
+	RecentServers    []RemoteServerEntry `json:"recent_servers,omitempty"`
+}
+
+// DesktopBackend abstracts local embedded gateway and remote HTTP/WebSocket gateway access.
+type DesktopBackend interface {
+	Call(method, path, body string) (DesktopReply, error)
+	MachineCall(ctx context.Context, target, operation, body string, queries ...string) (DesktopReply, error)
+	Transfer(ctx context.Context, target, remote string, upload, overwrite bool, input io.Reader, output io.Writer, queries ...string) error
+	OpenTerminal(id, target string, emit func(TerminalEvent), selections ...string) error
+	TerminalInput(id, data string, columns, rows int) error
+	InjectRootPassword(id string) error
+	AckTerminal(id string)
+	CloseTerminal(id string)
+	MachineWindowURL(target string, selections ...string) (string, error)
+	VNCWindowURL(kind, id, selection string) (string, error)
+	Close()
+}
+
+// IsLocalDataInitialized checks whether dir already contains an initialized local gateway
+// without creating directories, database files, or keys.
+func IsLocalDataInitialized(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(dir, "restore.pending")); err == nil {
+		return true
+	}
+	dbPath := filepath.Join(dir, "gateway.db")
+	st, err := os.Stat(dbPath)
+	if err != nil || st.IsDir() || st.Size() == 0 {
+		return false
+	}
+	dsn := "file:" + filepath.ToSlash(dbPath) + "?mode=ro&_pragma=busy_timeout(2000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var exists int
+	if err := db.QueryRowContext(ctx, `SELECT 1 FROM settings WHERE name='admin_password' LIMIT 1`).Scan(&exists); err != nil {
+		return false
+	}
+	return exists == 1
 }
 type DesktopReply struct {
 	Status int             `json:"status"`
@@ -185,7 +244,19 @@ func (d *Desktop) Info() DesktopInfo {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, err := d.store.adminHash(d.ctx)
-	return DesktopInfo{Ready: !d.closed, NeedsSetup: errors.Is(err, sql.ErrNoRows), DataDir: d.dir, Listen: d.address, Error: d.listenError, Active: d.activeLocked(), Settings: d.settings, Version: updater.Version}
+	needsSetup := errors.Is(err, sql.ErrNoRows)
+	return DesktopInfo{
+		Ready:            !d.closed,
+		NeedsSetup:       needsSetup,
+		DataDir:          d.dir,
+		Listen:           d.address,
+		Error:            d.listenError,
+		Active:           d.activeLocked(),
+		Settings:         d.settings,
+		Version:          updater.Version,
+		Mode:             "local",
+		LocalInitialized: !needsSetup,
+	}
 }
 func (d *Desktop) request(method, path, body string) *http.Request {
 	r, _ := http.NewRequestWithContext(d.ctx, method, "http://localhost/api"+path, strings.NewReader(body))

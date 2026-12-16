@@ -203,7 +203,7 @@ button.danger:hover:not(:disabled) {
   border-color: var(--danger-solid-hover);
 }
 
-input, textarea {
+input, textarea, select {
   width: 100%;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
@@ -217,18 +217,37 @@ input, textarea {
     background-color var(--duration-fast) var(--ease);
 }
 
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 32px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+  text-overflow: ellipsis;
+}
+
+select option,
+select optgroup {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
 input:hover:not(:disabled):not(:focus),
-textarea:hover:not(:disabled):not(:focus) {
+textarea:hover:not(:disabled):not(:focus),
+select:hover:not(:disabled):not(:focus) {
   border-color: var(--border-strong);
 }
 
-input:focus, textarea:focus {
+input:focus, textarea:focus, select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
-input:disabled, textarea:disabled {
-  background: var(--bg-input-disabled);
+input:disabled, textarea:disabled, select:disabled {
+  background-color: var(--bg-input-disabled);
   color: var(--text-muted);
   cursor: not-allowed;
 }
@@ -747,12 +766,15 @@ label {
 
 .sidebar-bottom .relay-settings-link {
   display: block;
+  width: 100%;
+  margin: 6px 0 0;
   border: 0;
-  padding: 0;
+  padding: 2px 0;
   background: transparent;
-  text-align: left;
+  text-align: center;
   border-radius: 3px;
   color: var(--accent-text);
+  font-size: 11.5px;
   font-weight: 500;
 }
 
@@ -1497,6 +1519,53 @@ tbody tr:last-child td {
 .row-actions .terminal-button:hover:not(:disabled) {
   background: var(--accent-soft-hover);
   border-color: var(--accent);
+}
+
+.row-actions .vnc-window-button,
+.tunnel-row-actions .vnc-window-button {
+  color: #0284c7;
+  border-color: rgba(2, 132, 199, 0.35);
+  background: rgba(2, 132, 199, 0.08);
+  font-weight: 600;
+}
+
+:root[data-theme='dark'] .row-actions .vnc-window-button,
+:root[data-theme='dark'] .tunnel-row-actions .vnc-window-button {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.38);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.row-actions .vnc-window-button:hover:not(:disabled),
+.tunnel-row-actions .vnc-window-button:hover:not(:disabled) {
+  background: rgba(2, 132, 199, 0.16);
+  border-color: #0284c7;
+}
+
+:root[data-theme='dark'] .row-actions .vnc-window-button:hover:not(:disabled),
+:root[data-theme='dark'] .tunnel-row-actions .vnc-window-button:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: #38bdf8;
+}
+
+.target-os-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #2563eb;
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  background: rgba(37, 99, 235, 0.08);
+  flex-shrink: 0;
+}
+
+:root[data-theme='dark'] .target-os-badge {
+  color: #60a5fa;
+  border-color: rgba(96, 165, 250, 0.35);
+  background: rgba(96, 165, 250, 0.12);
 }
 
 .actions-heading {
@@ -2327,4 +2396,249 @@ dialog::backdrop {
   .admin-menu {
     gap: 6px;
   }
+}
+
+/* Server mode switcher & remote server selector */
+.server-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+}
+
+.server-mode-switch button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.server-mode-switch button.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.server-http-warning,
+.server-tls-warning {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin: 2px 0 6px;
+}
+
+.login-recent-servers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+
+.login-recent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.server-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.server-chip.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.server-chip-pick {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  padding: 4px 8px 4px 10px;
+  cursor: pointer;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-chip.active .server-chip-pick {
+  color: var(--accent-text);
+}
+
+.server-chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  padding: 4px 8px 4px 4px;
+  cursor: pointer;
+}
+
+.server-chip-remove:hover {
+  color: var(--danger-text);
+}
+
+.sidebar-server-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 0 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sidebar-server-name {
+  width: 100%;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-switch-dialog {
+  width: min(500px, calc(100vw - 24px));
+}
+
+.server-switch-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.server-local-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.server-local-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.server-remote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.server-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.server-recent-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
+}
+
+.server-recent-heading {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.server-recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.server-recent-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  padding: 4px 6px;
+}
+
+.server-recent-main {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  padding: 4px 6px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.server-recent-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-recent-url {
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-recent-edit,
+.server-recent-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.server-recent-edit:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.server-recent-remove:hover {
+  background: var(--danger-bg);
+  color: var(--danger-text);
 }

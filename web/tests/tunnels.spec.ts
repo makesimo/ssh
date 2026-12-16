@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, connect as netConnect } from 'node:net'
 import { resolve } from 'node:path'
 
-const agentBin = resolve('../bin/agents/ssh-gateway-tunnel-linux-amd64')
+const agentBin = resolve('../bin/agents/ssh-ai-agent-linux-amd64')
 
 async function reserveFreePort(): Promise<number> {
   return await new Promise((resolvePort, reject) => {
@@ -75,15 +75,19 @@ for (const lang of ['zh-CN', 'en'] as const) {
     }
 
     try {
-      // 1. Open Reverse Tunnels workspace and create a tunnel.
-      await page.getByRole('button', { name: lang === 'en' ? 'Reverse tunnels' : '反连通道' }).click()
-      const tunnelHeading = page.getByRole('heading', { name: lang === 'en' ? 'Reverse tunnels' : '反连通道', exact: true })
+      // 1. Open Tunnel / Win workspace and create a tunnel.
+      await page.getByRole('button', { name: lang === 'en' ? 'Tunnel / Win' : '穿透/Win通道' }).click()
+      const tunnelHeading = page.getByRole('heading', { name: lang === 'en' ? 'Tunnel / Win' : '穿透/Win通道', exact: true })
       await expect(tunnelHeading).toBeVisible()
 
-      await page.locator('.tunnel-create-card').getByLabel(lang === 'en' ? 'Tunnel name' : '通道名称', { exact: true }).fill(tunnelName)
+      await page.locator('[data-open-create-tunnel]').click()
+      const createDialog = page.locator('.tunnel-create-dialog')
+      await expect(createDialog).toBeVisible()
+      await createDialog.getByLabel(lang === 'en' ? 'Tunnel name' : '通道名称', { exact: true }).fill(tunnelName)
       const createResPromise = page.waitForResponse(res => res.request().method() === 'POST' && res.url().endsWith('/api/tunnels'))
-      await page.getByRole('button', { name: lang === 'en' ? 'Create tunnel' : '创建通道并获取命令', exact: true }).click()
+      await createDialog.getByRole('button', { name: lang === 'en' ? 'Create tunnel' : '创建通道并获取命令', exact: true }).click()
       const createBody = await (await createResPromise).json()
+      await expect(createDialog).not.toBeVisible()
       tunnelID = createBody.item.id
       const token: string = createBody.token
       expect(token).toMatch(/^sgt_/)
@@ -92,7 +96,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
       const installDialog = page.locator('.tunnel-install-dialog')
       await expect(installDialog).toBeVisible()
       await expect(installDialog.locator('.tunnel-live-banner')).toContainText(lang === 'en' ? 'Waiting' : '等待接入')
-      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/tunnels/install.sh')
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/public/tunnels/install.sh')
       await expect(installDialog.locator('.tunnel-command-code').first()).toContainText(token)
       const serviceGuide = installDialog.locator('.tunnel-service-guide')
       await expect(serviceGuide).toBeVisible()
@@ -101,12 +105,12 @@ for (const lang of ['zh-CN', 'en'] as const) {
 
       // Switch to Windows (PowerShell) tab and verify PowerShell one-click install + service commands.
       await installDialog.locator('[data-install-platform="windows"]').click()
-      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/tunnels/install.ps1')
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/public/tunnels/install.ps1')
       await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableSSH')
       await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableVNC')
       await expect(serviceGuide).toContainText(`Get-Service ssh-gateway-tunnel-${tunnelID}`)
       await installDialog.locator('[data-install-platform="linux"]').click()
-      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/tunnels/install.sh')
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('/api/public/tunnels/install.sh')
       await expect(serviceGuide).toContainText(`sudo systemctl start ssh-gateway-tunnel-${tunnelID}`)
 
       // 2. Start the real standalone tunnel agent process and verify the UI flips to Online automatically.
@@ -121,8 +125,17 @@ for (const lang of ['zh-CN', 'en'] as const) {
 
       const tunnelRow = page.locator('.tunnel-workspace tbody tr').filter({ hasText: tunnelName })
       await expect(tunnelRow).toContainText(lang === 'en' ? 'Online' : '在线')
+      await expect(tunnelRow.locator('.tunnel-index-cell')).toHaveText(/^\d+$/)
       const rowHeight = await tunnelRow.evaluate(el => el.getBoundingClientRect().height)
       expect(rowHeight).toBeLessThanOrEqual(110)
+
+      // Search filter matches by tunnel name / client info and hides non-matching rows.
+      const searchInput = page.locator('[data-tunnel-search]')
+      await searchInput.fill('__no_such_tunnel_match__')
+      await expect(tunnelRow).toHaveCount(0)
+      await searchInput.fill(tunnelName)
+      await expect(tunnelRow).toHaveCount(1)
+      await searchInput.fill('')
 
       // 2b. Dynamically push a gateway server port down to the agent host and verify real TCP traffic.
       const agentPort = await reserveFreePort()
@@ -154,13 +167,13 @@ for (const lang of ['zh-CN', 'en'] as const) {
 
       // 3. Switch to SSH connections, add a machine selecting this tunnel, probe fingerprint, and save.
       await page.getByRole('button', { name: lang === 'en' ? 'SSH connections' : 'SSH 连接' }).first().click()
-      await page.getByRole('button', { name: lang === 'en' ? '＋ Add SSH' : '＋ 添加 SSH', exact: true }).first().click()
+      await page.getByRole('button', { name: lang === 'en' ? '＋ Add terminal' : '＋ 添加终端', exact: true }).first().click()
       const editor = page.locator('.target-editor')
       await editor.getByLabel(lang === 'en' ? 'Name' : '名称', { exact: true }).fill(machineName)
       await editor.getByLabel(lang === 'en' ? 'Host IP / Domain' : '主机 IP / 域名').fill(target.host)
       await editor.getByLabel(lang === 'en' ? 'SSH port' : 'SSH 端口').fill(String(target.port))
 
-      const tunnelSelect = editor.getByRole('combobox', { name: lang === 'en' ? 'Reverse tunnel (optional)' : '反连通道（可选）', exact: true })
+      const tunnelSelect = editor.getByRole('combobox', { name: lang === 'en' ? 'Tunnel / Win (optional)' : '穿透/Win通道（可选）', exact: true })
       await tunnelSelect.selectOption(tunnelID)
 
       await editor.getByLabel(lang === 'en' ? 'Target username' : '目标用户名', { exact: true }).fill(target.logins[0].user)

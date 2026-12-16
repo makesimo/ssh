@@ -16,6 +16,12 @@ export interface DesktopInfo {
     "active": number;
     "settings": DesktopSettings;
     "version": string;
+    "mode"?: string;
+    "server_url"?: string;
+    "server_label"?: string;
+    "insecure_tls"?: boolean;
+    "local_initialized": boolean;
+    "recent_servers"?: RemoteServerEntry[] | null;
 }
 
 export interface DesktopReply {
@@ -27,4 +33,10 @@ export interface DesktopSettings {
     "external": boolean;
     "port": number;
     "connect_host": string;
+}
+
+export interface RemoteServerEntry {
+    "url": string;
+    "label"?: string;
+    "insecure_tls"?: boolean;
 }

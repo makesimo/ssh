@@ -95,3 +95,67 @@ func TestHardwareDiskCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsHardwareAndResourceParsers(t *testing.T) {
+	hw := parseHardware("Windows\r\n__GW_HOST__\r\nWIN-SRV-01\r\n__GW_ARCH__\r\nAMD64\r\n__GW_KERNEL__\r\n10.0.20348\r\n__GW_WIN_OS__\r\nMicrosoft Windows Server 2022\r\n__GW_WIN_CPU_MODEL__\r\nIntel Xeon\r\n__GW_WIN_CPU_COUNT__\r\n4\r\n__GW_WIN_MEMORY__\r\n17179869184\r\n__GW_WIN_DISK__\r\n107374182400\r\n__GW_PRODUCT__\r\nVMware Virtual Platform\r\n__GW_END__\r\n")
+	if hw.Hostname != "WIN-SRV-01" || hw.OS != "Microsoft Windows Server 2022" || hw.Kernel != "10.0.20348" || hw.Architecture != "AMD64" || hw.CPUModel != "Intel Xeon" || hw.LogicalCPUs != 4 || hw.MemoryTotal != 16<<30 || hw.DiskTotal != 100<<30 || hw.Product != "VMware Virtual Platform" {
+		t.Fatalf("Windows 硬件解析错误：%+v", hw)
+	}
+	sample, err := parseWindowsResources("Windows\r\nCPU 134000000000000000 67000000000000000\r\nMEM 16777216 10485760\r\nDISK 200000000000 116000000000\r\n")
+	if err != nil {
+		t.Fatalf("Windows 资源解析失败：%v", err)
+	}
+	if !sample.CPUReady || sample.Total != 13400000000000 || sample.Idle != 6700000000000 || !sample.MemoryReady || sample.MemoryTotal != 16<<30 || sample.MemoryAvailable != 10<<30 || !sample.DiskReady || sample.DiskUsage < 41.9 || sample.DiskUsage > 42.1 {
+		t.Fatalf("Windows 资源解析结果异常：%+v", sample)
+	}
+	if _, err := parseWindowsResources("Linux\n"); err == nil {
+		t.Fatal("非 Windows 资源输出应返回错误")
+	}
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{`C:\Users\Admin`, "/C:/Users/Admin"},
+		{"D:/work/logs/", "/D:/work/logs"},
+		{"C:", "/C:"},
+	} {
+		got, home, err := cleanLocatePath(tc.in)
+		if err != nil || home || got != tc.want {
+			t.Fatalf("Windows 路径规范化错误 %q: got=%q home=%v err=%v", tc.in, got, home, err)
+		}
+	}
+}
+
+func TestWindowsTargetHardwareAndResourcesEndpoints(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+	in := f.input
+	in.OSType = "windows"
+	if _, err := f.store.Put(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	r := f.request(t, "GET", "/api/targets/test/hardware", nil, nil)
+	var hw hardwareInfo
+	json.NewDecoder(r.Body).Decode(&hw)
+	if r.StatusCode != 200 || hw.Hostname != "WIN-FIXTURE" || hw.OS != "Microsoft Windows 11 Pro" || hw.CPUModel != "Fixture Win CPU" || hw.LogicalCPUs != 8 || hw.MemoryTotal != 32<<30 || hw.DiskTotal != 200<<30 {
+		t.Fatalf("Windows 硬件接口错误：%d %+v", r.StatusCode, hw)
+	}
+	res := f.request(t, "GET", "/api/targets/test/resources", nil, nil)
+	var sample resourceSample
+	json.NewDecoder(res.Body).Decode(&sample)
+	if res.StatusCode != 200 || !sample.CPUReady || !sample.MemoryReady || sample.MemoryTotal != 16<<30 || !sample.DiskReady || sample.DiskUsage < 41.9 || sample.DiskUsage > 42.1 {
+		t.Fatalf("Windows 资源接口错误：%d %+v", res.StatusCode, sample)
+	}
+	rootList := f.request(t, "POST", "/api/targets/test/files", map[string]string{"op": "list", "path": "/"}, nil)
+	var listing struct {
+		Path    string      `json:"path"`
+		Entries []fileEntry `json:"entries"`
+	}
+	json.NewDecoder(rootList.Body).Decode(&listing)
+	if rootList.StatusCode != 200 || listing.Path != "/" || len(listing.Entries) != 3 || listing.Entries[0].Path != "/C:" || listing.Entries[1].Path != "/D:" || listing.Entries[2].Path != "/E:" {
+		t.Fatalf("Windows 根目录应列出全部盘符：%d %+v", rootList.StatusCode, listing)
+	}
+	if del := f.request(t, "POST", "/api/targets/test/files", map[string]string{"op": "delete", "path": "/C:"}, nil); del.StatusCode != 400 {
+		t.Fatalf("不应允许删除 Windows 盘符根目录：%d", del.StatusCode)
+	}
+}

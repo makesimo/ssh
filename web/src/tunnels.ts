@@ -7,6 +7,7 @@ export interface Tunnel {
   name: string
   remark?: string
   prefix: string
+  os_type: 'linux' | 'windows'
   enabled: boolean
   created_at: string
   last_seen_at?: string
@@ -21,9 +22,11 @@ export interface Tunnel {
   os?: string
   arch?: string
   version?: string
+  bound_client_id?: string
   target_count: number
   forward_count: number
   running_forward_count: number
+  has_vnc_password?: boolean
   revision: number
 }
 
@@ -49,6 +52,7 @@ export interface TunnelForward {
 export interface TunnelOption {
   id: string
   name: string
+  os_type?: 'linux' | 'windows'
   enabled: boolean
   online: boolean
   status: TunnelStatus
@@ -62,7 +66,17 @@ export interface TunnelListResponse {
   items: Tunnel[]
   available_arches: string[]
   available_platforms?: string[]
+  available_vnc_installers?: string[]
   server_origin?: string
+}
+
+export interface TunnelInstallVNCResult {
+  ok: boolean
+  installer: string
+  port: number
+  vnc_ready: boolean
+  message: string
+  output?: string
 }
 
 export interface TunnelCreateResult {
@@ -106,7 +120,7 @@ export function buildTunnelInstallCommand(options: {
   if (options.allowAll) extraFlags.push('--allow-all')
   if (options.insecure) extraFlags.push('--insecure')
   const suffix = extraFlags.length ? ` ${extraFlags.join(' ')}` : ''
-  return `curl ${curlFlags} -H ${shellQuote(`Authorization: Bearer ${options.token}`)} ${shellQuote(`${base}/api/tunnels/install.sh`)} | sudo sh -s -- --server ${shellQuote(base)} --token ${shellQuote(options.token)} --service ${shellQuote(service)}${suffix}`
+  return `curl ${curlFlags} -H ${shellQuote(`Authorization: Bearer ${options.token}`)} ${shellQuote(`${base}/api/public/tunnels/install.sh`)} | sudo sh -s -- --server ${shellQuote(base)} --token ${shellQuote(options.token)} --service ${shellQuote(service)}${suffix}`
 }
 
 export function buildTunnelForegroundCommand(options: {
@@ -119,7 +133,7 @@ export function buildTunnelForegroundCommand(options: {
   const flags = [`-server ${shellQuote(base)}`]
   if (options.allowAll) flags.push('-allow-all')
   if (options.insecure) flags.push('-insecure')
-  return `SSH_GATEWAY_TUNNEL_TOKEN=${shellQuote(options.token)} ssh-gateway-tunnel ${flags.join(' ')}`
+  return `SSH_GATEWAY_TUNNEL_TOKEN=${shellQuote(options.token)} ssh-ai-agent ${flags.join(' ')}`
 }
 
 export function buildTunnelUninstallCommand(options: {
@@ -131,7 +145,7 @@ export function buildTunnelUninstallCommand(options: {
   const base = (options.serverURL.trim() || defaultTunnelServerURL()).replace(/\/+$/, '')
   const curlFlags = options.insecure ? '-fsSLk' : '-fsSL'
   const service = tunnelServiceName(options.tunnelID)
-  return `curl ${curlFlags} -H ${shellQuote(`Authorization: Bearer ${options.token}`)} ${shellQuote(`${base}/api/tunnels/install.sh`)} | sudo sh -s -- --service ${shellQuote(service)} --uninstall`
+  return `curl ${curlFlags} -H ${shellQuote(`Authorization: Bearer ${options.token}`)} ${shellQuote(`${base}/api/public/tunnels/install.sh`)} | sudo sh -s -- --service ${shellQuote(service)} --uninstall`
 }
 
 export interface TunnelServiceCommand {
@@ -171,7 +185,7 @@ export function buildWindowsTunnelInstallCommand(options: {
   if (options.allowAll) flags.push('-AllowAll')
   if (options.insecure) flags.push('-Insecure')
   const tlsBypass = options.insecure ? '[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}; ' : ''
-  return `${tlsBypass}$p="$env:TEMP\\ssh-gateway-install.ps1"; irm -Headers @{Authorization=${psQuote(`Bearer ${options.token}`)}} ${psQuote(`${base}/api/tunnels/install.ps1`)} -OutFile $p; & $p ${flags.join(' ')}; Remove-Item -Force $p`
+  return `${tlsBypass}$p="$env:TEMP\\ssh-gateway-install.ps1"; irm -Headers @{Authorization=${psQuote(`Bearer ${options.token}`)}} ${psQuote(`${base}/api/public/tunnels/install.ps1`)} -OutFile $p; if ((Get-Content $p -TotalCount 1) -match '^\\s*<') { Remove-Item -Force $p; throw 'Downloaded HTML instead of install script; check server URL or reverse-proxy SSO/auth.' }; & $p ${flags.join(' ')}; Remove-Item -Force $p`
 }
 
 export function buildWindowsTunnelForegroundCommand(options: {
@@ -188,7 +202,7 @@ export function buildWindowsTunnelForegroundCommand(options: {
   if (options.enableVNC) flags.push('-enable-vnc')
   if (options.allowAll) flags.push('-allow-all')
   if (options.insecure) flags.push('-insecure')
-  return `$env:SSH_GATEWAY_TUNNEL_TOKEN=${psQuote(options.token)}; .\\ssh-gateway-tunnel.exe ${flags.join(' ')}`
+  return `$env:SSH_GATEWAY_TUNNEL_TOKEN=${psQuote(options.token)}; .\\ssh-ai-agent.exe ${flags.join(' ')}`
 }
 
 export function buildWindowsTunnelUninstallCommand(options: {
@@ -200,7 +214,7 @@ export function buildWindowsTunnelUninstallCommand(options: {
   const base = (options.serverURL.trim() || defaultTunnelServerURL()).replace(/\/+$/, '')
   const service = tunnelServiceName(options.tunnelID)
   const tlsBypass = options.insecure ? '[Net.ServicePointManager]::ServerCertificateValidationCallback={$true}; ' : ''
-  return `${tlsBypass}$p="$env:TEMP\\ssh-gateway-install.ps1"; irm -Headers @{Authorization=${psQuote(`Bearer ${options.token}`)}} ${psQuote(`${base}/api/tunnels/install.ps1`)} -OutFile $p; & $p -Service ${psQuote(service)} -Uninstall; Remove-Item -Force $p`
+  return `${tlsBypass}$p="$env:TEMP\\ssh-gateway-install.ps1"; irm -Headers @{Authorization=${psQuote(`Bearer ${options.token}`)}} ${psQuote(`${base}/api/public/tunnels/install.ps1`)} -OutFile $p; if ((Get-Content $p -TotalCount 1) -match '^\\s*<') { Remove-Item -Force $p; throw 'Downloaded HTML instead of install script; check server URL or reverse-proxy SSO/auth.' }; & $p -Service ${psQuote(service)} -Uninstall; Remove-Item -Force $p`
 }
 
 export function buildWindowsTunnelManageCommands(tunnelID: string): TunnelServiceCommand[] {

@@ -8,7 +8,7 @@ test('紧凑 SSH 编辑器：自动编号、标签、多账号绑定、自动凭
   await page.goto('/')
   await page.getByLabel('管理员密码').fill(fixture.admin_password)
   await page.getByRole('button', { name: '进入中转台' }).click()
-  await page.getByRole('button', { name: '＋ 添加 SSH', exact: true }).first().click()
+  await page.getByRole('button', { name: '＋ 添加终端', exact: true }).first().click()
   const editor = page.locator('.target-editor')
   for (const name of [/^中转凭证/, /^主机指纹/]) {
     await expect(editor.getByRole('button', { name })).toHaveAttribute('aria-expanded', 'false')
@@ -99,7 +99,7 @@ test('连接编辑器支持测试连接并在未读取指纹时允许保存', as
   const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
   await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
   await page.goto('/?lang=zh-CN')
-  await page.getByRole('button', { name: '＋ 添加 SSH', exact: true }).first().click()
+  await page.getByRole('button', { name: '＋ 添加终端', exact: true }).first().click()
   const editor = page.locator('.target-editor')
   await expect(editor).toBeVisible()
 
@@ -138,7 +138,7 @@ test('连接编辑器支持引用其他机器登录凭证并测试与保护删�
   const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
   await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
   await page.goto('/?lang=zh-CN')
-  await page.getByRole('button', { name: '＋ 添加 SSH', exact: true }).first().click()
+  await page.getByRole('button', { name: '＋ 添加终端', exact: true }).first().click()
   const editor = page.locator('.target-editor')
   await expect(editor).toBeVisible()
 

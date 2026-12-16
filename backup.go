@@ -184,7 +184,7 @@ func stageBackup(ctx context.Context, parent string, p backupPayload) (string, e
 		return "", fmt.Errorf("备份数据库与元数据不一致")
 	}
 	// 检查当前程序所需的表，未知/不完整的数据库不可直接覆盖。
-	for _, table := range []string{"settings", "relay_passwords", "vnc_passwords", "mappings", "events", "shortcuts", "users", "user_targets", "user_tags", "global_ips", "shortcut_tags"} {
+	for _, table := range []string{"settings", "relay_passwords", "vnc_passwords", "tunnel_vnc_passwords", "mappings", "events", "shortcuts", "users", "user_targets", "user_tags", "global_ips", "shortcut_tags"} {
 		var n int
 		if err = db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&n); err != nil || n != 1 {
 			return "", fmt.Errorf("备份缺少必需的数据表：%s", table)

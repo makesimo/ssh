@@ -10,7 +10,7 @@ for (const encrypted of [false, true]) {
     await page.getByLabel('管理员密码').fill(fixture.admin_password)
     await page.getByRole('button', { name: '进入中转台' }).click()
     await expect(page.getByRole('row').filter({ hasText: fixture.target.name })).toBeVisible()
-    await page.getByRole('button', { name: '＋ 添加 SSH', exact: true }).click()
+    await page.getByRole('button', { name: '＋ 添加终端', exact: true }).click()
     const editor = page.locator('.target-editor')
     await editor.getByLabel('名称', { exact: true }).fill(id)
     await editor.getByLabel('主机 IP / 域名').fill(target.host)

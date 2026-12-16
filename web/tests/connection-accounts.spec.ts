@@ -97,7 +97,7 @@ test('复制按钮预填配置并创建新目标，不覆盖原目标', async ({
  await row.getByRole('button', {name: '复制', exact: true}).click()
  const editor = page.locator('dialog.target-editor[open]')
  await expect(editor).toBeVisible()
- await expect(editor.getByRole('heading', {name: '添加 SSH 连接'})).toBeVisible()
+ await expect(editor.getByRole('heading', {name: '添加终端'})).toBeVisible()
  await expect(editor.getByLabel('名称')).toHaveValue(`${fixture.target.name} 副本`)
  await expect(editor.getByLabel('主机 IP / 域名')).toHaveValue(fixture.target.host)
  await expect(editor.getByLabel('SSH 端口')).toHaveValue(String(fixture.target.port))

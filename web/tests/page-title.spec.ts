@@ -30,15 +30,15 @@ test('网页模式下标题随菜单与语言切换，且不以 SSH Gateway 开�
   await expect(page).toHaveTitle('帐号管理 · SSH Gateway')
   await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '帐号管理 · SSH Gateway')
 
-  await page.locator('#workspace-sidebar .nav-item[aria-label="反连通道"]').click()
-  await expect(page).toHaveTitle('反连通道 · SSH Gateway')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '反连通道 · SSH Gateway')
+  await page.locator('#workspace-sidebar .nav-item[aria-label="穿透/Win通道"]').click()
+  await expect(page).toHaveTitle('穿透/Win通道 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '穿透/Win通道 · SSH Gateway')
 
   // 切换为英文后标题同步更新
   await page.locator('.language-trigger').click()
   await page.locator('.language-menu:popover-open').getByRole('button', { name: 'English', exact: true }).click()
-  await expect(page).toHaveTitle('Reverse tunnels · SSH Gateway')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', 'Reverse tunnels · SSH Gateway')
+  await expect(page).toHaveTitle('Tunnel / Win · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', 'Tunnel / Win · SSH Gateway')
 
   await page.locator('#workspace-sidebar .nav-item[aria-label="Port forwarding"]').click()
   await expect(page).toHaveTitle('Port forwarding · SSH Gateway')
@@ -85,8 +85,8 @@ test('已安装 PWA 模式下同步任务栏标题与窗口标题栏', async ({ 
   await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '端口映射 · SSH Gateway')
   await expect(page).toHaveTitle('H - 端口映射')
 
-  await page.locator('#workspace-sidebar .nav-item[aria-label="反连通道"]').click()
-  await expect(page.locator('#app-window-title')).toHaveText('反连通道 · SSH Gateway')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '反连通道 · SSH Gateway')
-  await expect(page).toHaveTitle('H - 反连通道')
+  await page.locator('#workspace-sidebar .nav-item[aria-label="穿透/Win通道"]').click()
+  await expect(page.locator('#app-window-title')).toHaveText('穿透/Win通道 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '穿透/Win通道 · SSH Gateway')
+  await expect(page).toHaveTitle('H - 穿透/Win通道')
 })

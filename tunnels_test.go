@@ -96,7 +96,7 @@ func TestTunnelLifecycleHeartbeatDialProbeAndRevocation(t *testing.T) {
 	}
 	scriptBytes, _ := io.ReadAll(resInstall.Body)
 	resInstall.Body.Close()
-	if resInstall.StatusCode != 200 || !strings.Contains(string(scriptBytes), "/api/tunnels/agent/linux/") {
+	if resInstall.StatusCode != 200 || !strings.Contains(string(scriptBytes), "/api/public/tunnels/agent/linux/") {
 		t.Fatalf("安装脚本响应异常：%d", resInstall.StatusCode)
 	}
 

@@ -4,5 +4,6 @@
 export type {
     DesktopInfo,
     DesktopReply,
-    DesktopSettings
+    DesktopSettings,
+    RemoteServerEntry
 } from "./models.js";

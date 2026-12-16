@@ -108,12 +108,26 @@ export function OpenTerminalConnection(id: string, target: string, selection: st
     return $Call.ByName("main.App.OpenTerminalConnection", id, target, selection);
 }
 
+/**
+ * OpenVNCWindow opens a standalone VNC remote desktop window for a target or tunnel.
+ */
+export function OpenVNCWindow(kind: string, id: string, selection: string): $CancellablePromise<void> {
+    return $Call.ByName("main.App.OpenVNCWindow", kind, id, selection);
+}
+
 export function Quit(): $CancellablePromise<void> {
     return $Call.ByName("main.App.Quit");
 }
 
 export function RememberedLogin(): $CancellablePromise<$models.RememberedLogin> {
     return $Call.ByName("main.App.RememberedLogin");
+}
+
+/**
+ * RemoveRecentServer removes a saved remote server from history and clears any remembered login for it.
+ */
+export function RemoveRecentServer(rawURL: string): $CancellablePromise<void> {
+    return $Call.ByName("main.App.RemoveRecentServer", rawURL);
 }
 
 /**
@@ -148,4 +162,19 @@ export function TransferFile(id: string, target: string, mode: string, remote: s
 
 export function TransferFileConnection(id: string, target: string, mode: string, remote: string, query: string): $CancellablePromise<void> {
     return $Call.ByName("main.App.TransferFileConnection", id, target, mode, remote, query);
+}
+
+/**
+ * UseLocalServer switches the active desktop view back to the local embedded gateway.
+ */
+export function UseLocalServer(): $CancellablePromise<void> {
+    return $Call.ByName("main.App.UseLocalServer");
+}
+
+/**
+ * UseRemoteServer switches the active desktop backend to a remote SSH Gateway URL.
+ * Any already-running local gateway continues running in the background.
+ */
+export function UseRemoteServer(rawURL: string, label: string, insecureTLS: boolean): $CancellablePromise<void> {
+    return $Call.ByName("main.App.UseRemoteServer", rawURL, label, insecureTLS);
 }

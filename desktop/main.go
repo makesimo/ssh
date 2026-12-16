@@ -33,16 +33,26 @@ type App struct {
 	windowReady  atomic.Bool
 	jobs         gateway.MachineJobs
 	overwrite    transferDecisions
-	mu           sync.RWMutex
-	ctx          context.Context
-	core         *gateway.Desktop
-	dir          string
-	startupError string
+	mu             sync.RWMutex
+	ctx            context.Context
+	core           *gateway.Desktop
+	remote         *gateway.RemoteDesktop
+	mode           string
+	serverURL      string
+	serverLabel    string
+	insecureTLS    bool
+	recentServers  []gateway.RemoteServerEntry
+	serverPrefPath string
+	dir            string
+	startupError   string
 }
 
 func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	a.ctx = ctx
-	a.open(a.dir)
+	a.loadServerPreference()
+	if gateway.IsLocalDataInitialized(a.dir) {
+		a.open(a.dir)
+	}
 	return nil
 }
 func (a *App) open(dir string) {
@@ -62,11 +72,33 @@ func (a *App) open(dir string) {
 }
 func (a *App) ServiceShutdown() error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.core != nil {
-		a.core.Close()
+	core := a.core
+	remote := a.remote
+	a.core = nil
+	a.remote = nil
+	a.mu.Unlock()
+	if remote != nil {
+		remote.Close()
+	}
+	if core != nil {
+		core.Close()
 	}
 	return nil
+}
+
+func (a *App) activeBackend() (gateway.DesktopBackend, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.mode == "remote" {
+		if a.remote == nil {
+			return nil, fmt.Errorf("未配置远程服务端")
+		}
+		return a.remote, nil
+	}
+	if a.core == nil {
+		return nil, fmt.Errorf("服务未初始化")
+	}
+	return a.core, nil
 }
 func (a *App) showWindow() {
 	if !a.windowReady.Load() {
@@ -116,31 +148,99 @@ func (a *App) closeWindow(event *application.WindowEvent) {
 
 func (a *App) Info() gateway.DesktopInfo {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core == nil {
-		return gateway.LocalizeDesktopInfo(gateway.DesktopInfo{DataDir: a.dir, Error: a.startupError, Version: updater.Version})
+	mode := a.mode
+	if mode != "remote" {
+		mode = "local"
 	}
-	info := a.core.Info()
-	if a.startupError != "" {
-		info.Error = a.startupError
+	core := a.core
+	remote := a.remote
+	dir := a.dir
+	startupError := a.startupError
+	serverURL := a.serverURL
+	serverLabel := a.serverLabel
+	insecureTLS := a.insecureTLS
+	recent := append([]gateway.RemoteServerEntry(nil), a.recentServers...)
+	a.mu.RUnlock()
+
+	var info gateway.DesktopInfo
+	if core != nil {
+		info = core.Info()
+		if startupError != "" {
+			info.Error = startupError
+		}
+	} else {
+		initialized := gateway.IsLocalDataInitialized(dir)
+		info = gateway.DesktopInfo{
+			Ready:            startupError == "",
+			NeedsSetup:       !initialized,
+			DataDir:          dir,
+			Error:            startupError,
+			Version:          updater.Version,
+			LocalInitialized: initialized,
+		}
+	}
+
+	info.Mode = mode
+	info.ServerURL = serverURL
+	info.ServerLabel = serverLabel
+	info.InsecureTLS = insecureTLS
+	info.RecentServers = recent
+	if mode == "remote" {
+		info.Ready = remote != nil
+		info.NeedsSetup = false
+		info.Error = ""
+		info.Listen = ""
 	}
 	return gateway.LocalizeDesktopInfo(info)
 }
 func (a *App) Call(method, path, body string) (gateway.DesktopReply, error) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core == nil {
-		return gateway.DesktopReply{}, fmt.Errorf("请先选择可用的数据目录")
+	mode := a.mode
+	remote := a.remote
+	core := a.core
+	dir := a.dir
+	a.mu.RUnlock()
+
+	if mode == "remote" {
+		if remote == nil {
+			return gateway.DesktopReply{}, fmt.Errorf("请先填写远程服务端地址")
+		}
+		return remote.Call(method, path, body)
 	}
-	reply, err := a.core.Call(method, path, body)
+
+	if core == nil {
+		if method == "GET" && path == "/me" {
+			return gateway.DesktopReply{Status: 401, Data: json.RawMessage(`{"error":"请先登录"}`)}, nil
+		}
+		if method == "GET" && path == "/security" {
+			return gateway.DesktopReply{Status: 200, Data: json.RawMessage(`{"enabled":false,"locked":false}`)}, nil
+		}
+		if method == "POST" && path == "/desktop/setup" {
+			a.open(dir)
+			a.mu.RLock()
+			core = a.core
+			startupErr := a.startupError
+			a.mu.RUnlock()
+			if core == nil {
+				if startupErr != "" {
+					return gateway.DesktopReply{}, fmt.Errorf("%s", startupErr)
+				}
+				return gateway.DesktopReply{}, fmt.Errorf("请先选择可用的数据目录")
+			}
+		} else {
+			return gateway.DesktopReply{}, fmt.Errorf("请先初始化本机服务端或选择可用的数据目录")
+		}
+	}
+
+	reply, err := core.Call(method, path, body)
 	if err == nil && reply.Status == 200 && method == "POST" && path == "/desktop/password" {
-		if saved, readErr := readRememberedLogin(a.dir); readErr == nil && saved.Username == "ssh-admin" {
+		if saved, readErr := readRememberedLogin(dir); readErr == nil && saved.Username == "ssh-admin" {
 			var input struct {
 				Password string `json:"password"`
 			}
 			if json.Unmarshal([]byte(body), &input) == nil {
-				if writeRememberedLogin(a.dir, saved.Username, input.Password) != nil {
-					_ = forgetRememberedLogin(a.dir)
+				if writeRememberedLogin(dir, saved.Username, input.Password) != nil {
+					_ = forgetRememberedLogin(dir)
 				}
 			}
 		}
@@ -150,55 +250,50 @@ func (a *App) Call(method, path, body string) (gateway.DesktopReply, error) {
 func (a *App) SaveSettings(settings gateway.DesktopSettings, confirmed bool) error {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	if a.mode == "remote" {
+		return fmt.Errorf("远程服务端模式下不支持修改本机监听设置")
+	}
 	if a.core == nil {
 		return fmt.Errorf("服务未初始化")
 	}
 	return a.core.SaveSettings(settings, confirmed)
 }
 func (a *App) OpenTerminal(id, target string) error {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core == nil {
-		return fmt.Errorf("服务未初始化")
+	backend, err := a.activeBackend()
+	if err != nil {
+		return err
 	}
-	return a.core.OpenTerminal(id, target, func(event gateway.TerminalEvent) { a.application.Event.Emit("terminal", event) })
+	return backend.OpenTerminal(id, target, func(event gateway.TerminalEvent) { a.application.Event.Emit("terminal", event) })
 }
 func (a *App) OpenTerminalConnection(id, target, selection string) error {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core == nil {
-		return fmt.Errorf("服务未初始化")
+	backend, err := a.activeBackend()
+	if err != nil {
+		return err
 	}
-	return a.core.OpenTerminal(id, target, func(event gateway.TerminalEvent) { a.application.Event.Emit("terminal", event) }, selection)
+	return backend.OpenTerminal(id, target, func(event gateway.TerminalEvent) { a.application.Event.Emit("terminal", event) }, selection)
 }
 func (a *App) TerminalInput(id, data string, columns, rows int) error {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core == nil {
-		return fmt.Errorf("服务未初始化")
+	backend, err := a.activeBackend()
+	if err != nil {
+		return err
 	}
-	return a.core.TerminalInput(id, data, columns, rows)
+	return backend.TerminalInput(id, data, columns, rows)
 }
 func (a *App) InjectRootPassword(id string) error {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core == nil {
-		return fmt.Errorf("服务未初始化")
+	backend, err := a.activeBackend()
+	if err != nil {
+		return err
 	}
-	return a.core.InjectRootPassword(id)
+	return backend.InjectRootPassword(id)
 }
 func (a *App) AckTerminal(id string) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core != nil {
-		a.core.AckTerminal(id)
+	if backend, err := a.activeBackend(); err == nil {
+		backend.AckTerminal(id)
 	}
 }
 func (a *App) CloseTerminal(id string) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core != nil {
-		a.core.CloseTerminal(id)
+	if backend, err := a.activeBackend(); err == nil {
+		backend.CloseTerminal(id)
 	}
 }
 func (a *App) Quit() { a.application.Quit() }
@@ -212,7 +307,7 @@ func preferencePath() string {
 }
 func (a *App) ChooseDataDir() error {
 	info := a.Info()
-	if info.Ready && !info.NeedsSetup {
+	if info.LocalInitialized {
 		return fmt.Errorf("已有数据目录，请退出应用后通过 -data 指定其他目录")
 	}
 	dir, err := a.application.Dialog.OpenFile().SetTitle(a.text("选择 SSH Gateway数据目录")).CanChooseDirectories(true).CanChooseFiles(false).AttachToWindow(a.window).PromptForSingleSelection()
@@ -222,9 +317,21 @@ func (a *App) ChooseDataDir() error {
 	if dir == a.dir {
 		return nil
 	}
-	a.open(dir)
-	if !a.Info().Ready || a.Info().DataDir != dir {
-		return fmt.Errorf("所选目录无法打开")
+	if gateway.IsLocalDataInitialized(dir) {
+		a.open(dir)
+		if !a.Info().Ready || a.Info().DataDir != dir {
+			return fmt.Errorf("所选目录无法打开")
+		}
+	} else {
+		a.mu.Lock()
+		oldCore := a.core
+		a.core = nil
+		a.dir = dir
+		a.startupError = ""
+		a.mu.Unlock()
+		if oldCore != nil {
+			oldCore.Close()
+		}
 	}
 	p := preferencePath()
 	if p != "" {

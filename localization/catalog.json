@@ -1247,6 +1247,18 @@
     "en": "Unable to read target Linux resource information",
     "prefix": false
   },
+  "backend.8b5789520aca": {
+    "source": "无法读取目标 Windows 资源信息",
+    "zh-CN": "无法读取目标 Windows 资源信息",
+    "en": "Unable to read target Windows resource information",
+    "prefix": false
+  },
+  "backend.3eee5009d06b": {
+    "source": "未找到可用的 Windows 磁盘驱动器",
+    "zh-CN": "未找到可用的 Windows 磁盘驱动器",
+    "en": "No available Windows disk drives found",
+    "prefix": false
+  },
   "backend.39ee6aa1b03c": {
     "source": "私密文件必须是权限为 0600 的普通文件：%s",
     "zh-CN": "私密文件必须是权限为 0600 的普通文件：{0}",

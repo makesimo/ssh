@@ -32,9 +32,14 @@ func loginKeyringAccount(dir string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func readRememberedLogin(dir string) (RememberedLogin, error) {
+func remoteLoginKeyringAccount(serverURL string) string {
+	sum := sha256.Sum256([]byte("remote:" + strings.TrimSpace(serverURL)))
+	return hex.EncodeToString(sum[:])
+}
+
+func readRememberedLoginKey(account string) (RememberedLogin, error) {
 	var login RememberedLogin
-	data, err := keyring.Get(loginKeyringService, loginKeyringAccount(dir))
+	data, err := keyring.Get(loginKeyringService, account)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return login, nil
 	}
@@ -46,44 +51,59 @@ func readRememberedLogin(dir string) (RememberedLogin, error) {
 	}
 	return login, nil
 }
-func writeRememberedLogin(dir, username, password string) error {
+func writeRememberedLoginKey(account, username, password string) error {
 	if username == "" || password == "" || len(password) > 72 {
 		return fmt.Errorf("Invalid saved login")
 	}
 	data, _ := json.Marshal(RememberedLogin{username, password})
-	if err := keyring.Set(loginKeyringService, loginKeyringAccount(dir), string(data)); err != nil {
+	if err := keyring.Set(loginKeyringService, account, string(data)); err != nil {
 		return fmt.Errorf("Unable to save login in system credential storage")
 	}
 	return nil
 }
-func forgetRememberedLogin(dir string) error {
-	err := keyring.Delete(loginKeyringService, loginKeyringAccount(dir))
+func forgetRememberedLoginKey(account string) error {
+	err := keyring.Delete(loginKeyringService, account)
 	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		return fmt.Errorf("Unable to remove saved login from system credential storage")
 	}
 	return nil
 }
-func (a *App) RememberedLogin() (RememberedLogin, error) {
+
+func readRememberedLogin(dir string) (RememberedLogin, error) {
+	return readRememberedLoginKey(loginKeyringAccount(dir))
+}
+func writeRememberedLogin(dir, username, password string) error {
+	return writeRememberedLoginKey(loginKeyringAccount(dir), username, password)
+}
+func forgetRememberedLogin(dir string) error {
+	return forgetRememberedLoginKey(loginKeyringAccount(dir))
+}
+
+func (a *App) currentLoginKeyringAccount() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return readRememberedLogin(a.dir)
+	if a.mode == "remote" && a.serverURL != "" {
+		return remoteLoginKeyringAccount(a.serverURL)
+	}
+	return loginKeyringAccount(a.dir)
+}
+
+func (a *App) RememberedLogin() (RememberedLogin, error) {
+	return readRememberedLoginKey(a.currentLoginKeyringAccount())
 }
 func (a *App) SaveRememberedLogin(username, password string) error {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.core == nil {
+	backend, err := a.activeBackend()
+	if err != nil {
 		return fmt.Errorf("Sign in before saving a password")
 	}
-	// Authenticate through the existing desktop login path before saving.
+	// Authenticate through the active desktop login path before saving.
 	data, _ := json.Marshal(map[string]string{"username": username, "password": password})
-	reply, err := a.core.Call("POST", "/login", string(data))
+	reply, err := backend.Call("POST", "/login", string(data))
 	if err != nil || reply.Status != 200 {
 		return fmt.Errorf("Sign in before saving a password")
 	}
-	return writeRememberedLogin(a.dir, username, password)
+	return writeRememberedLoginKey(a.currentLoginKeyringAccount(), username, password)
 }
 func (a *App) ForgetRememberedLogin() error {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return forgetRememberedLogin(a.dir)
+	return forgetRememberedLoginKey(a.currentLoginKeyringAccount())
 }

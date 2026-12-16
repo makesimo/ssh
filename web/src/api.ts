@@ -27,6 +27,7 @@ export interface Target {
   allowed_sources: string[]
   source_mode: string
   enabled: boolean
+  os_type?: 'linux' | 'windows'
   vnc_enabled?: boolean
   vnc_host?: string
   vnc_port?: number

@@ -31,6 +31,7 @@ func main() {
 		serviceUninstall = flag.Bool("service-uninstall", false, "停止并卸载 Windows Service（仅 Windows）")
 		serverURL        = flag.String("server", os.Getenv("SSH_GATEWAY_TUNNEL_SERVER"), "SSH Gateway 地址，例如 https://ssh.example.com")
 		token            = flag.String("token", os.Getenv("SSH_GATEWAY_TUNNEL_TOKEN"), "反连通道令牌（建议通过环境变量 SSH_GATEWAY_TUNNEL_TOKEN 传入）")
+		clientID         = flag.String("client-id", os.Getenv("SSH_GATEWAY_TUNNEL_CLIENT_ID"), "客户端唯一标识（留空自动基于本机机器 ID 生成，用于通道首次绑定防重复接入）")
 		tokenFile        = flag.String("token-file", os.Getenv("SSH_GATEWAY_TUNNEL_TOKEN_FILE"), "包含反连通道令牌的文件路径")
 		allowAll         = flag.Bool("allow-all", envBool("SSH_GATEWAY_TUNNEL_ALLOW_ALL"), "允许转发到任意目标地址（默认仅允许本机和局域网地址）")
 		allowCIDRs       = flag.String("allow-cidrs", os.Getenv("SSH_GATEWAY_TUNNEL_ALLOW_CIDRS"), "额外允许转发的目标网段或 IP，逗号分隔")
@@ -117,6 +118,7 @@ func main() {
 	agentCfg := gateway.TunnelAgentConfig{
 		ServerURL:          *serverURL,
 		Token:              resolvedToken,
+		ClientID:           *clientID,
 		Version:            updater.Version,
 		AllowAll:           *allowAll,
 		AllowCIDRs:         cidrs,

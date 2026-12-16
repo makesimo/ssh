@@ -44,6 +44,7 @@ type Target struct {
 	AllowedSources  []string      `json:"allowed_sources"`
 	SourceMode      string        `json:"source_mode"`
 	Enabled          bool          `json:"enabled"`
+	OSType           string        `json:"os_type,omitempty"`
 	VNCEnabled       bool          `json:"vnc_enabled,omitempty"`
 	VNCHost          string        `json:"vnc_host,omitempty"`
 	VNCPort          int           `json:"vnc_port,omitempty"`
@@ -315,6 +316,9 @@ func validate(t Target) error {
 	if t.Port < 1 || t.Port > 65535 {
 		return fmt.Errorf("端口必须在 1～65535 之间")
 	}
+	if t.OSType != "" && t.OSType != "linux" && t.OSType != "windows" {
+		return fmt.Errorf("终端类型必须为 linux 或 windows")
+	}
 	if t.VNCHost != "" && strings.ContainsAny(t.VNCHost, " \t\r\n/[]") {
 		return fmt.Errorf("VNC 主机应为 IP 或域名，不含端口")
 	}
@@ -358,6 +362,7 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 	in.Remark = strings.TrimSpace(in.Remark)
 	in.JumpTargetID = strings.TrimSpace(in.JumpTargetID)
 	in.TunnelID = strings.TrimSpace(in.TunnelID)
+	in.OSType = strings.ToLower(strings.TrimSpace(in.OSType))
 	in.VNCHost = strings.TrimSpace(in.VNCHost)
 	if !in.VNCEnabled {
 		in.VNCHost = ""

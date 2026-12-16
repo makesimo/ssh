@@ -6,14 +6,19 @@ import { connectionQuery } from './connection-query'
 import { display, msg, t } from './i18n'
 
 const props = defineProps<{
-  target: Target
+  target?: Target
+  wsPath?: string
+  enabled?: boolean
+  recordPrefix?: string
   selection?: string
   active: boolean
   theme: string
+  showPopout?: boolean
 }>()
 
 const emit = defineEmits<{
   status: [text: string, connected: boolean]
+  popout: []
 }>()
 
 const container = ref<HTMLDivElement>()
@@ -105,7 +110,8 @@ function toggleRecording() {
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = `${props.target.id}-desktop-${stamp}.${ext}`
+      const prefix = props.recordPrefix || props.target?.id || 'vnc'
+      link.download = `${prefix}-desktop-${stamp}.${ext}`
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     }
@@ -122,8 +128,17 @@ function toggleRecording() {
   }
 }
 
+const isEnabled = computed(() => {
+  if (props.wsPath) return props.enabled !== false
+  return !!(props.target?.enabled && props.target?.vnc_enabled)
+})
+
 const wsURL = computed(() => {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  if (props.wsPath) {
+    return `${proto}//${location.host}${props.wsPath}`
+  }
+  if (!props.target) return ''
   const query = props.selection
     ? `?connection=${encodeURIComponent(props.selection)}`
     : connectionQuery(props.target.id)
@@ -151,7 +166,7 @@ function cleanupRFB() {
 
 function connect() {
   cleanupRFB()
-  if (!stage.value || !props.target.enabled || !props.target.vnc_enabled) {
+  if (!stage.value || !isEnabled.value || !wsURL.value) {
     updateStatus(msg('vnc.disabled'), false)
     return
   }
@@ -171,7 +186,7 @@ function connect() {
     client.viewOnly = viewOnly.value
     client.scaleViewport = scaleViewport.value
     client.resizeSession = false
-    client.background = props.theme === 'dark' ? '#0f172a' : '#1e293b'
+    client.background = props.theme === 'dark' ? '#090b10' : '#f1f5f9'
 
     client.addEventListener('connect', () => {
       if (currentGen !== generation) return
@@ -253,9 +268,16 @@ async function toggleFullscreen() {
 }
 
 watch(
-  () => [props.target.id, props.target.vnc_enabled, props.selection],
+  () => [props.wsPath, props.enabled, props.target?.id, props.target?.vnc_enabled, props.selection],
   () => {
     connect()
+  },
+)
+
+watch(
+  () => props.theme,
+  (nextTheme) => {
+    if (rfb) rfb.background = nextTheme === 'dark' ? '#090b10' : '#f1f5f9'
   },
 )
 
@@ -315,6 +337,13 @@ defineExpose({ reconnect: connect })
           @click="toggleRecording"
         >{{ display(recording ? `${t('vnc.recordStop')} (${recordElapsedText})` : t('vnc.recordStart')) }}</button>
         <button
+          v-if="showPopout"
+          type="button"
+          class="vnc-btn"
+          data-vnc-popout-btn
+          @click="emit('popout')"
+        >{{ t('vnc.popoutWindow') }}</button>
+        <button
           type="button"
           class="vnc-btn"
           @click="toggleFullscreen"
@@ -322,7 +351,7 @@ defineExpose({ reconnect: connect })
         <button
           type="button"
           class="vnc-btn"
-          :disabled="connecting || !target.enabled"
+          :disabled="connecting || !isEnabled"
           @click="connect"
         >↻ {{ t('machine.reconnect') }}</button>
       </div>
@@ -359,16 +388,16 @@ defineExpose({ reconnect: connect })
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  background: var(--bg, #0f172a);
+  background: var(--bg-canvas);
 }
 .vnc-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border, rgba(148, 163, 184, 0.25));
-  background: var(--panel, #1e293b);
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
   flex-wrap: wrap;
 }
 .vnc-status {
@@ -376,13 +405,13 @@ defineExpose({ reconnect: connect })
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--muted, #94a3b8);
+  color: var(--text-secondary);
 }
 .vnc-status i {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--muted, #94a3b8);
+  background: var(--text-placeholder);
   display: inline-block;
 }
 .vnc-status i.online {
@@ -395,22 +424,30 @@ defineExpose({ reconnect: connect })
   flex-wrap: wrap;
 }
 .vnc-btn {
-  padding: 3px 8px;
+  padding: 3px 9px;
   font-size: 12px;
-  border-radius: 6px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.3));
-  background: transparent;
-  color: var(--text, #e2e8f0);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
   cursor: pointer;
 }
+.vnc-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
 .vnc-btn[aria-pressed='true'] {
-  background: var(--accent, #2563eb);
-  border-color: var(--accent, #2563eb);
+  background: var(--accent);
+  border-color: var(--accent);
   color: #fff;
 }
+.vnc-btn[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
 .vnc-btn.vnc-recording {
-  background: #dc2626;
-  border-color: #dc2626;
+  background: var(--danger-solid);
+  border-color: var(--danger-solid);
   color: #fff;
 }
 .vnc-btn:disabled {
@@ -422,7 +459,7 @@ defineExpose({ reconnect: connect })
   flex: 1 1 auto;
   min-height: 240px;
   overflow: hidden;
-  background: #0f172a;
+  background: var(--bg-canvas);
 }
 .vnc-stage {
   width: 100%;
@@ -434,7 +471,7 @@ defineExpose({ reconnect: connect })
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(15, 23, 42, 0.72);
+  background: var(--bg-backdrop);
   padding: 16px;
 }
 .vnc-prompt-card {
@@ -443,10 +480,11 @@ defineExpose({ reconnect: connect })
   gap: 10px;
   width: min(320px, 100%);
   padding: 16px;
-  border-radius: 10px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.3));
-  background: var(--panel, #1e293b);
-  color: var(--text, #e2e8f0);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-md);
 }
 .vnc-prompt-card h4 {
   margin: 0;
@@ -454,22 +492,22 @@ defineExpose({ reconnect: connect })
 }
 .vnc-prompt-card input {
   padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
-  background: var(--bg, #0f172a);
-  color: var(--text, #e2e8f0);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default);
+  background: var(--bg-input);
+  color: var(--text-primary);
 }
 .vnc-prompt-card button {
   padding: 7px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   border: none;
-  background: var(--accent, #2563eb);
+  background: var(--accent);
   color: #fff;
   cursor: pointer;
 }
 .vnc-error {
   margin: 0;
   font-size: 13px;
-  color: #f87171;
+  color: var(--danger-text);
 }
 </style>

@@ -20,7 +20,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
 
     let createdID = ''
     try {
-      await page.getByRole('button', { name: lang === 'en' ? '＋ Add SSH' : '＋ 添加 SSH', exact: true }).first().click()
+      await page.getByRole('button', { name: lang === 'en' ? '＋ Add terminal' : '＋ 添加终端', exact: true }).first().click()
       const editor = page.locator('.target-editor')
       await editor.getByLabel(lang === 'en' ? 'Name' : '名称', { exact: true }).fill(name)
       await editor.getByLabel(lang === 'en' ? 'Host IP / Domain' : '主机 IP / 域名').fill(target.host)

@@ -19,6 +19,7 @@ function closeWindowsGuide() {
   windowsGuideDialog.value?.close()
 }
 function applyWindowsPreset() {
+  form.os_type = 'windows'
   form.host = 'agent.internal'
   form.port = 22
   form.host_fingerprint = ''
@@ -28,6 +29,23 @@ function applyWindowsPreset() {
   const def = form.logins.find(item => item.id === form.default_login_id) || form.logins[0]
   if (def && !def.user.trim()) def.user = 'windows'
   closeWindowsGuide()
+}
+function selectOSType(next: 'linux' | 'windows') {
+  form.os_type = next
+  if (next === 'linux') {
+    form.vnc_enabled = false
+    vncSection.value = false
+    return
+  }
+  form.vnc_enabled = true
+  if (!form.vnc_port) form.vnc_port = 5900
+  vncSection.value = false
+  if (!editing.value && !form.host.trim()) {
+    form.host = 'agent.internal'
+    form.port = 22
+    const def = form.logins.find(item => item.id === form.default_login_id) || form.logins[0]
+    if (def && !def.user.trim()) def.user = 'windows'
+  }
 }
 const revealingPassword = ref(false)
 let revealVersion = 0
@@ -71,7 +89,7 @@ const originalTarget = ref<Target>()
 const editing = ref(false), busy = ref(false), probing = ref(false), testing = ref(false), error = ref(''), testNotice = ref('')
 const tagInput = ref(''), pickingTags = ref(false), activeLogin = ref('')
 const relaySection = ref(false), sourceSection = ref(true), fingerprintSection = ref(false), vncSection = ref(false)
-const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, vnc_enabled: false, vnc_host: '', vnc_port: 5900, vnc_password: '', has_vnc_password: false, clear_vnc_password: false, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '', root_password_mode: 'same_as_login' as 'same_as_login' | 'custom', root_password: '', has_root_password: false })
+const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, os_type: 'linux' as 'linux' | 'windows', vnc_enabled: false, vnc_host: '', vnc_port: 5900, vnc_password: '', has_vnc_password: false, clear_vnc_password: false, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '', root_password_mode: 'same_as_login' as 'same_as_login' | 'custom', root_password: '', has_root_password: false })
 const rootPasswordVisible = ref(false)
 watch(activeLogin, () => {
  revealVersion++; revealingPassword.value = false
@@ -98,9 +116,12 @@ const jumpOptions = computed(() => {
   return list.filter(item => item.id !== form.id && !wouldCycle(item.id))
 })
 const hasMissingJumpOption = computed(() => !!form.jump_target_id && !jumpOptions.value.some(item => item.id === form.jump_target_id))
-const tunnelOptions = computed(() => props.tunnels || [])
+const tunnelOptions = computed(() =>
+  (props.tunnels || []).filter(item => (item.os_type === 'windows' ? 'windows' : 'linux') === form.os_type),
+)
 const hasMissingTunnelOption = computed(() => !!form.tunnel_id && !tunnelOptions.value.some(item => item.id === form.tunnel_id))
 const selectedTunnelOption = computed(() => tunnelOptions.value.find(item => item.id === form.tunnel_id))
+const usesTunnelTokenAuth = computed(() => form.os_type === 'windows' && !!form.tunnel_id && form.host.trim().toLowerCase() === 'agent.internal')
 const credentialTargetOptions = computed(() => (props.targets || []).filter(item => item.id !== form.id && (item.logins || []).some(login => !login.credential_target_id)))
 function credentialLoginOptions(targetID: string) {
   const target = credentialTargetOptions.value.find(item => item.id === targetID)
@@ -171,8 +192,9 @@ async function show(target?: Target, showRelays = false) {
   if (!logins.length) logins.push(makeLogin())
   const defaultID = target?.default_login_id || logins[0]!.id
   const relays = target?.relays?.length ? target.relays.map(relay => makeRelay(defaultID, relay)) : [makeRelay(defaultID, target ? { id: 'default', username: target.relay_user, login_id: defaultID, enabled: true, expires_at: target.relay_expires_at } : undefined)]
-  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, vnc_enabled: !!target?.vnc_enabled, vnc_host: target?.vnc_host || '', vnc_port: target?.vnc_port || 5900, vnc_password: '', has_vnc_password: !!target?.has_vnc_password, clear_vnc_password: false, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources, root_password_mode: target?.root_password_mode === 'custom' ? 'custom' : 'same_as_login', root_password: '', has_root_password: !!target?.has_root_password })
-  vncSection.value = !!target?.vnc_enabled
+  const resolvedOS: 'linux' | 'windows' = target?.os_type === 'windows' || target?.vnc_enabled ? 'windows' : 'linux'
+  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, os_type: resolvedOS, vnc_enabled: resolvedOS === 'windows' ? (target ? !!target.vnc_enabled : true) : false, vnc_host: target?.vnc_host || '', vnc_port: target?.vnc_port || 5900, vnc_password: '', has_vnc_password: !!target?.has_vnc_password, clear_vnc_password: false, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources, root_password_mode: target?.root_password_mode === 'custom' ? 'custom' : 'same_as_login', root_password: '', has_root_password: !!target?.has_root_password })
+  vncSection.value = false
   activeLogin.value = logins[0]!.id
   tagInput.value = ''; pickingTags.value = false; error.value = ''; testNotice.value = ''
   sourceSection.value = true
@@ -334,12 +356,16 @@ function revealInvalid(input: HTMLElement) {
 async function save() {
   if (busy.value || probing.value || testing.value) return
   error.value = ''; testNotice.value = ''; addTag()
+  if (form.os_type === 'windows' && !form.tunnel_id) {
+    error.value = msg('editor.windowsTunnelRequired')
+    return
+  }
   const invalidField = formElement.value?.querySelector<HTMLElement>('input:invalid, textarea:invalid, select:invalid')
   if (invalidField) { revealInvalid(invalidField); await nextTick(); formElement.value?.reportValidity(); invalidField.focus(); return }
   busy.value = true
   try {
     const result = await api<PutResult>(editing.value ? `/targets/${encodeURIComponent(form.id)}` : '/targets', editing.value ? 'PUT' : 'POST', {
-      id: form.id, revision: form.revision, name: form.name, slug: form.slug, remark: form.remark, jump_target_id: form.jump_target_id, tunnel_id: form.tunnel_id, host: form.host, port: Number(form.port), enabled: form.enabled, vnc_enabled: form.vnc_enabled, vnc_host: form.vnc_enabled ? form.vnc_host.trim() : '', vnc_port: form.vnc_enabled ? Number(form.vnc_port || 5900) : 0, vnc_password: form.vnc_enabled ? form.vnc_password : '', clear_vnc_password: form.vnc_enabled && form.clear_vnc_password && !form.vnc_password, tags: form.tags,
+      id: form.id, revision: form.revision, name: form.name, slug: form.slug, remark: form.remark, jump_target_id: form.jump_target_id, tunnel_id: form.tunnel_id, host: form.host, port: Number(form.port), enabled: form.enabled, os_type: form.os_type, vnc_enabled: form.os_type === 'windows' && form.vnc_enabled, vnc_host: form.os_type === 'windows' && form.vnc_enabled ? form.vnc_host.trim() : '', vnc_port: form.os_type === 'windows' && form.vnc_enabled ? Number(form.vnc_port || 5900) : 0, vnc_password: form.os_type === 'windows' && form.vnc_enabled ? form.vnc_password : '', clear_vnc_password: form.os_type === 'windows' && form.vnc_enabled && form.clear_vnc_password && !form.vnc_password, tags: form.tags,
       default_login_id: form.default_login_id, host_fingerprint: form.host_fingerprint, source_mode: 'custom', allowed_sources: form.sources.split(/[\s,，]+/).filter(Boolean),
       root_password_mode: form.root_password_mode,
       root_password: form.root_password_mode === 'custom' ? form.root_password : '',
@@ -370,22 +396,34 @@ defineExpose({ show, duplicate, close })
         <div class="editor-column">
           <section class="editor-block" :aria-label="t('text.309dcbeed129')">
             <div class="editor-section-heading"><h3>{{ t('text.309dcbeed129') }}</h3></div>
-            <label>{{ t('text.d44e9b3d3b31') }}<input v-model="form.name" required maxlength="100" :placeholder="t('text.56b804603622')" /></label>
+            <div class="editor-fields name-os-row">
+              <label>{{ t('text.d44e9b3d3b31') }}<input v-model="form.name" required maxlength="100" :placeholder="t('text.56b804603622')" /></label>
+              <div class="os-type-field">
+                <div class="os-type-head">
+                  <label class="os-type-label" for="target-os-type">{{ t('editor.osTypeLabel') }}</label>
+                  <button v-if="form.os_type === 'windows'" type="button" class="editor-link os-guide-link" data-open-windows-guide @click="openWindowsGuide">{{ t('editor.windowsGuideButton') }}</button>
+                </div>
+                <select id="target-os-type" :value="form.os_type" data-os-type-select @change="selectOSType(($event.target as HTMLSelectElement).value as 'linux' | 'windows')">
+                  <option value="linux">Linux</option>
+                  <option value="windows">Windows</option>
+                </select>
+              </div>
+            </div>
             <div class="editor-fields"><label>{{ t('text.9a2aca2f99cd') }}<input v-model="form.host" required :placeholder="t('text.99c485452eec')" @input="form.host_fingerprint = ''" /></label><label class="port-field">{{ t('text.1c22cc57aee8') }}<input v-model.number="form.port" type="number" min="1" max="65535" required @change="form.host_fingerprint = ''" /></label></div>
-            <div class="editor-fields equal-fields route-fields">
+            <div class="editor-fields equal-fields route-fields" :class="{ 'single-route': form.os_type === 'windows' }">
               <div class="editor-field-cell">
-                <label>{{ t('target.tunnel') }}
-                  <select v-model="form.tunnel_id" aria-describedby="target-tunnel-hint" @change="onTunnelChange">
-                    <option value="">{{ t('target.tunnelNone') }}</option>
+                <label>{{ display(form.os_type === 'windows' ? t('target.tunnelWinRequired') : t('target.tunnel')) }}
+                  <select v-model="form.tunnel_id" :required="form.os_type === 'windows'" aria-describedby="target-tunnel-hint" @change="onTunnelChange">
+                    <option value="">{{ display(form.os_type === 'windows' ? t('target.tunnelWinPlaceholder') : t('target.tunnelNone')) }}</option>
                     <option v-if="hasMissingTunnelOption" :value="display(form.tunnel_id)">{{ display(t('target.tunnelMissing', [form.tunnel_id])) }}</option>
                     <option v-for="item in tunnelOptions" :key="item.id" :value="display(item.id)">{{ display(tunnelOptionLabel(item)) }}</option>
                   </select>
                 </label>
                 <p id="target-tunnel-hint" class="hint">
-                  {{ display(selectedTunnelOption && !selectedTunnelOption.online ? t('target.tunnelOfflineHint') : selectedTunnelOption?.local_ips?.length ? t('target.tunnelLanHint', [selectedTunnelOption.local_ips.join(', ')]) : t('target.tunnelHint')) }}
+                  {{ display(selectedTunnelOption && !selectedTunnelOption.online ? t('target.tunnelOfflineHint') : selectedTunnelOption?.local_ips?.length ? t('target.tunnelLanHint', [selectedTunnelOption.local_ips.join(', ')]) : form.os_type === 'windows' ? t('target.tunnelWinHint') : t('target.tunnelHint')) }}
                 </p>
               </div>
-              <div class="editor-field-cell">
+              <div v-if="form.os_type !== 'windows'" class="editor-field-cell">
                 <label>{{ t('target.jumpHost') }}
                   <select v-model="form.jump_target_id" aria-describedby="target-jump-hint" @change="onJumpChange">
                     <option value="">{{ t('target.jumpDirect') }}</option>
@@ -395,10 +433,6 @@ defineExpose({ show, duplicate, close })
                 </label>
                 <p id="target-jump-hint" class="hint">{{ t('target.jumpHint') }}</p>
               </div>
-            </div>
-            <div class="windows-guide-banner">
-              <span>{{ t('editor.windowsSupportNote') }}</span>
-              <button type="button" class="editor-link" data-open-windows-guide @click="openWindowsGuide">{{ t('editor.windowsGuideButton') }}</button>
             </div>
             <label>{{ t('target.remark') }}<textarea v-model="form.remark" rows="1" maxlength="500" :placeholder="t('target.remarkPlaceholder')" /></label>
             <div class="tag-picker">
@@ -411,7 +445,7 @@ defineExpose({ show, duplicate, close })
             <div class="fingerprint-summary"><button class="fold-toggle" type="button" :aria-expanded="fingerprintSection" @click="fingerprintSection = !fingerprintSection"><span>{{ t('text.e78509a5f05a') }}</span><small :class="{ 'needs-input': !form.host_fingerprint }">{{ display(form.host_fingerprint ? t('text.fbf7fc3ed9ec') : t('text.24ae77da351a')) }}</small><ChevronIcon :direction="fingerprintSection ? 'up' : 'down'" /></button><button type="button" class="editor-link" :disabled="probing || busy || !form.host" @click="probe">{{ display(probing ? t('text.346ff60e6c7c') : t('text.b578cbb09126')) }}</button></div>
             <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('editor.fingerprintOptionalHint') }}</p></div>
           </section>
-          <section class="editor-fold" data-vnc>
+          <section v-if="form.os_type === 'windows'" class="editor-fold" data-vnc>
             <div class="fingerprint-summary">
               <button class="fold-toggle" type="button" :aria-expanded="vncSection" @click="vncSection = !vncSection">
                 <span>{{ t('vnc.sectionTitle') }}</span>
@@ -512,7 +546,7 @@ defineExpose({ show, duplicate, close })
                   <p class="hint">{{ t('editor.credentialSourceHint') }}</p>
                 </template>
                 <div v-else-if="login.auth_mode === 'password'" class="editor-fields equal-fields">
-                  <div class="editor-password-row"><label>{{ t('text.42ceea448f22') }}<input :value="login.target_password || login.revealedPassword" :type="login.passwordVisible ? 'text' : 'password'" @input="login.target_password = ($event.target as HTMLInputElement).value; login.revealedPassword = ''" autocomplete="new-password" :required="login.saved_type !== 'password'" :placeholder="display(login.saved_type === 'password' ? t('text.fd0b779b22c4') : t('text.c9c58b95c113'))" /></label><button type="button" :disabled="busy || revealingPassword || (!login.target_password && (!editing || login.saved_type !== 'password'))"  :aria-pressed="login.passwordVisible" class="secret-toggle" :aria-label="t(login.passwordVisible ? 'editor.hidePassword' : 'editor.showPassword')" :title="t(login.passwordVisible ? 'editor.hidePassword' : 'editor.showPassword')" @click="toggleSecret(login, 'password')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="login.passwordVisible" d="m3 3 18 18"/></svg></button></div>
+                  <div class="editor-password-row"><label>{{ t('text.42ceea448f22') }}<input :value="login.target_password || login.revealedPassword" :type="login.passwordVisible ? 'text' : 'password'" @input="login.target_password = ($event.target as HTMLInputElement).value; login.revealedPassword = ''" autocomplete="new-password" :required="login.saved_type !== 'password' && !usesTunnelTokenAuth" :placeholder="display(usesTunnelTokenAuth ? t('editor.windowsPasswordAutoPlaceholder') : login.saved_type === 'password' ? t('text.fd0b779b22c4') : t('text.c9c58b95c113'))" /></label><button type="button" :disabled="busy || revealingPassword || (!login.target_password && (!editing || login.saved_type !== 'password'))"  :aria-pressed="login.passwordVisible" class="secret-toggle" :aria-label="t(login.passwordVisible ? 'editor.hidePassword' : 'editor.showPassword')" :title="t(login.passwordVisible ? 'editor.hidePassword' : 'editor.showPassword')" @click="toggleSecret(login, 'password')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path v-if="login.passwordVisible" d="m3 3 18 18"/></svg></button></div>
                   <div class="root-password-field">
                     <div class="root-password-header">
                       <span class="root-password-label">{{ t('editor.rootPasswordShortTitle') }}</span>
@@ -631,10 +665,6 @@ defineExpose({ show, duplicate, close })
         <li>
           <strong>{{ t('editor.windowsStep3Title') }}</strong>
           <p>{{ t('editor.windowsStep3Desc') }}</p>
-        </li>
-        <li>
-          <strong>{{ t('editor.windowsStep4Title') }}</strong>
-          <p>{{ t('editor.windowsStep4Desc') }}</p>
         </li>
       </ol>
     </div>
@@ -1432,19 +1462,38 @@ defineExpose({ show, duplicate, close })
   }
 }
 
-.windows-guide-banner {
+.name-os-row {
+  grid-template-columns: minmax(0, 1fr) 140px;
+  align-items: end;
+}
+
+.route-fields.single-route {
+  grid-template-columns: 1fr;
+}
+
+.os-type-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.os-type-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 11px;
-  margin-bottom: 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg-subtle, var(--panel));
-  font-size: 12.5px;
+  gap: 8px;
+}
+
+.os-type-label {
+  font-size: 12px;
+  font-weight: 500;
   color: var(--muted);
+  margin: 0;
+}
+
+.os-guide-link {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .windows-guide-dialog {

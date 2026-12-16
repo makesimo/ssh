@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
-test('Editor auto-opens on file click, remembers height, supports tab context menu (keeping Notes) and text previews', async ({ page }) => {
+test('Editor opens on file double-click (not single-click), remembers height, supports tab context menu (keeping Notes) and text previews', async ({ page }) => {
   const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
   await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
 
@@ -56,11 +56,16 @@ test('Editor auto-opens on file click, remembers height, supports tab context me
   await expect(machine.locator('.editor-tabbar .editor-status')).toContainText('已保存')
   await expect(machine.locator('.preview-mode-btn')).toHaveAttribute('aria-pressed', 'true')
 
-  // 2. Open the left file tree and click a file -> editor opens automatically.
+  // 2. Open the left file tree: single-click only selects the file without opening/previewing; double-click opens the editor.
   await machine.locator('button.sidebar-toggle').first().click()
   await expect(machine.locator('.machine-grid')).not.toHaveClass(/hide-tree/)
   const tree = machine.getByRole('tree', { name: '远程文件树' })
   await tree.locator('.tree-row[title="/srv/readme.md"]').click()
+  await expect(tree.locator('.tree-row.selected')).toHaveAttribute('title', '/srv/readme.md')
+  await expect(machine.locator('.machine-grid')).toHaveClass(/editor-collapsed/)
+  await expect(machine.locator('.file-tabs .file-tab')).toHaveCount(1)
+
+  await tree.locator('.tree-row[title="/srv/readme.md"]').dblclick()
   await expect(machine.locator('.machine-grid')).not.toHaveClass(/editor-collapsed/)
   expect(Number(await divider.getAttribute('aria-valuenow'))).toBeGreaterThan(20)
 
@@ -82,8 +87,8 @@ test('Editor auto-opens on file click, remembers height, supports tab context me
   await page.mouse.up()
   await expect(divider).toHaveAttribute('aria-valuenow', '0')
 
-  // Clicking config.json restores the remembered height (~38%).
-  await tree.locator('.tree-row[title="/srv/config.json"]').click()
+  // Double-clicking config.json restores the remembered height (~38%).
+  await tree.locator('.tree-row[title="/srv/config.json"]').dblclick()
   expect(Number(await divider.getAttribute('aria-valuenow'))).toBeCloseTo(remembered, 0)
 
   // Shrink editor to a shallow non-zero height (~10%), then open another file from the left tree -> expands to at least minimum height (>= 25%).
@@ -93,7 +98,7 @@ test('Editor auto-opens on file click, remembers height, supports tab context me
   await page.mouse.move(shallowHandle.x + shallowHandle.width / 2, gridRect.y + gridRect.height * 0.1)
   await page.mouse.up()
   expect(Number(await divider.getAttribute('aria-valuenow'))).toBeLessThan(20)
-  await tree.locator('.tree-row[title="/srv/config.json"]').click()
+  await tree.locator('.tree-row[title="/srv/config.json"]').dblclick()
   expect(Number(await divider.getAttribute('aria-valuenow'))).toBeGreaterThanOrEqual(25)
 
   // 3. Built-in previews for JSON, Markdown, CSV, and sandboxed HTML open in preview mode by default.
@@ -106,14 +111,14 @@ test('Editor auto-opens on file click, remembers height, supports tab context me
   await previewBtn.click()
   await expect(machine.locator('.json-preview')).toContainText('"service": "gateway"')
 
-  await tree.locator('.tree-row[title="/srv/metrics.csv"]').click()
+  await tree.locator('.tree-row[title="/srv/metrics.csv"]').dblclick()
   await expect(machine.locator('.csv-preview table')).toContainText('prod-01')
   await expect(machine.locator('.csv-preview table')).toContainText('88%')
 
-  await tree.locator('.tree-row[title="/srv/readme.md"]').click()
+  await tree.locator('.tree-row[title="/srv/readme.md"]').dblclick()
   await expect(machine.locator('.md-preview h1')).toHaveText('Hello Security')
 
-  await tree.locator('.tree-row[title="/srv/page.html"]').click()
+  await tree.locator('.tree-row[title="/srv/page.html"]').dblclick()
   await expect(machine.locator('iframe.html-sandbox-preview')).toHaveAttribute('sandbox', '')
 
   const html = machine.frameLocator('iframe.html-sandbox-preview')

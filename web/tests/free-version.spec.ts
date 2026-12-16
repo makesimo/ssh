@@ -33,7 +33,7 @@ for (const desktop of [false, true]) {
       await page.goto('/?lang=zh-CN')
       await expect(page.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
       await expect(page.getByRole('button', { name: '版本与授权', exact: true })).toHaveCount(0)
-      await page.getByRole('button', { name: '＋ 添加 SSH', exact: true }).click()
+      await page.getByRole('button', { name: '＋ 添加终端', exact: true }).click()
       const editor = page.locator('.target-editor')
       await expect(editor).toBeVisible()
       await editor.getByLabel('名称', { exact: true }).fill(ids[10]!)

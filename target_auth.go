@@ -6,9 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 )
+
+func isTunnelAgentSSHTarget(tunnelID, host string) bool {
+	return strings.TrimSpace(tunnelID) != "" && strings.EqualFold(strings.TrimSpace(host), TunnelAgentSSHHost)
+}
 
 const maxPrivateKeySize = 32 << 10
 
@@ -62,12 +67,16 @@ func (s *Store) prepareCredentials(in PutInput, old record, creating bool) ([]by
 			return nil, fmt.Errorf("密码认证不能同时提供私钥或私钥密码")
 		}
 		if in.TargetPassword == "" {
-			if required {
+			if isTunnelAgentSSHTarget(in.TunnelID, in.Host) {
+				plaintext = nil
+			} else if required {
 				return nil, fmt.Errorf("新建目标或切换到密码认证时必须提供目标密码")
+			} else {
+				return old.password, nil
 			}
-			return old.password, nil
+		} else {
+			plaintext = []byte(in.TargetPassword)
 		}
-		plaintext = []byte(in.TargetPassword)
 	case "private_key":
 		if in.TargetPassword != "" {
 			return nil, fmt.Errorf("私钥认证不能同时提供目标密码")
@@ -111,7 +120,15 @@ func (s *Store) targetAuth(r record) (ssh.AuthMethod, error) {
 			return nil, err
 		}
 		if secret.AuthType == "password" {
-			return ssh.Password(secret.Password), nil
+			pwd := secret.Password
+			if pwd == "" && isTunnelAgentSSHTarget(r.TunnelID, r.Host) {
+				token, err := s.RevealTunnelToken(context.Background(), r.TunnelID)
+				if err != nil {
+					return nil, err
+				}
+				pwd = token
+			}
+			return ssh.Password(pwd), nil
 		}
 		signer, err := parseTargetKey(secret.PrivateKey, secret.Passphrase)
 		if err != nil {
@@ -126,6 +143,13 @@ func (s *Store) targetAuth(r record) (ssh.AuthMethod, error) {
 	}
 	switch authType(r.AuthType) {
 	case "password":
+		if secret == "" && isTunnelAgentSSHTarget(r.TunnelID, r.Host) {
+			token, err := s.RevealTunnelToken(context.Background(), r.TunnelID)
+			if err != nil {
+				return nil, err
+			}
+			secret = token
+		}
 		return ssh.Password(secret), nil
 	case "private_key":
 		var credentials privateKeyCredentials

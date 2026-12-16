@@ -34,7 +34,7 @@ func (e *gatewayRemoteExecutor) resolveAuthorizedVNCTarget(ctx context.Context, 
 	if !selected.VNCEnabled {
 		return record{}, "", fail(400, "该目标未启用远程桌面（VNC），请先在目标设置中启用")
 	}
-	password, err := e.web.store.vncPassword(ctx, selected.ID)
+	password, err := e.web.store.resolveTargetVNCPassword(ctx, selected.Target)
 	if err != nil {
 		return record{}, "", err
 	}

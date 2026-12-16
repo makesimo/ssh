@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { api } from './api'
 import { display, formatDate, msg, t } from './i18n'
 import { copyText } from './relay-access'
+import { openTunnelVNCWindow } from './open-machine-window'
+import TunnelQuickManageDialog from './TunnelQuickManageDialog.vue'
 import { theme } from './theme'
 import {
   buildTunnelForegroundCommand,
@@ -18,6 +20,7 @@ import {
   type Tunnel,
   type TunnelCreateResult,
   type TunnelForward,
+  type TunnelInstallVNCResult,
   type TunnelListResponse,
 } from './tunnels'
 
@@ -27,14 +30,20 @@ const emit = defineEmits<{ copied: [message: string]; updated: [] }>()
 const items = ref<Tunnel[]>([])
 const availableArches = ref<string[]>([])
 const availablePlatforms = ref<string[]>([])
+const availableVNCInstallers = ref<string[]>([])
 const serverOrigin = ref('')
 const loading = ref(false)
 const loaded = ref(false)
 const busy = ref('')
 const pageError = ref('')
 const pageNotice = ref('')
+const createDialog = ref<HTMLDialogElement>()
 const createError = ref('')
-const form = reactive({ name: '', remark: '' })
+const form = reactive({ name: '', remark: '', os_type: 'linux' as 'linux' | 'windows' })
+
+const searchQuery = ref('')
+const filterOS = ref<'all' | 'linux' | 'windows'>('all')
+const filterStatus = ref<'all' | 'online' | 'pending' | 'offline' | 'disabled'>('all')
 
 const installDialog = ref<HTMLDialogElement>()
 const selectedID = ref('')
@@ -50,8 +59,49 @@ const dialogError = ref('')
 const dialogNotice = ref('')
 
 const editDialog = ref<HTMLDialogElement>()
-const editForm = reactive({ id: '', name: '', remark: '', enabled: true, revision: 0 })
+const editForm = reactive({ id: '', name: '', remark: '', os_type: 'linux' as 'linux' | 'windows', enabled: true, revision: 0 })
 const editError = ref('')
+const quickManageDialog = ref<InstanceType<typeof TunnelQuickManageDialog>>()
+
+const vncInstallDialog = ref<HTMLDialogElement>()
+const vncInstallState = reactive<{
+  tunnel: Tunnel | null
+  mode: 'install' | 'uninstall'
+  status: 'idle' | 'running' | 'success' | 'error'
+  message: string
+  output: string
+  elapsed: number
+}>({
+  tunnel: null,
+  mode: 'install',
+  status: 'idle',
+  message: '',
+  output: '',
+  elapsed: 0,
+})
+let vncInstallTimer: ReturnType<typeof setInterval> | undefined
+
+const vncPasswordDialog = ref<HTMLDialogElement>()
+const vncPasswordState = reactive<{
+  tunnel: Tunnel | null
+  loading: boolean
+  password: string
+  visible: boolean
+  error: string
+}>({
+  tunnel: null,
+  loading: false,
+  password: '',
+  visible: false,
+  error: '',
+})
+
+function stopVncInstallTimer() {
+  if (vncInstallTimer) {
+    clearInterval(vncInstallTimer)
+    vncInstallTimer = undefined
+  }
+}
 
 const forwardsDialog = ref<HTMLDialogElement>()
 const forwardsTunnelID = ref('')
@@ -78,8 +128,46 @@ let polling = false
 const selectedItem = computed(() => items.value.find(item => item.id === selectedID.value) || null)
 const forwardsTunnel = computed(() => items.value.find(item => item.id === forwardsTunnelID.value) || null)
 const onlineCount = computed(() => items.value.filter(item => item.online).length)
+const hasActiveFilters = computed(() => !!(searchQuery.value.trim() || filterOS.value !== 'all' || filterStatus.value !== 'all'))
+const filteredItems = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  return items.value.filter(item => {
+    if (filterOS.value !== 'all' && item.os_type !== filterOS.value) return false
+    if (filterStatus.value !== 'all' && item.status !== filterStatus.value) return false
+    if (!q) return true
+    const haystack = [
+      item.name,
+      item.remark || '',
+      item.hostname || '',
+      ...(item.local_ips || []),
+      item.remote_addr || '',
+      item.prefix || '',
+      item.bound_client_id || '',
+      item.id,
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
+function clearFilters() {
+  searchQuery.value = ''
+  filterOS.value = 'all'
+  filterStatus.value = 'all'
+}
+
+async function openCreateDialog() {
+  form.name = ''
+  form.remark = ''
+  form.os_type = 'linux'
+  createError.value = ''
+  await nextTick()
+  if (!createDialog.value?.open) createDialog.value?.showModal()
+}
 
 const hasWindowsBinary = computed(() => availablePlatforms.value.some(p => p.startsWith('windows/')))
+const hasVNCInstaller = computed(() => availableVNCInstallers.value.length > 0)
 
 const installCommand = computed(() => {
   if (!selectedItem.value || !revealedToken.value) return ''
@@ -216,6 +304,7 @@ async function refresh(silent = false) {
     items.value = result.items || []
     availableArches.value = result.available_arches || []
     availablePlatforms.value = result.available_platforms || []
+    availableVNCInstallers.value = result.available_vnc_installers || []
     serverOrigin.value = result.server_origin || ''
     if (!serverURL.value.trim() || serverURL.value === 'http://127.0.0.1:8080') {
       serverURL.value = defaultTunnelServerURL(result.server_origin)
@@ -405,6 +494,7 @@ function closeForwardsDialog() {
 
 async function openInstallDialog(item: Tunnel, token: string, error = '') {
   selectedID.value = item.id
+  installPlatform.value = item.os_type === 'windows' ? 'windows' : 'linux'
   revealedToken.value = token
   showToken.value = false
   dialogError.value = error
@@ -422,10 +512,12 @@ async function createTunnel() {
     const result = await api<TunnelCreateResult>('/tunnels', 'POST', {
       name: form.name.trim(),
       remark: form.remark.trim(),
+      os_type: form.os_type,
       enabled: true,
     })
     form.name = ''
     form.remark = ''
+    createDialog.value?.close()
     await refresh()
     emit('updated')
     pageNotice.value = msg('tunnel.createdNotice', [result.item.name])
@@ -455,31 +547,6 @@ async function viewInstall(item: Tunnel) {
   }
 }
 
-async function copyInstallFor(item: Tunnel) {
-  busy.value = `copy:${item.id}`
-  pageError.value = ''
-  try {
-    const token = await revealToken(item)
-    const cmd = buildTunnelInstallCommand({
-      serverURL: serverURL.value || defaultTunnelServerURL(serverOrigin.value),
-      token,
-      tunnelID: item.id,
-      allowAll: allowAll.value,
-      insecure: insecureTLS.value,
-    })
-    try {
-      await copyText(cmd)
-      emit('copied', msg('tunnel.installCopied'))
-    } catch (error) {
-      await openInstallDialog(item, token, errorText(error, 'text.753d8bb0da99'))
-    }
-  } catch (error) {
-    pageError.value = errorText(error, 'tunnel.revealFailed')
-  } finally {
-    busy.value = ''
-  }
-}
-
 async function copyValue(value: string, noticeKey: Parameters<typeof msg>[0]) {
   dialogError.value = ''
   dialogNotice.value = ''
@@ -488,6 +555,23 @@ async function copyValue(value: string, noticeKey: Parameters<typeof msg>[0]) {
     dialogNotice.value = msg(noticeKey)
   } catch (error) {
     dialogError.value = errorText(error, 'text.753d8bb0da99')
+  }
+}
+
+async function unbindClient(item: Tunnel) {
+  if (!item.bound_client_id) return
+  if (!window.confirm(display(msg('tunnel.unbindConfirm', [item.name, item.bound_client_id])))) return
+  busy.value = `unbind:${item.id}`
+  pageError.value = ''
+  try {
+    await api<{ item: Tunnel }>(`/tunnels/${encodeURIComponent(item.id)}/unbind`, 'POST', {})
+    await refresh()
+    emit('updated')
+    pageNotice.value = msg('tunnel.unboundNotice')
+  } catch (err) {
+    pageError.value = err instanceof Error ? err.message : msg('tunnel.unbindFailed')
+  } finally {
+    busy.value = ''
   }
 }
 
@@ -542,6 +626,7 @@ async function openEdit(item: Tunnel) {
   editForm.id = item.id
   editForm.name = item.name
   editForm.remark = item.remark || ''
+  editForm.os_type = item.os_type === 'windows' ? 'windows' : 'linux'
   editForm.enabled = item.enabled
   editForm.revision = item.revision
   editError.value = ''
@@ -557,6 +642,7 @@ async function saveEdit() {
     const result = await api<{ item: Tunnel }>(`/tunnels/${encodeURIComponent(editForm.id)}`, 'PUT', {
       name: editForm.name.trim(),
       remark: editForm.remark.trim(),
+      os_type: editForm.os_type,
       enabled: editForm.enabled,
       revision: editForm.revision,
     })
@@ -569,6 +655,148 @@ async function saveEdit() {
   } finally {
     busy.value = ''
   }
+}
+
+async function openTunnelVNC(item: Tunnel) {
+  pageError.value = ''
+  dialogError.value = ''
+  try {
+    await openTunnelVNCWindow(item.id)
+  } catch (error) {
+    const text = errorText(error, 'text.98adbd7e940e')
+    if (installDialog.value?.open) dialogError.value = text
+    else pageError.value = text
+  }
+}
+
+async function installRemoteVNC(item: Tunnel, inDialog = false, skipConfirm = false) {
+  if (busy.value) return
+  if (!skipConfirm && !window.confirm(display(msg('tunnel.installVncConfirm', [item.name])))) return
+  busy.value = `vnc:${item.id}`
+  if (inDialog) {
+    dialogError.value = ''
+    dialogNotice.value = ''
+  } else {
+    pageError.value = ''
+    pageNotice.value = ''
+  }
+  vncInstallState.tunnel = item
+  vncInstallState.mode = 'install'
+  vncInstallState.status = 'running'
+  vncInstallState.message = msg('tunnel.installVncProgress', [item.name])
+  vncInstallState.output = ''
+  vncInstallState.elapsed = 0
+  stopVncInstallTimer()
+  vncInstallTimer = setInterval(() => {
+    vncInstallState.elapsed++
+  }, 1000)
+  await nextTick()
+  if (!vncInstallDialog.value?.open) vncInstallDialog.value?.showModal()
+
+  try {
+    const result = await api<TunnelInstallVNCResult>(`/tunnels/${encodeURIComponent(item.id)}/install-vnc`, 'POST', {})
+    const notice = result.message || msg('tunnel.installVncSuccess', [item.name])
+    vncInstallState.status = 'success'
+    vncInstallState.message = notice
+    vncInstallState.output = result.output || ''
+    if (inDialog) dialogNotice.value = notice
+    else pageNotice.value = notice
+    await refresh(true)
+  } catch (error) {
+    const text = errorText(error, 'tunnel.installVncFailed')
+    vncInstallState.status = 'error'
+    vncInstallState.message = text
+    if (inDialog) dialogError.value = text
+    else pageError.value = text
+  } finally {
+    stopVncInstallTimer()
+    busy.value = ''
+  }
+}
+
+async function uninstallRemoteVNC(item: Tunnel, inDialog = false, skipConfirm = false) {
+  if (busy.value) return
+  if (!skipConfirm && !window.confirm(display(msg('tunnel.uninstallVncConfirm', [item.name])))) return
+  busy.value = `unvnc:${item.id}`
+  if (inDialog) {
+    dialogError.value = ''
+    dialogNotice.value = ''
+  } else {
+    pageError.value = ''
+    pageNotice.value = ''
+  }
+  vncInstallState.tunnel = item
+  vncInstallState.mode = 'uninstall'
+  vncInstallState.status = 'running'
+  vncInstallState.message = msg('tunnel.uninstallVncProgress', [item.name])
+  vncInstallState.output = ''
+  vncInstallState.elapsed = 0
+  stopVncInstallTimer()
+  vncInstallTimer = setInterval(() => {
+    vncInstallState.elapsed++
+  }, 1000)
+  await nextTick()
+  if (!vncInstallDialog.value?.open) vncInstallDialog.value?.showModal()
+
+  try {
+    const result = await api<TunnelInstallVNCResult>(`/tunnels/${encodeURIComponent(item.id)}/uninstall-vnc`, 'POST', {})
+    const notice = result.message || msg('tunnel.uninstallVncSuccess', [item.name])
+    vncInstallState.status = 'success'
+    vncInstallState.message = notice
+    vncInstallState.output = result.output || ''
+    if (inDialog) dialogNotice.value = notice
+    else pageNotice.value = notice
+    await refresh(true)
+  } catch (error) {
+    const text = errorText(error, 'tunnel.uninstallVncFailed')
+    vncInstallState.status = 'error'
+    vncInstallState.message = text
+    if (inDialog) dialogError.value = text
+    else pageError.value = text
+  } finally {
+    stopVncInstallTimer()
+    busy.value = ''
+  }
+}
+
+async function openVNCPasswordDialog(item: Tunnel) {
+  vncPasswordState.tunnel = item
+  vncPasswordState.loading = true
+  vncPasswordState.password = ''
+  vncPasswordState.visible = false
+  vncPasswordState.error = ''
+  await nextTick()
+  if (!vncPasswordDialog.value?.open) vncPasswordDialog.value?.showModal()
+  try {
+    const result = await api<{ password: string }>(`/tunnels/${encodeURIComponent(item.id)}/reveal-vnc-password`, 'POST', {})
+    vncPasswordState.password = result.password || ''
+  } catch (error) {
+    vncPasswordState.error = errorText(error, 'tunnel.vncPasswordLoadFailed')
+  } finally {
+    vncPasswordState.loading = false
+  }
+}
+
+function closeVNCPasswordDialog() {
+  vncPasswordDialog.value?.close()
+  vncPasswordState.password = ''
+  vncPasswordState.visible = false
+  vncPasswordState.error = ''
+}
+
+async function copyManagedVNCPassword() {
+  if (!vncPasswordState.password) return
+  try {
+    await copyText(vncPasswordState.password)
+    emit('copied', msg('tunnel.vncPasswordCopied'))
+  } catch {
+    vncPasswordState.error = msg('tunnel.vncPasswordLoadFailed')
+  }
+}
+
+function closeVncInstallDialog() {
+  if (vncInstallState.status === 'running') return
+  vncInstallDialog.value?.close()
 }
 
 async function removeTunnel(item: Tunnel) {
@@ -603,9 +831,13 @@ function closeInstallDialog() {
 }
 
 function close() {
+  createDialog.value?.close()
   closeInstallDialog()
   closeForwardsDialog()
   editDialog.value?.close()
+  quickManageDialog.value?.close()
+  vncInstallDialog.value?.close()
+  closeVNCPasswordDialog()
 }
 
 function syncPolling() {
@@ -629,6 +861,7 @@ watch(
 
 onBeforeUnmount(() => {
   clearInterval(pollTimer)
+  stopVncInstallTimer()
   clearInstallDialog()
 })
 
@@ -643,7 +876,9 @@ defineExpose({ close, refresh })
         <p class="muted">{{ t('tunnel.subtitle') }}</p>
       </div>
       <div class="page-heading-actions">
-        <button :disabled="loading" @click="refresh()">{{ t('text.42cd98937e2d') }}</button>
+        <button class="primary" :disabled="!!busy" data-open-create-tunnel @click="openCreateDialog">
+          {{ t('tunnel.openCreateButton') }}
+        </button>
       </div>
     </div>
 
@@ -653,42 +888,6 @@ defineExpose({ close, refresh })
     </div>
     <p v-if="pageError" class="error" role="alert">{{ display(pageError) }}</p>
 
-    <section class="connection-list tunnel-create-card" :aria-label="t('tunnel.createTitle')">
-      <div class="list-toolbar">
-        <strong>{{ t('tunnel.createTitle') }}</strong>
-        <span class="hint">{{ t('tunnel.createHint') }}</span>
-      </div>
-      <form class="tunnel-create-form" @submit.prevent="createTunnel">
-        <label class="tunnel-name-field">
-          {{ t('tunnel.nameLabel') }}
-          <input
-            v-model="form.name"
-            required
-            maxlength="64"
-            autocomplete="off"
-            :disabled="!!busy"
-            :placeholder="t('tunnel.namePlaceholder')"
-          />
-        </label>
-        <label class="tunnel-remark-field">
-          {{ t('tunnel.remarkLabel') }}
-          <input
-            v-model="form.remark"
-            maxlength="500"
-            autocomplete="off"
-            :disabled="!!busy"
-            :placeholder="t('tunnel.remarkPlaceholder')"
-          />
-        </label>
-        <div class="tunnel-create-action">
-          <button class="primary" :disabled="!!busy || !form.name.trim()">
-            {{ display(busy === 'create' ? t('tunnel.creating') : t('tunnel.create')) }}
-          </button>
-        </div>
-      </form>
-      <p v-if="createError" class="error tunnel-inline-error" role="alert">{{ display(createError) }}</p>
-    </section>
-
     <section class="connection-list" :aria-label="t('tunnel.listTitle')">
       <div class="list-toolbar">
         <div>
@@ -697,10 +896,37 @@ defineExpose({ close, refresh })
         </div>
         <span class="hint">{{ t('tunnel.heartbeatHint') }}</span>
       </div>
+      <div class="tunnel-filter-bar">
+        <input
+          v-model="searchQuery"
+          type="search"
+          class="tunnel-search-input"
+          autocomplete="off"
+          data-tunnel-search
+          :placeholder="t('tunnel.searchPlaceholder')"
+          :aria-label="t('tunnel.searchPlaceholder')"
+        />
+        <select v-model="filterOS" class="tunnel-filter-select" data-tunnel-filter-os :aria-label="t('tunnel.osTypeLabel')">
+          <option value="all">{{ t('tunnel.filterOsAll') }}</option>
+          <option value="linux">Linux</option>
+          <option value="windows">Windows</option>
+        </select>
+        <select v-model="filterStatus" class="tunnel-filter-select" data-tunnel-filter-status :aria-label="t('tunnel.colStatus')">
+          <option value="all">{{ t('tunnel.filterStatusAll') }}</option>
+          <option value="online">{{ t('tunnel.statusOnline') }}</option>
+          <option value="pending">{{ t('tunnel.statusPending') }}</option>
+          <option value="offline">{{ t('tunnel.statusOffline') }}</option>
+          <option value="disabled">{{ t('tunnel.statusDisabled') }}</option>
+        </select>
+        <button v-if="hasActiveFilters" type="button" class="tunnel-filter-clear" @click="clearFilters">
+          {{ t('tunnel.filterReset') }}
+        </button>
+      </div>
       <div class="table-scroll">
         <table class="tunnel-table">
           <thead>
             <tr>
+              <th class="tunnel-index-heading">{{ t('tunnel.colIndex') }}</th>
               <th>{{ t('tunnel.colName') }}</th>
               <th>{{ t('tunnel.colStatus') }}</th>
               <th>{{ t('tunnel.colHeartbeat') }}</th>
@@ -711,10 +937,16 @@ defineExpose({ close, refresh })
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in items" :key="item.id">
+            <tr v-for="(item, idx) in filteredItems" :key="item.id">
+              <td class="tunnel-index-cell">{{ idx + 1 }}</td>
               <td>
                 <div class="tunnel-name-cell">
-                  <strong>{{ display(item.name) }}</strong>
+                  <div class="tunnel-name-head">
+                    <strong>{{ display(item.name) }}</strong>
+                    <span class="tunnel-os-tag" :class="item.os_type === 'windows' ? 'is-win' : 'is-linux'">
+                      {{ item.os_type === 'windows' ? 'Windows' : 'Linux' }}
+                    </span>
+                  </div>
                   <small v-if="item.remark" class="muted">{{ display(item.remark) }}</small>
                   <code class="tunnel-prefix">{{ display(item.prefix) }}…</code>
                 </div>
@@ -761,17 +993,27 @@ defineExpose({ close, refresh })
               <td>
                 <div class="tunnel-row-actions">
                   <div class="tunnel-action-row">
-                    <button class="primary" :disabled="!!busy" @click="viewInstall(item)">{{ t('tunnel.installButton') }}</button>
-                    <button :disabled="!!busy" @click="openForwards(item)">{{ t('tunnel.forwardsButton') }}</button>
-                    <button :disabled="!!busy" @click="copyInstallFor(item)">{{ t('tunnel.copyInstallShort') }}</button>
-                  </div>
-                  <div class="tunnel-action-row">
-                    <button :disabled="!!busy" @click="openEdit(item)">{{ t('text.051836569928') }}</button>
-                    <button :disabled="!!busy" @click="toggleEnabled(item)">
-                      {{ display(item.enabled ? t('tunnel.disable') : t('tunnel.enable')) }}
+                    <button
+                      v-if="item.os_type === 'windows' && item.online"
+                      type="button"
+                      class="vnc-window-button"
+                      :disabled="!!busy || !item.enabled"
+                      data-open-tunnel-vnc
+                      @click="openTunnelVNC(item)"
+                    >
+                      {{ t('vnc.openWindowButton') }}
                     </button>
-                    <button :disabled="!!busy" @click="rotateToken(item)">{{ t('tunnel.rotateToken') }}</button>
-                    <button class="danger-text" :disabled="!!busy" @click="removeTunnel(item)">{{ t('text.2f9daa828907') }}</button>
+                    <button
+                      type="button"
+                      class="primary"
+                      :disabled="!!busy"
+                      data-open-tunnel-manage
+                      @click="quickManageDialog?.show(item.id)"
+                    >
+                      {{ t('tunnel.manageButton') }}
+                    </button>
+                    <button :disabled="!!busy" @click="openForwards(item)">{{ t('tunnel.forwardsButton') }}</button>
+                    <button :disabled="!!busy" @click="openEdit(item)">{{ t('text.051836569928') }}</button>
                   </div>
                 </div>
               </td>
@@ -779,8 +1021,58 @@ defineExpose({ close, refresh })
           </tbody>
         </table>
         <p v-if="loaded && !loading && !items.length" class="empty-state">{{ t('tunnel.empty') }}</p>
+        <p v-else-if="loaded && !loading && items.length && !filteredItems.length" class="empty-state">{{ t('tunnel.emptyFiltered') }}</p>
       </div>
     </section>
+
+    <dialog ref="createDialog" class="small-dialog tunnel-create-dialog" :aria-label="t('tunnel.createTitle')" :data-theme="theme">
+      <div class="dialog-heading">
+        <div>
+          <h2>{{ t('tunnel.createTitle') }}</h2>
+          <p class="hint">{{ t('tunnel.createHint') }}</p>
+        </div>
+        <button class="close-button" :aria-label="t('feature.close')" @click="createDialog?.close()">×</button>
+      </div>
+      <form @submit.prevent="createTunnel">
+        <div class="dialog-content">
+          <label>
+            {{ t('tunnel.osTypeLabel') }}
+            <select v-model="form.os_type" :disabled="!!busy" data-create-tunnel-os>
+              <option value="linux">Linux</option>
+              <option value="windows">Windows</option>
+            </select>
+          </label>
+          <label>
+            {{ t('tunnel.nameLabel') }}
+            <input
+              v-model="form.name"
+              required
+              maxlength="64"
+              autocomplete="off"
+              :disabled="!!busy"
+              :placeholder="t('tunnel.namePlaceholder')"
+            />
+          </label>
+          <label>
+            {{ t('tunnel.remarkLabel') }}
+            <input
+              v-model="form.remark"
+              maxlength="500"
+              autocomplete="off"
+              :disabled="!!busy"
+              :placeholder="t('tunnel.remarkPlaceholder')"
+            />
+          </label>
+          <p v-if="createError" class="error" role="alert">{{ display(createError) }}</p>
+        </div>
+        <div class="dialog-footer">
+          <button type="button" :disabled="!!busy" @click="createDialog?.close()">{{ t('text.2cd0f3be8738') }}</button>
+          <button class="primary" :disabled="!!busy || !form.name.trim()">
+            {{ display(busy === 'create' ? t('tunnel.creating') : t('tunnel.create')) }}
+          </button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog
       ref="installDialog"
@@ -810,6 +1102,53 @@ defineExpose({ close, refresh })
           <span v-else>
             {{ t('tunnel.liveDisabledDetail') }}
           </span>
+          <span v-if="selectedItem.bound_client_id" class="tunnel-bound-inline">
+            <code>{{ display(t('tunnel.boundClientBadge', [selectedItem.bound_client_id])) }}</code>
+            <button type="button" class="tunnel-unbind-chip" :disabled="!!busy" data-unbind-tunnel @click="unbindClient(selectedItem)">
+              {{ t('tunnel.unbindClient') }}
+            </button>
+          </span>
+          <button
+            v-if="selectedItem.online && (selectedItem.os_type === 'windows' || installPlatform === 'windows')"
+            type="button"
+            class="tunnel-unbind-chip"
+            :disabled="!!busy || !selectedItem.enabled"
+            data-dialog-open-tunnel-vnc
+            @click="openTunnelVNC(selectedItem)"
+          >
+            {{ t('vnc.openWindowButton') }}
+          </button>
+          <button
+            v-if="selectedItem.online && (selectedItem.os_type === 'windows' || installPlatform === 'windows')"
+            type="button"
+            class="tunnel-unbind-chip"
+            :disabled="!!busy || !hasVNCInstaller"
+            :title="!hasVNCInstaller ? display(t('tunnel.noVncInstallerHint')) : undefined"
+            data-dialog-install-vnc
+            @click="installRemoteVNC(selectedItem, true)"
+          >
+            {{ display(busy === `vnc:${selectedItem.id}` ? t('tunnel.installingVnc') : t('tunnel.installVncButton')) }}
+          </button>
+          <button
+            v-if="selectedItem.online && (selectedItem.os_type === 'windows' || installPlatform === 'windows')"
+            type="button"
+            class="tunnel-unbind-chip"
+            :disabled="!!busy"
+            data-dialog-uninstall-vnc
+            @click="uninstallRemoteVNC(selectedItem, true)"
+          >
+            {{ t('tunnel.uninstallVncButton') }}
+          </button>
+          <button
+            v-if="selectedItem.has_vnc_password"
+            type="button"
+            class="tunnel-unbind-chip"
+            :disabled="!!busy"
+            data-dialog-reveal-vnc-password
+            @click="openVNCPasswordDialog(selectedItem)"
+          >
+            {{ t('tunnel.vncPasswordButton') }}
+          </button>
         </div>
 
         <div class="tunnel-platform-tabs" role="tablist">
@@ -1108,6 +1447,13 @@ defineExpose({ close, refresh })
       <form @submit.prevent="saveEdit">
         <div class="dialog-content">
           <label>
+            {{ t('tunnel.osTypeLabel') }}
+            <select v-model="editForm.os_type" :disabled="!!busy">
+              <option value="linux">Linux</option>
+              <option value="windows">Windows</option>
+            </select>
+          </label>
+          <label>
             {{ t('tunnel.nameLabel') }}
             <input v-model="editForm.name" required maxlength="64" :disabled="!!busy" />
           </label>
@@ -1127,20 +1473,155 @@ defineExpose({ close, refresh })
         </div>
       </form>
     </dialog>
+
+    <dialog ref="vncInstallDialog" class="small-dialog vnc-install-dialog" :aria-label="display(vncInstallState.mode === 'uninstall' ? t('tunnel.uninstallVncTitle') : t('tunnel.installVncTitle'))" :data-theme="theme" data-vnc-install-dialog @cancel.prevent="closeVncInstallDialog">
+      <div class="dialog-heading">
+        <div>
+          <h2>{{ display(vncInstallState.mode === 'uninstall' ? t('tunnel.uninstallVncTitle') : t('tunnel.installVncTitle')) }}</h2>
+          <p v-if="vncInstallState.tunnel" class="hint">{{ display(vncInstallState.tunnel.name) }}</p>
+        </div>
+        <button class="close-button" :disabled="vncInstallState.status === 'running'" :aria-label="t('feature.close')" @click="closeVncInstallDialog">×</button>
+      </div>
+      <div class="dialog-content vnc-install-body">
+        <div v-if="vncInstallState.status === 'running'" class="vnc-install-status is-running" role="status">
+          <span class="vnc-install-spinner" aria-hidden="true" />
+          <div>
+            <strong>{{ display(vncInstallState.message) }}</strong>
+            <p class="hint">{{ display(t('tunnel.installVncElapsed', [vncInstallState.elapsed])) }}</p>
+          </div>
+        </div>
+        <div v-else-if="vncInstallState.status === 'success'" class="vnc-install-status is-success" role="status">
+          <span class="vnc-install-icon" aria-hidden="true">✓</span>
+          <div>
+            <strong>{{ display(vncInstallState.mode === 'uninstall' ? t('tunnel.uninstallVncDoneHeading') : t('tunnel.installVncDoneHeading')) }}</strong>
+            <p>{{ display(vncInstallState.message) }}</p>
+          </div>
+        </div>
+        <div v-else-if="vncInstallState.status === 'error'" class="vnc-install-status is-error" role="alert">
+          <span class="vnc-install-icon" aria-hidden="true">!</span>
+          <div>
+            <strong>{{ display(vncInstallState.mode === 'uninstall' ? t('tunnel.uninstallVncErrorHeading') : t('tunnel.installVncErrorHeading')) }}</strong>
+            <p>{{ display(vncInstallState.message) }}</p>
+          </div>
+        </div>
+        <pre v-if="vncInstallState.output" class="vnc-install-log">{{ display(vncInstallState.output) }}</pre>
+      </div>
+      <div class="dialog-footer">
+        <button
+          v-if="vncInstallState.status === 'error' && vncInstallState.tunnel"
+          type="button"
+          :disabled="!!busy"
+          @click="vncInstallState.mode === 'uninstall' ? uninstallRemoteVNC(vncInstallState.tunnel, false, true) : installRemoteVNC(vncInstallState.tunnel, false, true)"
+        >
+          {{ t('tunnel.installVncRetry') }}
+        </button>
+        <button
+          v-if="vncInstallState.status === 'success' && vncInstallState.mode === 'install' && vncInstallState.tunnel"
+          type="button"
+          class="primary"
+          @click="openTunnelVNC(vncInstallState.tunnel)"
+        >
+          {{ t('vnc.openWindowButton') }}
+        </button>
+        <button type="button" :disabled="vncInstallState.status === 'running'" @click="closeVncInstallDialog">
+          {{ t('feature.close') }}
+        </button>
+      </div>
+    </dialog>
+
+    <dialog ref="vncPasswordDialog" class="small-dialog vnc-password-dialog" :aria-label="t('tunnel.vncPasswordTitle')" :data-theme="theme" data-vnc-password-dialog @close="vncPasswordState.password = ''; vncPasswordState.visible = false">
+      <div class="dialog-heading">
+        <div>
+          <h2>{{ t('tunnel.vncPasswordTitle') }}</h2>
+          <p v-if="vncPasswordState.tunnel" class="hint">{{ display(vncPasswordState.tunnel.name) }}</p>
+        </div>
+        <button class="close-button" :aria-label="t('feature.close')" @click="closeVNCPasswordDialog">×</button>
+      </div>
+      <div class="dialog-content vnc-install-body">
+        <p class="hint">{{ t('tunnel.vncPasswordHint') }}</p>
+        <p v-if="vncPasswordState.loading" class="hint" role="status">{{ t('text.70b429a7bba7') }}</p>
+        <p v-else-if="vncPasswordState.error" class="error" role="alert">{{ display(vncPasswordState.error) }}</p>
+        <div v-else-if="vncPasswordState.password" class="vnc-password-box">
+          <code data-vnc-password-value>{{ display(vncPasswordState.visible ? vncPasswordState.password : '••••••••') }}</code>
+          <div class="vnc-password-actions">
+            <button type="button" data-toggle-vnc-password @click="vncPasswordState.visible = !vncPasswordState.visible">
+              {{ display(vncPasswordState.visible ? t('setup.hidePassword') : t('setup.showPassword')) }}
+            </button>
+            <button type="button" class="primary" data-copy-vnc-password @click="copyManagedVNCPassword">
+              {{ t('tunnel.copyShort') }}
+            </button>
+          </div>
+        </div>
+        <p v-else class="hint">{{ t('tunnel.vncPasswordEmpty') }}</p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" @click="closeVNCPasswordDialog">{{ t('feature.close') }}</button>
+      </div>
+    </dialog>
+    <TunnelQuickManageDialog
+      ref="quickManageDialog"
+      :theme="theme"
+      :allow-install-guide="true"
+      :allow-delete="true"
+      @updated="void refresh(true); emit('updated')"
+      @copied="emit('copied', $event)"
+      @open-install="viewInstall($event)"
+    />
   </section>
 </template>
 
 <style scoped>
-.tunnel-create-card {
-  margin-bottom: 14px;
+.tunnel-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
 }
 
-.tunnel-create-form {
-  display: grid;
-  grid-template-columns: minmax(200px, 1.2fr) minmax(200px, 1.5fr) auto;
-  gap: 10px;
-  padding: 12px 14px;
-  align-items: end;
+.tunnel-search-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.tunnel-filter-select {
+  width: auto;
+  min-width: 112px;
+}
+
+.tunnel-filter-clear {
+  white-space: nowrap;
+}
+
+.tunnel-index-heading,
+.tunnel-index-cell {
+  text-align: center;
+  white-space: nowrap;
+  color: var(--text-muted, var(--muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.tunnel-name-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tunnel-os-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.tunnel-os-tag.is-win {
+  color: #2563eb;
+  border-color: rgba(37, 99, 235, 0.35);
+  background: rgba(37, 99, 235, 0.08);
 }
 
 .tunnel-create-form label {
@@ -1456,6 +1937,29 @@ defineExpose({ close, refresh })
   min-width: 0;
 }
 
+.tunnel-bound-inline {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tunnel-unbind-chip {
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 1.3;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.tunnel-unbind-chip:hover {
+  color: var(--accent, #2563eb);
+  border-color: var(--accent, #2563eb);
+}
+
 .tunnel-platform-tabs {
   display: inline-flex;
   gap: 4px;
@@ -1486,5 +1990,111 @@ defineExpose({ close, refresh })
   .tunnel-forward-form {
     grid-template-columns: 1fr;
   }
+}
+
+.vnc-install-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vnc-install-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.vnc-install-status p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  word-break: break-word;
+}
+
+.vnc-install-status.is-success {
+  border-color: var(--success-border);
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
+.vnc-install-status.is-error {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.vnc-install-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: currentColor;
+  color: var(--bg-surface);
+}
+
+.vnc-install-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--border-default);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 2px;
+  animation: vnc-spin 0.8s linear infinite;
+}
+
+@keyframes vnc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vnc-install-log {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.vnc-password-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+}
+
+.vnc-password-box code {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-primary);
+}
+
+.vnc-password-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 </style>

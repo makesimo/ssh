@@ -1,10 +1,29 @@
 import { watch } from 'vue'
 import { locale, errorMessage, localizeReply, type LocalizedMessage } from './i18n'
 export interface DesktopSettings { external: boolean; port: number; connect_host: string }
-export interface DesktopInfo { ready: boolean; needs_setup: boolean; data_dir: string; listen: string; error: string; active: number; settings: DesktopSettings; version: string }
+export interface RemoteServerEntry { url: string; label?: string; insecure_tls?: boolean }
+export interface DesktopInfo {
+  ready: boolean
+  needs_setup: boolean
+  data_dir: string
+  listen: string
+  error: string
+  active: number
+  settings: DesktopSettings
+  version: string
+  mode?: string
+  server_url?: string
+  server_label?: string
+  insecure_tls?: boolean
+  local_initialized?: boolean
+  recent_servers?: RemoteServerEntry[] | null
+}
 export interface TerminalEvent extends LocalizedMessage { id: string; type: string; data?: string; message?: string }
 export interface UpdateInfo { configured: boolean; current_version: string; version: string; available: boolean; url: string; notes: string }
 export interface Native {
+  UseLocalServer(): Promise<void>
+  UseRemoteServer(rawURL: string, label: string, insecureTLS: boolean): Promise<void>
+  RemoveRecentServer(rawURL: string): Promise<void>
   RememberedLogin(): Promise<{username:string;password:string}>
   SaveRememberedLogin(username:string,password:string): Promise<void>
   ForgetRememberedLogin(): Promise<void>
@@ -16,6 +35,7 @@ export interface Native {
   OpenExternalURL(address: string): Promise<void>
   OpenMachineWindow(target: string): Promise<void>
   OpenMachineConnectionWindow(target: string, selection: string): Promise<void>
+  OpenVNCWindow(kind: string, id: string, selection: string): Promise<void>
   MachineCallConnection(id: string, target: string, operation: string, body: string, query: string): Promise<{ status: number; data: unknown }>
   TransferFileConnection(id: string, target: string, mode: string, path: string, query: string): Promise<void>
   MachineCall(id: string, target: string, operation: string, body: string): Promise<{ status: number; data: unknown }>

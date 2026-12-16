@@ -39,8 +39,9 @@ type Tunnel struct {
 	ID              string     `json:"id"`
 	Name            string     `json:"name"`
 	Remark          string     `json:"remark,omitempty"`
-	Prefix          string     `json:"prefix"`
-	Enabled         bool       `json:"enabled"`
+	Prefix              string     `json:"prefix"`
+	OSType              string     `json:"os_type"`
+	Enabled             bool       `json:"enabled"`
 	CreatedAt       time.Time  `json:"created_at"`
 	LastSeenAt      *time.Time `json:"last_seen_at,omitempty"`
 	Online          bool       `json:"online"`
@@ -51,18 +52,21 @@ type Tunnel struct {
 	RemoteAddr      string     `json:"remote_addr,omitempty"`
 	LocalIPs        []string   `json:"local_ips,omitempty"`
 	Hostname        string     `json:"hostname,omitempty"`
-	OS              string     `json:"os,omitempty"`
-	Arch            string     `json:"arch,omitempty"`
+	OS                  string     `json:"os,omitempty"`
+	Arch                string     `json:"arch,omitempty"`
 	Version             string     `json:"version,omitempty"`
+	BoundClientID       string     `json:"bound_client_id,omitempty"`
 	TargetCount         int        `json:"target_count"`
 	ForwardCount        int        `json:"forward_count"`
 	RunningForwardCount int        `json:"running_forward_count"`
+	HasVNCPassword      bool       `json:"has_vnc_password,omitempty"`
 	Revision            int64      `json:"revision"`
 }
 
 type TunnelOption struct {
 	ID              string     `json:"id"`
 	Name            string     `json:"name"`
+	OSType          string     `json:"os_type"`
 	Enabled         bool       `json:"enabled"`
 	Online          bool       `json:"online"`
 	Status          string     `json:"status"`
@@ -75,6 +79,7 @@ type TunnelOption struct {
 type TunnelInput struct {
 	Name     string `json:"name"`
 	Remark   string `json:"remark"`
+	OSType   string `json:"os_type,omitempty"`
 	Enabled  *bool  `json:"enabled,omitempty"`
 	Revision int64  `json:"revision,omitempty"`
 }
@@ -155,15 +160,54 @@ func newTunnelHub() *tunnelHub {
 	return &tunnelHub{sessions: make(map[string]*tunnelSession)}
 }
 
-func (h *tunnelHub) register(sess *tunnelSession) (*tunnelSession, bool) {
+func (ts *tunnelSession) probeAlive(timeout time.Duration) bool {
+	if ts == nil || ts.client == nil {
+		return false
+	}
+	if timeout <= 0 {
+		timeout = 1500 * time.Millisecond
+	}
+	done := make(chan bool, 1)
+	go func() {
+		ok, _, err := ts.client.SendRequest(tunnelKeepaliveRequest, true, nil)
+		done <- (err == nil && ok)
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case alive := <-done:
+		return alive
+	case <-timer.C:
+		return false
+	}
+}
+
+func (h *tunnelHub) registerExclusive(sess *tunnelSession) (*tunnelSession, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
 		return nil, false
 	}
-	prev := h.sessions[sess.id]
+	if cur, exists := h.sessions[sess.id]; exists {
+		return cur, false
+	}
 	h.sessions[sess.id] = sess
-	return prev, true
+	return nil, true
+}
+
+func (h *tunnelHub) kickIfSame(id, connID string) bool {
+	h.mu.Lock()
+	cur, ok := h.sessions[id]
+	if ok && cur.connID == connID {
+		delete(h.sessions, id)
+	} else {
+		ok = false
+	}
+	h.mu.Unlock()
+	if ok {
+		cur.close()
+	}
+	return ok
 }
 
 func (h *tunnelHub) unregister(id, connID string) {
@@ -259,6 +303,8 @@ func (s *Store) migrateTunnels() error {
  last_os TEXT NOT NULL DEFAULT '',
  last_arch TEXT NOT NULL DEFAULT '',
  last_version TEXT NOT NULL DEFAULT '',
+ bound_client_id TEXT NOT NULL DEFAULT '',
+ os_type TEXT NOT NULL DEFAULT 'linux',
  revision INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS tunnel_forwards (
@@ -276,7 +322,10 @@ CREATE TABLE IF NOT EXISTS tunnel_forwards (
 );
 CREATE INDEX IF NOT EXISTS tunnel_forwards_tunnel ON tunnel_forwards(tunnel_id, created_at);
 CREATE TRIGGER IF NOT EXISTS delete_tunnel_forwards AFTER DELETE ON tunnels
- BEGIN DELETE FROM tunnel_forwards WHERE tunnel_id=OLD.id; END;`)
+ BEGIN DELETE FROM tunnel_forwards WHERE tunnel_id=OLD.id; END;
+CREATE TABLE IF NOT EXISTS tunnel_vnc_passwords (tunnel_id TEXT PRIMARY KEY, password BLOB NOT NULL);
+CREATE TRIGGER IF NOT EXISTS delete_tunnel_vnc_passwords AFTER DELETE ON tunnels
+ BEGIN DELETE FROM tunnel_vnc_passwords WHERE tunnel_id=OLD.id; END;`)
 	if err != nil {
 		return err
 	}
@@ -285,6 +334,8 @@ CREATE TRIGGER IF NOT EXISTS delete_tunnel_forwards AFTER DELETE ON tunnels
 		return err
 	}
 	hasLocalIPs := false
+	hasBoundClientID := false
+	hasOSType := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, kind string
@@ -296,6 +347,12 @@ CREATE TRIGGER IF NOT EXISTS delete_tunnel_forwards AFTER DELETE ON tunnels
 		if name == "last_local_ips" {
 			hasLocalIPs = true
 		}
+		if name == "bound_client_id" {
+			hasBoundClientID = true
+		}
+		if name == "os_type" {
+			hasOSType = true
+		}
 	}
 	err = rows.Err()
 	rows.Close()
@@ -304,6 +361,16 @@ CREATE TRIGGER IF NOT EXISTS delete_tunnel_forwards AFTER DELETE ON tunnels
 	}
 	if !hasLocalIPs {
 		if _, err = s.db.Exec(`ALTER TABLE tunnels ADD COLUMN last_local_ips TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasBoundClientID {
+		if _, err = s.db.Exec(`ALTER TABLE tunnels ADD COLUMN bound_client_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasOSType {
+		if _, err = s.db.Exec(`ALTER TABLE tunnels ADD COLUMN os_type TEXT NOT NULL DEFAULT 'linux'`); err != nil {
 			return err
 		}
 	}
@@ -455,12 +522,32 @@ func (s *Store) enrichTunnel(item *Tunnel) {
 	}
 }
 
-func (s *Store) CreateTunnel(ctx context.Context, name, remark string, enabled bool) (Tunnel, string, error) {
+func cleanTunnelOSType(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "linux":
+		return "linux", nil
+	case "windows":
+		return "windows", nil
+	default:
+		return "", fail(400, "通道类型必须为 linux 或 windows")
+	}
+}
+
+func (s *Store) CreateTunnel(ctx context.Context, name, remark string, enabled bool, osTypeArg ...string) (Tunnel, string, error) {
 	name, err := cleanTunnelName(name)
 	if err != nil {
 		return Tunnel{}, "", err
 	}
 	remark, err = cleanTunnelRemark(remark)
+	if err != nil {
+		return Tunnel{}, "", err
+	}
+	rawOS := ""
+	if len(osTypeArg) > 0 {
+		rawOS = osTypeArg[0]
+	}
+	osType, err := cleanTunnelOSType(rawOS)
 	if err != nil {
 		return Tunnel{}, "", err
 	}
@@ -494,8 +581,8 @@ func (s *Store) CreateTunnel(ctx context.Context, name, remark string, enabled b
 	if count >= maxTunnels {
 		return Tunnel{}, "", fail(409, "反连通道数量已达上限")
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO tunnels(id,name,remark,token_hash,secret,prefix,enabled,created_at,revision) VALUES(?,?,?,?,?,?,?,?,1)`,
-		id, name, remark, tunnelTokenHash(token), sealed, prefix, enabledInt, now.Unix()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tunnels(id,name,remark,token_hash,secret,prefix,os_type,enabled,created_at,revision) VALUES(?,?,?,?,?,?,?,?,?,1)`,
+		id, name, remark, tunnelTokenHash(token), sealed, prefix, osType, enabledInt, now.Unix()); err != nil {
 		return Tunnel{}, "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -506,6 +593,7 @@ func (s *Store) CreateTunnel(ctx context.Context, name, remark string, enabled b
 		Name:      name,
 		Remark:    remark,
 		Prefix:    prefix,
+		OSType:    osType,
 		Enabled:   enabled,
 		CreatedAt: now,
 		Revision:  1,
@@ -517,16 +605,21 @@ func (s *Store) CreateTunnel(ctx context.Context, name, remark string, enabled b
 func (s *Store) scanTunnelRow(scanner interface{ Scan(dest ...any) error }) (Tunnel, error) {
 	var item Tunnel
 	var enabledInt int
+	var hasVNCPwdInt int
 	var createdUnix, lastSeenUnix int64
 	var rawLocalIPs string
 	if err := scanner.Scan(
-		&item.ID, &item.Name, &item.Remark, &item.Prefix, &enabledInt,
+		&item.ID, &item.Name, &item.Remark, &item.Prefix, &item.OSType, &enabledInt,
 		&createdUnix, &lastSeenUnix, &item.RemoteAddr, &rawLocalIPs, &item.Hostname,
-		&item.OS, &item.Arch, &item.Version, &item.Revision, &item.TargetCount, &item.ForwardCount,
+		&item.OS, &item.Arch, &item.Version, &item.BoundClientID, &item.Revision, &item.TargetCount, &item.ForwardCount, &hasVNCPwdInt,
 	); err != nil {
 		return Tunnel{}, err
 	}
+	if item.OSType != "windows" {
+		item.OSType = "linux"
+	}
 	item.Enabled = enabledInt != 0
+	item.HasVNCPassword = hasVNCPwdInt != 0
 	item.CreatedAt = time.Unix(createdUnix, 0).UTC()
 	if lastSeenUnix > 0 {
 		t := time.Unix(lastSeenUnix, 0).UTC()
@@ -537,10 +630,11 @@ func (s *Store) scanTunnelRow(scanner interface{ Scan(dest ...any) error }) (Tun
 	return item, nil
 }
 
-const tunnelSelectSQL = `SELECT t.id, t.name, t.remark, t.prefix, t.enabled, t.created_at, t.last_seen_at,
- t.last_remote_addr, t.last_local_ips, t.last_hostname, t.last_os, t.last_arch, t.last_version, t.revision,
+const tunnelSelectSQL = `SELECT t.id, t.name, t.remark, t.prefix, t.os_type, t.enabled, t.created_at, t.last_seen_at,
+ t.last_remote_addr, t.last_local_ips, t.last_hostname, t.last_os, t.last_arch, t.last_version, t.bound_client_id, t.revision,
  (SELECT COUNT(*) FROM targets tg WHERE json_extract(tg.config,'$.tunnel_id')=t.id),
- (SELECT COUNT(*) FROM tunnel_forwards tf WHERE tf.tunnel_id=t.id)
+ (SELECT COUNT(*) FROM tunnel_forwards tf WHERE tf.tunnel_id=t.id),
+ EXISTS(SELECT 1 FROM tunnel_vnc_passwords vp WHERE vp.tunnel_id=t.id)
  FROM tunnels t`
 
 func (s *Store) ListTunnels(ctx context.Context) ([]Tunnel, error) {
@@ -561,20 +655,23 @@ func (s *Store) ListTunnels(ctx context.Context) ([]Tunnel, error) {
 }
 
 func (s *Store) ListTunnelOptions(ctx context.Context) ([]TunnelOption, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, enabled, last_seen_at, last_local_ips FROM tunnels ORDER BY created_at DESC, id ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, os_type, enabled, last_seen_at, last_local_ips FROM tunnels ORDER BY created_at DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []TunnelOption{}
 	for rows.Next() {
-		var id, name, rawLocalIPs string
+		var id, name, osType, rawLocalIPs string
 		var enabledInt int
 		var lastSeenUnix int64
-		if err := rows.Scan(&id, &name, &enabledInt, &lastSeenUnix, &rawLocalIPs); err != nil {
+		if err := rows.Scan(&id, &name, &osType, &enabledInt, &lastSeenUnix, &rawLocalIPs); err != nil {
 			return nil, err
 		}
-		tmp := Tunnel{ID: id, Name: name, Enabled: enabledInt != 0, LocalIPs: parseTunnelLocalIPs(rawLocalIPs)}
+		if osType != "windows" {
+			osType = "linux"
+		}
+		tmp := Tunnel{ID: id, Name: name, OSType: osType, Enabled: enabledInt != 0, LocalIPs: parseTunnelLocalIPs(rawLocalIPs)}
 		if lastSeenUnix > 0 {
 			t := time.Unix(lastSeenUnix, 0).UTC()
 			tmp.LastSeenAt = &t
@@ -583,6 +680,7 @@ func (s *Store) ListTunnelOptions(ctx context.Context) ([]TunnelOption, error) {
 		items = append(items, TunnelOption{
 			ID:              tmp.ID,
 			Name:            tmp.Name,
+			OSType:          tmp.OSType,
 			Enabled:         tmp.Enabled,
 			Online:          tmp.Online,
 			Status:          tmp.Status,
@@ -618,8 +716,9 @@ func (s *Store) UpdateTunnel(ctx context.Context, id string, in TunnelInput) (Tu
 	}
 	defer tx.Rollback()
 	var oldEnabledInt int
+	var oldOSType string
 	var oldRevision int64
-	err = tx.QueryRowContext(ctx, `SELECT enabled, revision FROM tunnels WHERE id=?`, id).Scan(&oldEnabledInt, &oldRevision)
+	err = tx.QueryRowContext(ctx, `SELECT enabled, os_type, revision FROM tunnels WHERE id=?`, id).Scan(&oldEnabledInt, &oldOSType, &oldRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Tunnel{}, errTunnelNotFound
 	}
@@ -629,6 +728,16 @@ func (s *Store) UpdateTunnel(ctx context.Context, id string, in TunnelInput) (Tu
 	if in.Revision != 0 && in.Revision != oldRevision {
 		return Tunnel{}, fail(409, "配置已被修改，请刷新后重试")
 	}
+	osType := oldOSType
+	if strings.TrimSpace(in.OSType) != "" {
+		osType, err = cleanTunnelOSType(in.OSType)
+		if err != nil {
+			return Tunnel{}, err
+		}
+	}
+	if osType != "windows" {
+		osType = "linux"
+	}
 	enabled := oldEnabledInt != 0
 	if in.Enabled != nil {
 		enabled = *in.Enabled
@@ -637,8 +746,8 @@ func (s *Store) UpdateTunnel(ctx context.Context, id string, in TunnelInput) (Tu
 	if enabled {
 		enabledInt = 1
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE tunnels SET name=?, remark=?, enabled=?, revision=revision+1 WHERE id=? AND revision=?`,
-		name, remark, enabledInt, id, oldRevision)
+	res, err := tx.ExecContext(ctx, `UPDATE tunnels SET name=?, remark=?, os_type=?, enabled=?, revision=revision+1 WHERE id=? AND revision=?`,
+		name, remark, osType, enabledInt, id, oldRevision)
 	if err != nil {
 		return Tunnel{}, err
 	}
@@ -780,4 +889,56 @@ func (s *Store) dialTunnelTCP(ctx context.Context, tunnelID, address string) (ne
 		return nil, err
 	}
 	return conn, nil
+}
+
+// BindOrVerifyTunnelClient 首次接入时自动锁定客户端 ID，后续仅允许同一客户端接入，直至管理员在后台解除绑定。
+func (s *Store) BindOrVerifyTunnelClient(ctx context.Context, tunnelID, clientID string) (newlyBound bool, boundID string, err error) {
+	clientID = cleanTunnelHeaderField(clientID, 64)
+	if clientID == "" {
+		return false, "", fail(400, "缺少客户端标识（X-Tunnel-Client-ID）")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, "", err
+	}
+	defer tx.Rollback()
+
+	var current string
+	var enabled int
+	err = tx.QueryRowContext(ctx, `SELECT bound_client_id, enabled FROM tunnels WHERE id=?`, tunnelID).Scan(&current, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", errTunnelNotFound
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if enabled == 0 {
+		return false, "", errTunnelDisabled
+	}
+	if current == "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE tunnels SET bound_client_id=? WHERE id=?`, clientID, tunnelID); err != nil {
+			return false, "", err
+		}
+		if err := tx.Commit(); err != nil {
+			return false, "", err
+		}
+		return true, clientID, nil
+	}
+	if current != clientID {
+		return false, current, fail(403, "该通道已绑定其他客户端，拒绝接入；如需更换设备请在后台解除绑定")
+	}
+	return false, current, nil
+}
+
+// UnbindTunnelClient 清空通道绑定的客户端 ID 并断开当前在线连接，允许新客户端重新首次锁定。
+func (s *Store) UnbindTunnelClient(ctx context.Context, tunnelID string) (Tunnel, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE tunnels SET bound_client_id='', revision=revision+1 WHERE id=?`, tunnelID)
+	if err != nil {
+		return Tunnel{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Tunnel{}, errTunnelNotFound
+	}
+	s.tunnelHub().kick(tunnelID)
+	return s.GetTunnel(ctx, tunnelID)
 }

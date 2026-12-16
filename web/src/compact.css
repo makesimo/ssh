@@ -1133,13 +1133,14 @@
   #app .connection-list .tunnel-table :is(th, td) {
     padding: 9px 8px;
   }
-  #app .connection-list .tunnel-table th:nth-child(1) { width: 14%; }
-  #app .connection-list .tunnel-table th:nth-child(2) { width: 7%; }
-  #app .connection-list .tunnel-table th:nth-child(3) { width: 15%; }
-  #app .connection-list .tunnel-table th:nth-child(4) { width: 22%; }
-  #app .connection-list .tunnel-table th:nth-child(5) { width: 6.5%; }
-  #app .connection-list .tunnel-table th:nth-child(6) { width: 7.5%; }
-  #app .connection-list .tunnel-table th:nth-child(7) { width: 28%; }
+  #app .connection-list .tunnel-table th:nth-child(1) { width: 4%; }
+  #app .connection-list .tunnel-table th:nth-child(2) { width: 13%; }
+  #app .connection-list .tunnel-table th:nth-child(3) { width: 7%; }
+  #app .connection-list .tunnel-table th:nth-child(4) { width: 15%; }
+  #app .connection-list .tunnel-table th:nth-child(5) { width: 22%; }
+  #app .connection-list .tunnel-table th:nth-child(6) { width: 6%; }
+  #app .connection-list .tunnel-table th:nth-child(7) { width: 7%; }
+  #app .connection-list .tunnel-table th:nth-child(8) { width: 26%; }
 }
 
 @media (min-width: 761px) and (max-width: 1100px) {

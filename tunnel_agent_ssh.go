@@ -486,7 +486,7 @@ func handleAgentSSHSession(ctx context.Context, ch ssh.Channel, requests <-chan 
 			go func() {
 				defer close(doneCh)
 				defer ch.Close()
-				server, err := sftp.NewServer(ch)
+				server, err := sftp.NewServer(ch, sftp.WindowsRootEnumeratesDrives())
 				if err != nil {
 					return
 				}

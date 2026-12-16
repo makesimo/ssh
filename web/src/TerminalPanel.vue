@@ -117,7 +117,20 @@ function getRecentOutput(maxLines = 50) {
   }
   return lines.reverse().join('\n').trim()
 }
+function toWindowsTerminalPath(path: string) {
+  const drive = /^\/([a-zA-Z]:)(\/.*)?$/.exec(path)
+  if (drive) {
+    const rest = (drive[2] || '\\').replaceAll('/', '\\')
+    return drive[1] + rest
+  }
+  return path.replaceAll('/', '\\')
+}
 function changeDirectory(path: string) {
+  if (props.target.os_type === 'windows') {
+    const winPath = toWindowsTerminalPath(path).replaceAll('"', '\\"')
+    connection?.input('cd "' + winPath + '"\r')
+    return
+  }
   // 清除未提交的输入，并将路径作为一个 shell 参数，避免空格或引号改变命令含义。
   const quoted = "'" + path.replaceAll("'", "'\\''") + "'"
   connection?.input('\x15cd -- ' + quoted + '\r')

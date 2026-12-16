@@ -193,9 +193,22 @@ func backendSession(ch ssh.Channel, requests <-chan *ssh.Request, remoteDir stri
 				io.WriteString(ch, "Linux\n__GW_HOST__\nfixture-host\n__GW_ARCH__\nx86_64\n__GW_KERNEL__\n6.8.0-test\n__GW_OS__\nPRETTY_NAME=\"测试 Linux 1.0\"\n__GW_CPU__\nprocessor : 0\nmodel name : Fixture CPU\nprocessor : 1\nmodel name : Fixture CPU\n__GW_MEMORY__\nMemTotal: 16777216 kB\n__GW_PRODUCT__\nTest Virtual Machine\n__GW_DISK__\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 104857600 44040192 60817408 42% /\n__GW_END__\n")
 				finish(0)
 				return
+			case windowsHardwareCommand:
+				io.WriteString(ch, "Windows\n__GW_HOST__\nWIN-FIXTURE\n__GW_ARCH__\nAMD64\n__GW_KERNEL__\n10.0.22631\n__GW_WIN_OS__\nMicrosoft Windows 11 Pro\n__GW_WIN_CPU_MODEL__\nFixture Win CPU\n__GW_WIN_CPU_COUNT__\n8\n__GW_WIN_MEMORY__\n34359738368\n__GW_WIN_DISK__\n214748364800\n__GW_PRODUCT__\nWin Virtual Machine\n__GW_END__\n")
+				finish(0)
+				return
 			case resourceCommand:
 				tick := time.Now().UnixMilli() / 10
 				fmt.Fprintf(ch, "Linux\ncpu %d 0 %d %d 0 0 0 0 0 0\nMemTotal: 16777216 kB\nMemAvailable: 10485760 kB\n__GW_DISK__\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 100000 42000 58000 42%% /\n", tick, tick, tick*4)
+				finish(0)
+				return
+			case windowsResourceCommand:
+				tick := uint64(time.Now().UnixMilli()) * 10000
+				fmt.Fprintf(ch, "Windows\nCPU %d %d\nMEM 16777216 10485760\nDISK 200000000000 116000000000\n", tick, tick/2)
+				finish(0)
+				return
+			case windowsDrivesCommand:
+				io.WriteString(ch, "C:\r\nD:\r\nE:\r\n")
 				finish(0)
 				return
 			case "result":

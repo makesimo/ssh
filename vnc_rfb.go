@@ -96,7 +96,9 @@ func vncEncryptChallenge(challenge []byte, password string) ([]byte, error) {
 	return out, nil
 }
 
-func handshakeRFB(ctx context.Context, conn net.Conn, password string) (*rfbClient, error) {
+// authenticateRFBConnection completes the RFB version and security handshake
+// (up to right before ClientInit) against a remote VNC server.
+func authenticateRFBConnection(ctx context.Context, conn net.Conn, password string) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	} else {
@@ -106,27 +108,27 @@ func handshakeRFB(ctx context.Context, conn net.Conn, password string) (*rfbClie
 
 	var verBuf [12]byte
 	if _, err := io.ReadFull(conn, verBuf[:]); err != nil {
-		return nil, fmt.Errorf("读取 VNC 协议版本失败：%w", err)
+		return fmt.Errorf("读取 VNC 协议版本失败：%w", err)
 	}
 	verStr := string(verBuf[:])
 	if !strings.HasPrefix(verStr, "RFB ") {
-		return nil, fmt.Errorf("目标不是有效的 VNC 服务")
+		return fmt.Errorf("目标不是有效的 VNC 服务")
 	}
 
 	minor := 8
 	if strings.HasPrefix(verStr, "RFB 003.003") {
 		minor = 3
 		if _, err := io.WriteString(conn, "RFB 003.003\n"); err != nil {
-			return nil, err
+			return err
 		}
 	} else if strings.HasPrefix(verStr, "RFB 003.007") {
 		minor = 7
 		if _, err := io.WriteString(conn, "RFB 003.007\n"); err != nil {
-			return nil, err
+			return err
 		}
 	} else {
 		if _, err := io.WriteString(conn, "RFB 003.008\n"); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
@@ -134,23 +136,23 @@ func handshakeRFB(ctx context.Context, conn net.Conn, password string) (*rfbClie
 	if minor == 3 {
 		var secType uint32
 		if err := binary.Read(conn, binary.BigEndian, &secType); err != nil {
-			return nil, fmt.Errorf("读取 VNC 安全类型失败：%w", err)
+			return fmt.Errorf("读取 VNC 安全类型失败：%w", err)
 		}
 		if secType == rfbSecInvalid {
-			return nil, fmt.Errorf("VNC 服务端拒绝连接：%s", readRFBReason(conn))
+			return fmt.Errorf("VNC 服务端拒绝连接：%s", readRFBReason(conn))
 		}
 		chosenSec = byte(secType)
 	} else {
 		var countBuf [1]byte
 		if _, err := io.ReadFull(conn, countBuf[:]); err != nil {
-			return nil, fmt.Errorf("读取 VNC 安全类型列表失败：%w", err)
+			return fmt.Errorf("读取 VNC 安全类型列表失败：%w", err)
 		}
 		if countBuf[0] == 0 {
-			return nil, fmt.Errorf("VNC 服务端拒绝连接：%s", readRFBReason(conn))
+			return fmt.Errorf("VNC 服务端拒绝连接：%s", readRFBReason(conn))
 		}
 		types := make([]byte, countBuf[0])
 		if _, err := io.ReadFull(conn, types); err != nil {
-			return nil, err
+			return err
 		}
 		hasNone, hasVNCAuth := false, false
 		for _, t := range types {
@@ -169,10 +171,10 @@ func handshakeRFB(ctx context.Context, conn net.Conn, password string) (*rfbClie
 		case hasNone:
 			chosenSec = rfbSecNone
 		default:
-			return nil, fmt.Errorf("VNC 服务端不支持无密码或标准 VNC 密码认证（仅提供安全类型 %v）", types)
+			return fmt.Errorf("VNC 服务端不支持无密码或标准 VNC 密码认证（仅提供安全类型 %v）", types)
 		}
 		if _, err := conn.Write([]byte{chosenSec}); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
@@ -180,30 +182,79 @@ func handshakeRFB(ctx context.Context, conn net.Conn, password string) (*rfbClie
 	case rfbSecNone:
 		if minor >= 8 {
 			if err := readRFBSecurityResult(conn); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	case rfbSecVNCAuth:
 		if password == "" {
-			return nil, fmt.Errorf("目标 VNC 需要密码认证，请在目标设置中填写 VNC 密码")
+			return fmt.Errorf("目标 VNC 需要密码认证，请在目标设置中填写 VNC 密码")
 		}
 		var challenge [16]byte
 		if _, err := io.ReadFull(conn, challenge[:]); err != nil {
-			return nil, fmt.Errorf("读取 VNC 认证质询失败：%w", err)
+			return fmt.Errorf("读取 VNC 认证质询失败：%w", err)
 		}
 		resp, err := vncEncryptChallenge(challenge[:], password)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if _, err := conn.Write(resp); err != nil {
-			return nil, err
+			return err
 		}
 		if err := readRFBSecurityResult(conn); err != nil {
-			return nil, err
+			return err
 		}
 	default:
-		return nil, fmt.Errorf("不支持的 VNC 安全类型：%d", chosenSec)
+		return fmt.Errorf("不支持的 VNC 安全类型：%d", chosenSec)
 	}
+	return nil
+}
+
+// acceptRFBNoneClient completes an RFB 3.8 SecurityType=None handshake with a
+// browser noVNC client after the gateway has already authenticated upstream.
+func acceptRFBNoneClient(ctx context.Context, clientConn net.Conn) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = clientConn.SetDeadline(deadline)
+	} else {
+		_ = clientConn.SetDeadline(time.Now().Add(15 * time.Second))
+	}
+	defer func() { _ = clientConn.SetDeadline(time.Time{}) }()
+
+	if _, err := io.WriteString(clientConn, "RFB 003.008\n"); err != nil {
+		return err
+	}
+	var clientVer [12]byte
+	if _, err := io.ReadFull(clientConn, clientVer[:]); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(string(clientVer[:]), "RFB ") {
+		return fmt.Errorf("无效的浏览器 VNC 协议版本")
+	}
+	if _, err := clientConn.Write([]byte{1, rfbSecNone}); err != nil {
+		return err
+	}
+	var chosen [1]byte
+	if _, err := io.ReadFull(clientConn, chosen[:]); err != nil {
+		return err
+	}
+	if chosen[0] != rfbSecNone {
+		return fmt.Errorf("浏览器选择了不支持的 VNC 安全类型：%d", chosen[0])
+	}
+	if _, err := clientConn.Write([]byte{0, 0, 0, 0}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func handshakeRFB(ctx context.Context, conn net.Conn, password string) (*rfbClient, error) {
+	if err := authenticateRFBConnection(ctx, conn, password); err != nil {
+		return nil, err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	}
+	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 
 	// ClientInit: shared-flag = 1（不踢掉其他 VNC 观看者）
 	if _, err := conn.Write([]byte{1}); err != nil {

@@ -236,7 +236,8 @@
 }
 
 .machine-header nav button,
-.machine-header .machine-diagnostic-btn {
+.machine-header .machine-diagnostic-btn,
+.machine-header .machine-vnc-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -247,7 +248,8 @@
 }
 
 .machine-header nav button:hover:not(:disabled),
-.machine-header .machine-diagnostic-btn:hover:not(:disabled) {
+.machine-header .machine-diagnostic-btn:hover:not(:disabled),
+.machine-header .machine-vnc-btn:hover:not(:disabled) {
   background: var(--selected);
   border-color: var(--accent);
 }
@@ -3007,15 +3009,21 @@
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
+.machine-page .ai-composer-controls .ai-ghost-select,
 .ai-ghost-select {
+  width: auto;
+  flex: 0 0 auto;
   height: 25px;
-  padding: 0 6px;
+  padding: 0 20px 0 6px;
   border: 1px solid transparent;
   border-radius: 6px;
-  background: transparent;
+  background-color: transparent;
+  background-position: right 5px center;
+  background-size: 11px 11px;
   color: var(--muted);
   font-size: 11.5px;
   font-weight: 500;
@@ -3025,7 +3033,7 @@
 }
 
 .ai-ghost-select:hover:not(:disabled) {
-  background: var(--tabs);
+  background-color: var(--tabs);
   color: var(--text);
 }
 
@@ -3041,7 +3049,7 @@
 }
 
 .ai-ghost-select.is-full {
-  background: var(--danger-bg, #fff1f2);
+  background-color: var(--danger-bg, #fff1f2);
   border-color: var(--danger-border, #fecdd3);
   color: var(--danger-text, #be123c);
   font-weight: 600;

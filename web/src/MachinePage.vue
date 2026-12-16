@@ -5,7 +5,7 @@ import { machineConnectionKey } from './machine-connection'
 import { provide } from 'vue'
 import { connectionErrorsKey } from './connection-errors'
 import ChevronIcon from './ChevronIcon.vue'
-import { machineWindowTitle, openMachineWindow } from './open-machine-window'
+import { machineWindowTitle, openMachineWindow, openTargetVNCWindow, openTunnelVNCWindow } from './open-machine-window'
 import { setPageTitle } from './page-title'
 import { theme, changeTheme } from './theme'
 import { randomID } from './random-id'
@@ -26,7 +26,9 @@ import DecisionDialog from './DecisionDialog.vue'
 import { useDecision } from './decision'
 import './machine.css'
 import MappingWorkspace from './MappingWorkspace.vue'
+import TunnelQuickManageDialog from './TunnelQuickManageDialog.vue'
 const mappings = ref<InstanceType<typeof MappingWorkspace>>()
+const tunnelManage = ref<InstanceType<typeof TunnelQuickManageDialog>>()
 const props = defineProps<{ target: Target; jumpTargetName?: string; tunnelName?: string; tunnelOnline?: boolean; userKey: string; selection?: string; detached?: boolean; canManage?: boolean }>()
 const connectionTarget = computed(() => {
  const selection = props.selection
@@ -62,6 +64,25 @@ function openDesktopMode() {
   if (!props.target.vnc_enabled) return
   vncMounted.value = true
   mainMode.value = 'vnc'
+}
+const canOpenVNC = computed(() =>
+  Boolean(props.target.vnc_enabled || (props.target.os_type === 'windows' && props.target.tunnel_id && props.canManage)),
+)
+async function popoutVNC() {
+  if (!canOpenVNC.value) return
+  try {
+    if (props.target.vnc_enabled) {
+      await openTargetVNCWindow(props.target.id, props.selection || '')
+    } else if (props.target.tunnel_id) {
+      await openTunnelVNCWindow(props.target.tunnel_id)
+    }
+  } catch (error) {
+    void showConnectionError({
+      title: msg('text.89c4766afc85'),
+      message: error instanceof Error ? error.message : msg('text.98adbd7e940e'),
+      choices: [msg('text.de32e20193ad')],
+    })
+  }
 }
 watch(() => props.target.vnc_enabled, (enabled) => {
   if (!enabled && mainMode.value === 'vnc') mainMode.value = 'terminal'
@@ -432,6 +453,7 @@ defineExpose({ leave })
 </script>
 <template>
   <MappingWorkspace v-if="canManage" ref="mappings" :targets="[target]" :theme="theme" />
+  <TunnelQuickManageDialog v-if="canManage && target.tunnel_id" ref="tunnelManage" :theme="theme" />
   <main class="machine-page" :data-theme="theme" :aria-label="t('text.791ca16886db')">
     <header class="machine-header">
       <strong :title="display(target.name)">{{ display(target.name) }}</strong
@@ -454,6 +476,22 @@ defineExpose({ leave })
         :title="t('feature.diagnostics')"
         @click="diagnostic?.show(target, selection || relayOptions(target).find(relayActive)?.id || 'server:default')"
       >{{ t('feature.diagnostics') }}</button>
+      <button
+        v-if="canOpenVNC"
+        type="button"
+        class="machine-vnc-btn"
+        data-open-vnc-window
+        :title="t('vnc.sectionTitle')"
+        @click="popoutVNC"
+      >{{ t('vnc.openWindowButton') }}</button>
+      <button
+        v-if="canManage && target.tunnel_id"
+        type="button"
+        class="machine-diagnostic-btn"
+        data-open-tunnel-manage
+        :title="t('tunnel.manageTitle')"
+        @click="tunnelManage?.show(target.tunnel_id)"
+      >{{ t('tunnel.manageButton') }}</button>
       <div class="grow" />
       <nav>
         <button
@@ -601,6 +639,7 @@ defineExpose({ leave })
           </div>
           <div v-show="mainMode === 'terminal'" class="terminal-tabs-actions">
             <button
+              v-if="target.os_type !== 'windows'"
               class="terminal-root-password-button"
               :title="t('machine.rootPasswordHint')"
               :disabled="!active?.connected"
@@ -610,7 +649,7 @@ defineExpose({ leave })
               class="terminal-clear-button"
               :title="t('machine.clearTerminalHint')"
               :disabled="!active?.connected"
-              @click="terminalRefs.get(activeID)?.sendCommand('clear\r')"
+              @click="terminalRefs.get(activeID)?.sendCommand(target.os_type === 'windows' ? 'cls\r' : 'clear\r')"
             >{{ t('text.9f695490d448') }}</button>
             <button v-if="canManage" class="terminal-mapping-button" :aria-label="t('text.c263674112e4')" :title="t('text.ecdd3ebeb7ac')" @click="mappings?.show(target)">{{ t('text.951c3aa87c99') }}</button>
             <button
@@ -647,6 +686,8 @@ defineExpose({ leave })
           :selection="selection"
           :active="mainMode === 'vnc'"
           :theme="theme"
+          :show-popout="true"
+          @popout="popoutVNC"
           @status="
             (status, connected) => {
               vncStatus = status
