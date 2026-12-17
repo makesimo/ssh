@@ -500,7 +500,7 @@ defineExpose({ leave })
           :title="t('text.4bb57cf05bdc')"
           @click="setTreeOpen(!showTree)"
         >
-          <svg class="machine-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z" /><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z" /><path d="M3 5a2 2 0 0 0 2 2h3" /><path d="M3 3v13a2 2 0 0 0 2 2h3" /></svg></button
+          <svg class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.2A1.2 1.2 0 0 1 3.2 2h2.3l1 1.2h4.3A1.2 1.2 0 0 1 12 4.4v1.8A1.2 1.2 0 0 1 10.8 7.4H3.2A1.2 1.2 0 0 1 2 6.2Z" /><path d="M4.5 7.4v5.4a1 1 0 0 0 1 1H8" /><path d="M4.5 10.4H8" /><path d="M10 10.4h4" /><path d="M10 13.8h4" /></svg></button
         ><button
           class="ai-toggle-button"
           :aria-pressed="showInfo && rightTab === 'ai'"
