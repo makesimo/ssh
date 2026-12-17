@@ -39,6 +39,7 @@ import TextFilePreview from './TextFilePreview.vue'
 import FileTreeNode from './FileTreeNode.vue'
 import FileEntryIcon from './FileEntryIcon.vue'
 import DecisionDialog from './DecisionDialog.vue'
+import FileUploadDialog, { type UploadConfirmPayload } from './FileUploadDialog.vue'
 import { useDecision } from './decision'
 const props = defineProps<{
   target: Target
@@ -94,8 +95,10 @@ const tabMenuElement = ref<HTMLElement>()
 const favoritesExpanded = ref(true)
 const favorites = ref<FileEntry[]>([]),
   favoriteKey = `ssh-gateway:favorites:${props.target.id}`
-const uploadInput = ref<HTMLInputElement>(),
-  uploadDirectory = ref('')
+const uploadDialogOpen = ref(false),
+  uploadDirectory = ref(''),
+  uploadExistingNames = ref<string[]>([])
+let uploadListPromise: Promise<string[]> | null = null
 const transfer = ref<{ label: string; progress: number } | null>(null)
 let transferCancel: (() => void) | undefined
 let controller = new AbortController()
@@ -1019,9 +1022,10 @@ async function menuAction(action: string) {
       directoryError.value = errorText(e)
     }
   if (action === 'upload') {
+    if (transfer.value) return
     uploadDirectory.value = destination
     if (native) await nativeTransfer('upload', destination)
-    else uploadInput.value?.click()
+    else await openUploadDialog(destination)
   }
 }
 async function nativeTransfer(mode: 'upload' | 'download', path: string) {
@@ -1060,67 +1064,117 @@ async function nativeTransfer(mode: 'upload' | 'download', path: string) {
     transferCancel = undefined
   }
 }
-async function uploadFile(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file || transfer.value) return
-  if (file.size > 1024 ** 3) {
-    error.value = msg('text.2f18db41f18c')
-    return
-  }
-  const destination = uploadDirectory.value
-  let overwrite = false
-  try {
-    const data = await call<Directory>({ op: 'list', path: destination })
-    if (data.entries.some((e) => e.name === file.name)) {
-      const answer = await ask({
-        title: msg('text.bbd2a22f3a54'),
-        message: joinPath(destination, file.name),
-        choices: [msg('text.e4b715a60c85')],
-      })
-      if (answer.choice < 0) return
-      overwrite = true
-    }
-  } catch (e) {
-    error.value = errorText(e)
-    return
-  }
-  transfer.value = { label: msg('text.925f3a4fb62d', [file.name]), progress: 0 }
-  const xhr = new XMLHttpRequest()
-  transferCancel = () => xhr.abort()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      xhr.open(
-        'PUT',
-        `/api/targets/${encodeURIComponent(props.target.id)}/transfer?path=${encodeURIComponent(joinPath(destination, file.name))}&overwrite=${overwrite}${connectionQuery(props.target.id, '&', sharedID())}`,
-      )
-      xhr.setRequestHeader('Content-Type', 'application/octet-stream')
-      xhr.upload.onprogress = (e) => {
-        if (transfer.value && e.lengthComputable)
-          transfer.value.progress = Math.round((e.loaded / e.total) * 100)
-      }
-      xhr.onload = () => {
-        if (xhr.status === 401)
-          window.dispatchEvent(new Event('session-expired'))
-        if (xhr.status >= 200 && xhr.status < 300) {
-          resolve()
-          return
-        }
-        let message = msg('text.f9338a3940df', [xhr.status])
-        try {
-          message = errorMessage(JSON.parse(xhr.responseText))
-        } catch {}
-        reject(new Error(message))
-      }
-      xhr.onerror = () => reject(new Error(msg('text.43180a174bfa')))
-      xhr.onabort = () => reject(new Error(msg('text.2e6b43128bf1')))
-      xhr.send(file)
+async function openUploadDialog(destination: string) {
+  uploadDirectory.value = destination
+  uploadExistingNames.value = (childrenByPath[destination] || []).map((e) => e.name)
+  uploadDialogOpen.value = true
+  uploadListPromise = call<Directory>({ op: 'list', path: destination })
+    .then((data) => {
+      const names = data.entries.map((e) => e.name)
+      if (uploadDirectory.value === destination) uploadExistingNames.value = names
+      return names
     })
-    note.value = msg('text.52c6b886b559')
-    await refreshDirectory(destination)
-  } catch (e) {
-    error.value = errorText(e)
+    .catch(() => uploadExistingNames.value)
+}
+async function uploadFiles(payload: UploadConfirmPayload) {
+  uploadDialogOpen.value = false
+  if (transfer.value) return
+  const destination = uploadDirectory.value
+  const latestNames = uploadListPromise ? await uploadListPromise : payload.existingNames
+  uploadListPromise = null
+  const existingSet = new Set(latestNames)
+
+  let skippedCount = 0
+  const toUpload: File[] = []
+  for (const file of payload.files) {
+    if (file.size > 1024 ** 3) continue
+    if (existingSet.has(file.name) && payload.policy === 'skip') {
+      skippedCount++
+      continue
+    }
+    toUpload.push(file)
+  }
+  if (toUpload.length === 0) return
+
+  let aborted = false
+  let sessionExpired = false
+  let uploadedCount = 0
+  const failures: string[] = []
+  let activeXhr: XMLHttpRequest | null = null
+
+  transferCancel = () => {
+    aborted = true
+    activeXhr?.abort()
+  }
+
+  try {
+    for (let i = 0; i < toUpload.length; i++) {
+      if (aborted) break
+      const file = toUpload[i]
+      const overwrite = existingSet.has(file.name) && payload.policy === 'overwrite'
+      transfer.value = {
+        label:
+          toUpload.length === 1
+            ? msg('text.925f3a4fb62d', [file.name])
+            : msg('files.uploadProgressBatch', [i + 1, toUpload.length, file.name]),
+        progress: 0,
+      }
+      const xhr = new XMLHttpRequest()
+      activeXhr = xhr
+      try {
+        await new Promise<void>((resolve, reject) => {
+          xhr.open(
+            'PUT',
+            `/api/targets/${encodeURIComponent(props.target.id)}/transfer?path=${encodeURIComponent(joinPath(destination, file.name))}&overwrite=${overwrite}${connectionQuery(props.target.id, '&', sharedID())}`,
+          )
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+          xhr.upload.onprogress = (e) => {
+            if (transfer.value && e.lengthComputable)
+              transfer.value.progress = Math.round((e.loaded / e.total) * 100)
+          }
+          xhr.onload = () => {
+            if (xhr.status === 401) {
+              sessionExpired = true
+              window.dispatchEvent(new Event('session-expired'))
+            }
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve()
+              return
+            }
+            let message = msg('text.f9338a3940df', [xhr.status])
+            try {
+              message = errorMessage(JSON.parse(xhr.responseText))
+            } catch {}
+            reject(new Error(message))
+          }
+          xhr.onerror = () => reject(new Error(msg('text.43180a174bfa')))
+          xhr.onabort = () => reject(new Error(msg('text.2e6b43128bf1')))
+          xhr.send(file)
+        })
+        uploadedCount++
+      } catch (e) {
+        if (aborted) break
+        failures.push(errorText(e))
+        if (sessionExpired) break
+      } finally {
+        activeXhr = null
+      }
+    }
+    if (uploadedCount > 0) await refreshDirectory(destination)
+    if (aborted) {
+      error.value = msg('text.2e6b43128bf1')
+    } else if (failures.length > 0) {
+      error.value =
+        failures.length === 1 && toUpload.length === 1
+          ? failures[0]
+          : msg('files.uploadPartialFailed', [uploadedCount, failures.length, failures[0]])
+    } else if (toUpload.length === 1 && skippedCount === 0) {
+      note.value = msg('text.52c6b886b559')
+    } else if (skippedCount > 0) {
+      note.value = msg('files.uploadBatchDoneSkipped', [uploadedCount, skippedCount])
+    } else {
+      note.value = msg('files.uploadBatchDone', [uploadedCount])
+    }
   } finally {
     transfer.value = null
     transferCancel = undefined
@@ -1323,7 +1377,6 @@ onBeforeUnmount(() => {
         →
       </button>
     </form>
-    <input ref="uploadInput" type="file" hidden @change="uploadFile" />
   </aside>
   <section class="file-editor machine-card" :aria-label="t('text.069c3fee7005')">
     <div class="editor-tabbar">
@@ -1481,7 +1534,7 @@ onBeforeUnmount(() => {
     </template>
     <hr role="separator" />
     <div role="group" :aria-label="t('files.menuTransfer')">
-      <button role="menuitem" @click="menuAction('upload')">{{ t('text.e53737c32e6c') }}</button>
+      <button role="menuitem" :disabled="!!transfer" @click="menuAction('upload')">{{ t('text.e53737c32e6c') }}</button>
       <button v-if="menu.entry && menu.entry.kind !== 'directory'" role="menuitem" @click="menuAction('download')">{{ t('text.3926d1bb98be') }}</button>
     </div>
     <hr role="separator" />
@@ -1497,4 +1550,11 @@ onBeforeUnmount(() => {
     </template>
   </div>
   <DecisionDialog :value="display(decision)" @finish="finish" />
+  <FileUploadDialog
+    :open="uploadDialogOpen"
+    :directory="uploadDirectory"
+    :existing-names="uploadExistingNames"
+    @close="uploadDialogOpen = false"
+    @confirm="uploadFiles"
+  />
 </template>
