@@ -274,16 +274,16 @@ func (s *Store) dialJumpChain(ctx context.Context, selfID, jumpTargetID string) 
 				var conn net.Conn
 				conn, err = s.dialTunnelTCP(ctx, hop.TunnelID, addr)
 				if err == nil {
-					client, err = dialSSHConn(ctx, conn, addr, hop.User, auth, hop.HostFingerprint, nil)
+					client, err = dialSSHConn(ctx, conn, addr, hop.User, auth, hop.HostFingerprint, hop.LegacySSH, nil)
 				}
 			} else {
-				client, err = dialSSH(ctx, addr, hop.User, auth, hop.HostFingerprint)
+				client, err = dialSSH(ctx, addr, hop.User, auth, hop.HostFingerprint, hop.LegacySSH)
 			}
 		} else {
 			var conn net.Conn
 			conn, err = dialOverSSH(ctx, current, addr)
 			if err == nil {
-				client, err = dialSSHConn(ctx, conn, addr, hop.User, auth, hop.HostFingerprint, nil)
+				client, err = dialSSHConn(ctx, conn, addr, hop.User, auth, hop.HostFingerprint, hop.LegacySSH, nil)
 			}
 		}
 		if err != nil {
@@ -307,10 +307,10 @@ func (s *Store) dial(ctx context.Context, r record) (*ssh.Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		return dialSSHConn(ctx, conn, address, r.User, auth, r.HostFingerprint, nil)
+		return dialSSHConn(ctx, conn, address, r.User, auth, r.HostFingerprint, r.LegacySSH, nil)
 	}
 	if r.JumpTargetID == "" {
-		return dialSSH(ctx, address, r.User, auth, r.HostFingerprint)
+		return dialSSH(ctx, address, r.User, auth, r.HostFingerprint, r.LegacySSH)
 	}
 	jumpClient, closeJump, err := s.dialJumpChain(ctx, r.ID, r.JumpTargetID)
 	if err != nil {
@@ -321,24 +321,51 @@ func (s *Store) dial(ctx context.Context, r record) (*ssh.Client, error) {
 		closeJump()
 		return nil, err
 	}
-	return dialSSHConn(ctx, conn, address, r.User, auth, r.HostFingerprint, closeJump)
+	return dialSSHConn(ctx, conn, address, r.User, auth, r.HostFingerprint, r.LegacySSH, closeJump)
 }
 
-func dialSSH(ctx context.Context, address, user string, auth ssh.AuthMethod, fingerprint string) (*ssh.Client, error) {
+func mergeAlgorithms(groups ...[]string) []string {
+	seen := make(map[string]struct{})
+	var merged []string
+	for _, group := range groups {
+		for _, item := range group {
+			if _, ok := seen[item]; ok {
+				continue
+			}
+			seen[item] = struct{}{}
+			merged = append(merged, item)
+		}
+	}
+	return merged
+}
+
+func applySSHAlgorithms(config *ssh.ClientConfig, legacySSH bool) {
+	if !legacySSH {
+		return
+	}
+	supported := ssh.SupportedAlgorithms()
+	insecure := ssh.InsecureAlgorithms()
+	config.KeyExchanges = mergeAlgorithms(supported.KeyExchanges, insecure.KeyExchanges)
+	config.Ciphers = mergeAlgorithms(supported.Ciphers, insecure.Ciphers)
+	config.MACs = mergeAlgorithms(supported.MACs, insecure.MACs)
+	config.HostKeyAlgorithms = mergeAlgorithms(supported.HostKeys, insecure.HostKeys)
+}
+
+func dialSSH(ctx context.Context, address, user string, auth []ssh.AuthMethod, fingerprint string, legacySSH bool) (*ssh.Client, error) {
 	dialer := net.Dialer{Timeout: handshakeTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
-	return dialSSHConn(ctx, conn, address, user, auth, fingerprint, nil)
+	return dialSSHConn(ctx, conn, address, user, auth, fingerprint, legacySSH, nil)
 }
 
-func dialSSHConn(ctx context.Context, conn net.Conn, address, user string, auth ssh.AuthMethod, fingerprint string, cleanup func()) (*ssh.Client, error) {
+func dialSSHConn(ctx context.Context, conn net.Conn, address, user string, auth []ssh.AuthMethod, fingerprint string, legacySSH bool, cleanup func()) (*ssh.Client, error) {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	config := &ssh.ClientConfig{
 		User: user,
-		Auth: []ssh.AuthMethod{auth},
+		Auth: auth,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if fingerprint != "" && ssh.FingerprintSHA256(key) != fingerprint {
 				return fmt.Errorf("目标 SSH 主机指纹不匹配")
@@ -346,6 +373,7 @@ func dialSSHConn(ctx context.Context, conn net.Conn, address, user string, auth 
 			return nil
 		},
 	}
+	applySSHAlgorithms(config, legacySSH)
 	clientConn, channels, requests, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {
 		stop()
@@ -389,6 +417,7 @@ type DraftTestInput struct {
 	JumpTargetID        string `json:"jump_target_id"`
 	TunnelID            string `json:"tunnel_id"`
 	HostFingerprint     string `json:"host_fingerprint"`
+	LegacySSH           bool   `json:"legacy_ssh,omitempty"`
 	User                string `json:"user"`
 	AuthType            string `json:"auth_type"`
 	CredentialTargetID  string `json:"credential_target_id"`
@@ -398,7 +427,7 @@ type DraftTestInput struct {
 	TargetKeyPassphrase string `json:"target_key_passphrase"`
 }
 
-func (s *Store) draftAuthMethod(ctx context.Context, in DraftTestInput) (ssh.AuthMethod, error) {
+func (s *Store) draftAuthMethod(ctx context.Context, in DraftTestInput) ([]ssh.AuthMethod, error) {
 	if strings.TrimSpace(in.CredentialTargetID) != "" {
 		sec, err := s.resolveReferencedSecret(ctx, in.CredentialTargetID, in.CredentialLoginID)
 		if err != nil {
@@ -408,13 +437,13 @@ func (s *Store) draftAuthMethod(ctx context.Context, in DraftTestInput) (ssh.Aut
 			if sec.Password == "" {
 				return nil, fmt.Errorf("所引用的来源机器密码无效")
 			}
-			return ssh.Password(sec.Password), nil
+			return passwordAuthMethods(sec.Password), nil
 		}
 		signer, err := parseTargetKey(sec.PrivateKey, sec.Passphrase)
 		if err != nil {
 			return nil, err
 		}
-		return ssh.PublicKeys(signer), nil
+		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 	}
 	kind := authType(in.AuthType)
 	var saved *loginSecret
@@ -460,7 +489,7 @@ func (s *Store) draftAuthMethod(ctx context.Context, in DraftTestInput) (ssh.Aut
 		if password == "" {
 			return nil, fmt.Errorf("请填写目标密码")
 		}
-		return ssh.Password(password), nil
+		return passwordAuthMethods(password), nil
 	case "private_key":
 		privateKey := strings.TrimSpace(in.TargetPrivateKey)
 		passphrase := in.TargetKeyPassphrase
@@ -483,7 +512,7 @@ func (s *Store) draftAuthMethod(ctx context.Context, in DraftTestInput) (ssh.Aut
 		if err != nil {
 			return nil, err
 		}
-		return ssh.PublicKeys(signer), nil
+		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 	default:
 		return nil, fmt.Errorf("不支持的目标认证方式")
 	}
@@ -555,7 +584,7 @@ func (s *Store) CheckTargetDraft(ctx context.Context, in DraftTestInput) (string
 	var observedFP string
 	config := &ssh.ClientConfig{
 		User: in.User,
-		Auth: []ssh.AuthMethod{auth},
+		Auth: auth,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			observedFP = ssh.FingerprintSHA256(key)
 			if in.HostFingerprint != "" && observedFP != in.HostFingerprint {
@@ -564,6 +593,7 @@ func (s *Store) CheckTargetDraft(ctx context.Context, in DraftTestInput) (string
 			return nil
 		},
 	}
+	applySSHAlgorithms(config, in.LegacySSH)
 	clientConn, channels, requests, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {
 		conn.Close()
@@ -657,7 +687,7 @@ func ProbeFingerprint(ctx context.Context, address string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return probeFingerprintConn(ctx, conn, address)
+	return probeFingerprintConn(ctx, conn, address, false)
 }
 
 func (s *Store) ProbeFingerprintVia(ctx context.Context, jumpTargetID, address string) (string, error) {
@@ -665,6 +695,10 @@ func (s *Store) ProbeFingerprintVia(ctx context.Context, jumpTargetID, address s
 }
 
 func (s *Store) ProbeFingerprintRoute(ctx context.Context, jumpTargetID, tunnelID, address string) (string, error) {
+	return s.ProbeFingerprintRouteWithOptions(ctx, jumpTargetID, tunnelID, address, false)
+}
+
+func (s *Store) ProbeFingerprintRouteWithOptions(ctx context.Context, jumpTargetID, tunnelID, address string, legacySSH bool) (string, error) {
 	if tunnelID != "" && jumpTargetID != "" {
 		return "", fail(400, "反连通道和中转连接不能同时指定")
 	}
@@ -673,10 +707,15 @@ func (s *Store) ProbeFingerprintRoute(ctx context.Context, jumpTargetID, tunnelI
 		if err != nil {
 			return "", err
 		}
-		return probeFingerprintConn(ctx, conn, address)
+		return probeFingerprintConn(ctx, conn, address, legacySSH)
 	}
 	if jumpTargetID == "" {
-		return ProbeFingerprint(ctx, address)
+		dialer := net.Dialer{Timeout: handshakeTimeout}
+		conn, err := dialer.DialContext(ctx, "tcp", address)
+		if err != nil {
+			return "", err
+		}
+		return probeFingerprintConn(ctx, conn, address, legacySSH)
 	}
 	jumpClient, closeJump, err := s.dialJumpChain(ctx, "", jumpTargetID)
 	if err != nil {
@@ -687,23 +726,25 @@ func (s *Store) ProbeFingerprintRoute(ctx context.Context, jumpTargetID, tunnelI
 	if err != nil {
 		return "", err
 	}
-	return probeFingerprintConn(ctx, conn, address)
+	return probeFingerprintConn(ctx, conn, address, legacySSH)
 }
 
-func probeFingerprintConn(ctx context.Context, conn net.Conn, address string) (string, error) {
+func probeFingerprintConn(ctx context.Context, conn net.Conn, address string, legacySSH bool) (string, error) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	var fingerprint string
 	observed := errors.New("已读取主机指纹")
-	_, _, _, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
+	config := &ssh.ClientConfig{
 		User: "fingerprint-probe",
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			fingerprint = ssh.FingerprintSHA256(key)
 			return observed
 		},
-	})
+	}
+	applySSHAlgorithms(config, legacySSH)
+	_, _, _, err := ssh.NewClientConn(conn, address, config)
 	if fingerprint != "" && errors.Is(err, observed) {
 		return fingerprint, nil
 	}

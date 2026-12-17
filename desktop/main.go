@@ -41,14 +41,17 @@ type App struct {
 	serverURL      string
 	serverLabel    string
 	insecureTLS    bool
-	recentServers  []gateway.RemoteServerEntry
-	serverPrefPath string
+	recentServers    []gateway.RemoteServerEntry
+	updateURL        string
+	lastUpdateSHA256 string
+	serverPrefPath   string
 	dir            string
 	startupError   string
 }
 
 func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	a.ctx = ctx
+	cleanupPreviousExecutable()
 	a.loadServerPreference()
 	if gateway.IsLocalDataInitialized(a.dir) {
 		a.open(a.dir)
@@ -374,7 +377,11 @@ func newDesktopApp(dir string) *App {
 	app.application = application.New(application.Options{
 		MarshalError: localization.MarshalError,
 		Name:         "SSH Gateway", Icon: gateway.DesktopIcon(),
-		Services:   []application.Service{application.NewService(app)},
+		Services: []application.Service{
+			application.NewServiceWithOptions(app, application.ServiceOptions{
+				MarshalError: localization.MarshalError,
+			}),
+		},
 		Assets:     application.AssetOptions{Handler: application.AssetFileServerFS(desktopAssets())},
 		ShouldQuit: app.shouldQuit,
 		WarningHandler: func(message string) {

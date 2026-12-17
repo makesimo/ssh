@@ -1399,7 +1399,7 @@
   },
   "backend.6344276862ec": {
     "source": "选择 SSH Gateway数据目录",
-    "zh-CN": "选择 SSH Gateway数据目录",
+    "zh-CN": "选择 SSH网关 数据目录",
     "en": "Choose SSH Gateway data directory",
     "prefix": false
   },
@@ -1411,7 +1411,7 @@
   },
   "backend.267e3e1a658d": {
     "source": "SSH Gateway",
-    "zh-CN": "SSH Gateway",
+    "zh-CN": "SSH网关",
     "en": "SSH Gateway",
     "prefix": false
   },

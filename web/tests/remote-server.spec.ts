@@ -118,6 +118,53 @@ test('desktop login supports switching to remote server without initializing loc
   expect(calls).toContain('UseLocalServer')
 })
 
+test('remote login surfaces real Wails runtime errors and keeps remembered password on transport failure', async ({ page }) => {
+  let forgotten = 0
+  await desktopFixture(page, {
+    SetLocale: () => {},
+    FrontendReady: () => {},
+    RememberedLogin: () => ({ username: 'ssh-admin', password: 'saved-remote-password' }),
+    SaveRememberedLogin: () => {},
+    ForgetRememberedLogin: () => { forgotten++ },
+    CheckUpdate: () => ({ configured: false, current_version: 'dev', version: '', available: false, url: '', notes: '' }),
+    Info: () => ({
+      ready: true,
+      needs_setup: false,
+      data_dir: '/tmp/uninitialized-local',
+      listen: '',
+      error: '',
+      active: 0,
+      settings: { external: true, port: 2222, connect_host: '127.0.0.1' },
+      version: 'dev',
+      mode: 'remote',
+      server_url: 'https://gw.example.com:8443',
+      server_label: '生产机',
+      insecure_tls: false,
+      local_initialized: false,
+      recent_servers: [{ url: 'https://gw.example.com:8443', label: '生产机', insecure_tls: false }],
+    }),
+    UseRemoteServer: () => {},
+    Call: (_method: string, path: string) => {
+      if (path === '/security') {
+        throw Object.assign(new Error('TLS 证书校验失败，如使用自签证书请勾选忽略 TLS 证书校验：x509: certificate signed by unknown authority'), { cause: {} })
+      }
+      return { status: 200, data: {} }
+    },
+  })
+
+  await page.goto('/?lang=zh-CN')
+  const alert = page.locator('.login-card [role="alert"]')
+  await expect(alert).toContainText('TLS 证书校验失败')
+  await expect(alert).not.toContainText('操作失败，请重试')
+  await expect(page.locator('#admin-password')).toHaveValue('saved-remote-password')
+  await expect(page.getByLabel('在本机记住密码', { exact: true })).toBeChecked()
+
+  await page.locator('.login-button').click()
+  await expect(alert).toContainText('TLS 证书校验失败')
+  expect(forgotten).toBe(0)
+  await expect(page.getByLabel('在本机记住密码', { exact: true })).toBeChecked()
+})
+
 test('web login page does not show server switcher', async ({ page }) => {
   await page.goto('/')
   await expect(page.locator('.login-card')).toBeVisible()

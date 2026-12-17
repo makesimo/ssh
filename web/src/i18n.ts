@@ -64,7 +64,10 @@ export function display<T>(value: T, language: Locale = current.value): T {
   }) as T
 }
 export function errorMessage(value: unknown): string {
-  if (value instanceof Error && value.cause) return errorMessage(value.cause)
+  if (value instanceof Error && value.cause) {
+    const caused = errorMessage(value.cause)
+    if (caused !== msg('text.e113c7d13e87') || !value.message.trim()) return caused
+  }
   if (typeof value === 'string') {
     const trimmed = value.trim()
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {

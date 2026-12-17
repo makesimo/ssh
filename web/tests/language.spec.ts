@@ -42,7 +42,7 @@ test('首次按系统语言选择，未支持的系统语言回退英文', async
     await page.goto(baseURL! + '/')
     await expect(page.locator('.language-switcher')).toHaveAttribute('data-locale', expected)
     await expect(page.locator('html')).toHaveAttribute('lang', expected)
-    await expect(page).toHaveTitle(expected === 'zh-CN' ? '登录中转台 · SSH Gateway' : 'Sign in to gateway · SSH Gateway')
+    await expect(page).toHaveTitle(expected === 'zh-CN' ? '登录中转台 · SSH网关' : 'Sign in to gateway · SSH Gateway')
     await context.close()
   }
 })
@@ -166,13 +166,17 @@ test('复制说明本地化且用户内容及密码原样保留', async ({ page 
   await row.getByRole('button', { name: 'Copy connection info', exact: true }).click()
   await expect.poll(() => page.evaluate(() => ((window as any).copied || '').includes('Password:'))).toBe(true)
   const copied = await page.evaluate(() => (window as any).copied)
-  expect(copied.includes(fixture().target.name), 'Clipboard includes the target name').toBe(true)
+  expect(copied.split('\n')[0], 'Clipboard first line is Target name without target address').toBe(`Target name: ${fixture().target.name}`)
+  expect(copied.split('\n')[1]?.startsWith('Connection parameters: ssh -p '), 'Clipboard second line uses Connection parameters').toBe(true)
   expect(copied.includes('ssh-gateway:'), 'Clipboard excludes untranslated message keys').toBe(false)
   const password = copied.split('Password: ')[1].split('\n')[0]
   expect(copied.includes('Credential validity: No expiration'), 'Clipboard includes the validity information').toBe(true)
   await chooseLanguage(page, 'zh-CN')
   await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
   await expect.poll(async () => (await page.evaluate(() => (window as any).copied || '')).includes('密码：' + password)).toBe(true)
+  const copiedZh = await page.evaluate(() => (window as any).copied)
+  expect(copiedZh.split('\n')[0], 'Chinese clipboard first line is 目标名称 without target address').toBe(`目标名称：${fixture().target.name}`)
+  expect(copiedZh.split('\n')[1]?.startsWith('连接参数：ssh -p '), 'Chinese clipboard second line uses 连接参数').toBe(true)
 })
 
 test('桌面桥接同步语言', async ({ page }) => {

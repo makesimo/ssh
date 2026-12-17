@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1179,5 +1180,116 @@ func TestAICrossMachineToolsAndAuthorization(t *testing.T) {
 	}
 	if reply.AssistantMsg.Approval == nil || reply.AssistantMsg.Approval.TargetID != "target-b" || reply.AssistantMsg.Approval.TargetName != "Peer B" {
 		t.Fatalf("expected cross-machine approval targeting target-b/Peer B, got %+v", reply.AssistantMsg.Approval)
+	}
+}
+
+func TestPiDetectBinaryCacheAndRefresh(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture is POSIX-only")
+	}
+	dir := t.TempDir()
+	counterFile := filepath.Join(dir, "count")
+	fakePi := filepath.Join(dir, "fake-pi")
+	script := fmt.Sprintf("#!/bin/sh\necho x >> %q\necho 'pi-fake 1.0.0'\n", counterFile)
+	if err := os.WriteFile(fakePi, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	p1, ok1, v1 := detectPiBinary(fakePi)
+	if !ok1 || p1 != fakePi || v1 != "pi-fake 1.0.0" {
+		t.Fatalf("first detect failed: path=%q ok=%v ver=%q", p1, ok1, v1)
+	}
+	p2, ok2, v2 := detectPiBinary(fakePi)
+	if !ok2 || p2 != fakePi || v2 != "pi-fake 1.0.0" {
+		t.Fatalf("cached detect failed: path=%q ok=%v ver=%q", p2, ok2, v2)
+	}
+	rawCount, err := os.ReadFile(counterFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := len(strings.Fields(string(rawCount))); lines != 1 {
+		t.Fatalf("expected cached detectPiBinary to run --version once, ran %d times", lines)
+	}
+
+	_, ok3, _ := detectPiBinaryFresh(fakePi)
+	if !ok3 {
+		t.Fatalf("fresh detect failed")
+	}
+	rawCount, err = os.ReadFile(counterFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := len(strings.Fields(string(rawCount))); lines != 2 {
+		t.Fatalf("expected detectPiBinaryFresh to run --version again, ran %d times", lines)
+	}
+
+	if err := os.Remove(fakePi); err != nil {
+		t.Fatal(err)
+	}
+	_, ok4, _ := detectPiBinary(fakePi)
+	if ok4 {
+		t.Fatalf("expected deleted pi binary to invalidate cache")
+	}
+}
+
+func TestPiRPCModelsJSONLiteralAPIKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture is POSIX-only")
+	}
+	dir := t.TempDir()
+	capturedModels := filepath.Join(dir, "captured-models.json")
+	capturedEnv := filepath.Join(dir, "captured-env.txt")
+	fakePi := filepath.Join(dir, "fake-pi-rpc")
+	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "fake-pi 1.0.0"
+  exit 0
+fi
+cp "$PI_CODING_AGENT_DIR/models.json" %q
+printf "%%s" "${GATEWAY_AI_API_KEY:-}" > %q
+read -r _line
+printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ok"}}\n'
+printf '{"type":"agent_end","messages":[]}\n'
+`, capturedModels, capturedEnv)
+	if err := os.WriteFile(fakePi, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := runPiRPCRuntime(context.Background(), fakePi, aiRunRequest{
+		Model: resolvedAIModel{
+			ID:       "m1",
+			Name:     "deepseek",
+			Protocol: "openai-compat",
+			Model:    "deepseek-chat",
+			APIURL:   "https://api.deepseek.com/v1",
+			APIKey:   "sk-literal-test-key-9876",
+		},
+		UserPrompt: "ping",
+	})
+	if err != nil {
+		t.Fatalf("runPiRPCRuntime failed: %v", err)
+	}
+	if res.Text != "ok" {
+		t.Fatalf("unexpected text result: %q", res.Text)
+	}
+
+	raw, err := os.ReadFile(capturedModels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Providers map[string]struct {
+			APIKey string `json:"apiKey"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("invalid models.json: %v", err)
+	}
+	if got := parsed.Providers["gateway"].APIKey; got != "sk-literal-test-key-9876" {
+		t.Fatalf("expected literal apiKey in models.json, got %q", got)
+	}
+	envVal, _ := os.ReadFile(capturedEnv)
+	if string(envVal) != "" {
+		t.Fatalf("expected GATEWAY_AI_API_KEY env var not to be set, got %q", string(envVal))
 	}
 }

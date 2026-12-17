@@ -12,6 +12,7 @@ interface NavigatorWithPWA extends Navigator {
 
 const defaultAppName = 'H'
 const defaultBrandName = 'SSH Gateway'
+const brandNames = ['SSH Gateway', 'SSH网关']
 let initialized = false
 let lastPageTitle = ''
 
@@ -43,8 +44,8 @@ function cleanText(value: string): string {
 function installedDocumentTitle(pageTitle: string, name: string): string {
   if (!pageTitle || pageTitle === name) return name
   if (pageTitle === name || pageTitle.startsWith(`${name}-`) || pageTitle.startsWith(`${name} - `)) return pageTitle
-  const suffix = ` · ${defaultBrandName}`
-  const shortTitle = pageTitle.endsWith(suffix) ? pageTitle.slice(0, -suffix.length).trim() : pageTitle
+  const suffix = brandNames.map(brand => ` · ${brand}`).find(item => pageTitle.endsWith(item))
+  const shortTitle = suffix ? pageTitle.slice(0, -suffix.length).trim() : pageTitle
   return shortTitle ? `${name} - ${shortTitle}` : name
 }
 

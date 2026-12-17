@@ -40,6 +40,7 @@ type Target struct {
 	User            string        `json:"user"`
 	AuthType        string        `json:"auth_type"`
 	HostFingerprint string        `json:"host_fingerprint"`
+	LegacySSH       bool          `json:"legacy_ssh,omitempty"`
 	RelayUser       string        `json:"relay_user"`
 	AllowedSources  []string      `json:"allowed_sources"`
 	SourceMode      string        `json:"source_mode"`

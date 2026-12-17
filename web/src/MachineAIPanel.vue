@@ -72,12 +72,14 @@ const morePromptsOpen = ref(false)
 const loading = ref(false)
 const sending = ref(false)
 const streamingMsg = ref<AIMessage | null>(null)
+const streamingBlocks = computed(() => (streamingMsg.value ? displayBlocks(streamingMsg.value) : []))
 const decidingId = ref('')
 let activeAbort: AbortController | null = null
 const error = ref('')
 const streamEl = ref<HTMLElement>()
 const stickToBottom = ref(true)
 const showScrollBottomBtn = ref(false)
+let savedScrollTop = 0
 const SCROLL_BOTTOM_THRESHOLD = 32
 const COMPOSER_MIN_HEIGHT = 40
 const COMPOSER_DEFAULT_HEIGHT = 48
@@ -273,6 +275,8 @@ function updateScrollState() {
     showScrollBottomBtn.value = false
     return
   }
+  if (el.clientHeight === 0) return
+  savedScrollTop = el.scrollTop
   const distance = el.scrollHeight - el.scrollTop - el.clientHeight
   const atBottom = distance <= SCROLL_BOTTOM_THRESHOLD
   stickToBottom.value = atBottom
@@ -812,8 +816,20 @@ watch(() => [props.target?.id, props.externalSessionId, props.scope] as const, (
 })
 
 watch(() => props.active, (isActive) => {
-  if (isActive) void refreshModels()
-  else tokensPopoverOpen.value = false
+  if (isActive) {
+    void refreshModels()
+    void nextTick(() => {
+      const el = streamEl.value
+      if (!el) return
+      el.scrollTop = stickToBottom.value ? el.scrollHeight : savedScrollTop
+      updateScrollState()
+    })
+  } else {
+    if (streamEl.value && streamEl.value.clientHeight > 0) {
+      savedScrollTop = streamEl.value.scrollTop
+    }
+    tokensPopoverOpen.value = false
+  }
 })
 
 onMounted(() => {
@@ -1035,11 +1051,11 @@ defineExpose({ submitPrompt, refreshModels })
       <article v-if="streamingMsg" class="ai-msg ai-msg-assistant ai-msg-streaming">
         <div class="ai-msg-meta">
           <span>✦ {{ display(messageMeta(streamingMsg)) }}</span>
-          <span>{{ t('ai.analyzing') }}</span>
+          <span v-if="streamingBlocks.length">{{ t('ai.analyzing') }}</span>
         </div>
         <div class="ai-msg-bubble">
-          <div v-if="displayBlocks(streamingMsg).length" class="ai-blocks">
-            <template v-for="(block, bIdx) in displayBlocks(streamingMsg)" :key="bIdx">
+          <div v-if="streamingBlocks.length" class="ai-blocks">
+            <template v-for="(block, bIdx) in streamingBlocks" :key="bIdx">
               <div v-if="block.type === 'tool-group'" class="ai-tool-group" :class="{ open: !!openToolGroups[`${streamingMsg.id}:${bIdx}`] }">
                 <button
                   type="button"

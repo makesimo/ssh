@@ -35,7 +35,7 @@ for vnc_msi in "$gateway_root"/bin/agents/[tT][iI][gG][hH][tT][vV][nN][cC]*.msi;
 done
 shopt -u nullglob
 
-out_zip="$gateway_root/dist/ssh-gateway-windows-amd64.zip"
+out_zip="$gateway_root/dist/ssh-gateway-windows-amd64-${gateway_version}.zip"
 rm -f "$out_zip" "$out_zip.sha256"
 python3 - "$gateway_stage" "$out_zip" <<'PY'
 import os, sys, zipfile

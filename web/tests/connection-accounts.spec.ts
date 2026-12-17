@@ -29,7 +29,7 @@ test('列表选择账号与入口后复制，来源位于账号上方，右侧�
    if (selection === 'default') {
      const copied = await page.evaluate(() => navigator.clipboard.readText())
      const access = await (await page.request.post(`/api/targets/${fixture.target.id}/relays/default/credentials`, {data:{}})).json()
-     expect(copied === `目标：${fixture.target.name}（${fixture.target.user}@${fixture.target.host}:${fixture.target.port}）\n连接：ssh -p ${access.ssh_port} ${access.credential.username}@${access.ssh_host || '127.0.0.1'}\n密码：${password}\n凭证有效期：永久有效`, 'Clipboard matches the connection information').toBe(true)
+     expect(copied === `目标名称：${fixture.target.name}\n连接参数：ssh -p ${access.ssh_port} ${access.credential.username}@${access.ssh_host || '127.0.0.1'}\n密码：${password}\n凭证有效期：永久有效`, 'Clipboard matches the connection information').toBe(true)
    }
  }
  await row.getByRole('button', { name: '笔记', exact: true }).click()

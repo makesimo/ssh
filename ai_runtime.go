@@ -604,12 +604,20 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 			modelEntry["compat"] = compat
 		}
 	}
+	// Pass the resolved API key directly inside the ephemeral 0600 models.json
+	// (removed on return) instead of "$GATEWAY_AI_API_KEY", because upstream
+	// @mariozechner/pi-coding-agent resolves bare env var names without "$"
+	// while forks resolve "$NAME"; a literal key works across both variants.
+	piAPIKey := req.Model.APIKey
+	if piAPIKey == "" {
+		piAPIKey = "not-required"
+	}
 	modelsJSON := map[string]any{
 		"providers": map[string]any{
 			"gateway": map[string]any{
 				"baseUrl": baseURL,
 				"api":     piAPI,
-				"apiKey":  "$GATEWAY_AI_API_KEY",
+				"apiKey":  piAPIKey,
 				"models":  []map[string]any{modelEntry},
 			},
 		},
@@ -651,10 +659,10 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 	}
 
 	cmd := exec.CommandContext(ctx, piBin, args...)
+	configureHiddenCmd(cmd)
 	cmd.Dir = tmpDir
 	cmd.Env = append(os.Environ(),
 		"PI_CODING_AGENT_DIR="+agentDir,
-		"GATEWAY_AI_API_KEY="+req.Model.APIKey,
 		"GATEWAY_AI_PROTOCOL="+req.Model.Protocol,
 		"GATEWAY_AI_API_URL="+baseURL,
 	)

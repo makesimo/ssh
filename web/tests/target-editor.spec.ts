@@ -173,3 +173,50 @@ test('连接编辑器支持引用其他机器登录凭证并测试与保护删�
 
   await page.request.delete(`/api/targets/${created.id}`, { data: {} })
 })
+
+test('连接编辑器支持勾选老旧 SSH 算法兼容并透传至探测、测试与保存', async ({ page }) => {
+  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+  await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
+  await page.goto('/?lang=zh-CN')
+  await page.getByRole('button', { name: '＋ 添加终端', exact: true }).first().click()
+  const editor = page.locator('.target-editor')
+  await expect(editor).toBeVisible()
+
+  const legacyToggle = editor.locator('[data-legacy-ssh-toggle]')
+  await expect(legacyToggle).not.toBeChecked()
+  await legacyToggle.check()
+  await expect(legacyToggle).toBeChecked()
+
+  await editor.getByLabel('名称', { exact: true }).fill('老旧交换机兼容验收')
+  await editor.getByLabel('主机 IP / 域名', { exact: true }).fill(fixture.target.host)
+  await editor.getByLabel('SSH 端口', { exact: true }).fill(String(fixture.target.port))
+  await editor.getByLabel('目标用户名', { exact: true }).fill(fixture.target.user)
+  await editor.getByLabel('目标密码', { exact: true }).fill(fixture.target.target_password)
+
+  const probeReqPromise = page.waitForRequest(req => req.url().endsWith('/api/probe') && req.method() === 'POST')
+  await editor.getByRole('button', { name: '读取指纹', exact: true }).click()
+  const probeReq = await probeReqPromise
+  expect(probeReq.postDataJSON().legacy_ssh).toBe(true)
+  await expect(editor.locator('[data-fingerprint] input')).toHaveValue(/^SHA256:/)
+
+  const draftReqPromise = page.waitForRequest(req => req.url().endsWith('/api/targets/test-draft') && req.method() === 'POST')
+  await editor.getByRole('button', { name: '测试连接', exact: true }).click()
+  const draftReq = await draftReqPromise
+  expect(draftReq.postDataJSON().legacy_ssh).toBe(true)
+  await expect(editor.locator('.target-editor-footer .test-success')).toContainText('连接测试成功')
+
+  const saveResponse = page.waitForResponse(res => res.url().endsWith('/api/targets') && res.request().method() === 'POST')
+  await editor.getByRole('button', { name: '保存连接', exact: true }).click()
+  const created = await (await saveResponse).json()
+  await expect(editor).not.toBeVisible()
+  const connection = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: '中转连接参数' }) })
+  await expect(connection).toBeVisible()
+  await connection.getByRole('button', { name: '关闭', exact: true }).click()
+
+  const row = page.getByRole('row').filter({ hasText: '老旧交换机兼容验收' })
+  await row.getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(editor.locator('[data-legacy-ssh-toggle]')).toBeChecked()
+  await editor.getByRole('button', { name: '取消', exact: true }).click()
+
+  await page.request.delete(`/api/targets/${created.id}`, { data: {} })
+})

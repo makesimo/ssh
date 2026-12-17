@@ -20,6 +20,35 @@ export interface DesktopInfo {
 }
 export interface TerminalEvent extends LocalizedMessage { id: string; type: string; data?: string; message?: string }
 export interface UpdateInfo { configured: boolean; current_version: string; version: string; available: boolean; url: string; notes: string }
+export interface DesktopUpdateConfig {
+  current_version: string
+  current_sha256?: string
+  default_url: string
+  custom_url: string
+  effective_url: string
+  can_self_update: boolean
+  platform: string
+}
+export interface DesktopUpdateProbe {
+  url: string
+  filename?: string
+  title?: string
+  notes?: string
+  package_type?: string
+  available: boolean
+  up_to_date: boolean
+  size?: number
+  sha256?: string
+  modified_at?: string
+  server_version?: string
+}
+export interface DesktopUpdateProgress {
+  phase: string
+  downloaded: number
+  total: number
+  percent: number
+  message?: string
+}
 export interface Native {
   UseLocalServer(): Promise<void>
   UseRemoteServer(rawURL: string, label: string, insecureTLS: boolean): Promise<void>
@@ -28,7 +57,11 @@ export interface Native {
   SaveRememberedLogin(username:string,password:string): Promise<void>
   ForgetRememberedLogin(): Promise<void>
   SetLocale(locale: string): Promise<void>
- CheckUpdate(): Promise<UpdateInfo>
+  CheckUpdate(): Promise<UpdateInfo>
+  GetUpdateConfig(): Promise<DesktopUpdateConfig>
+  SaveUpdateURL(rawURL: string): Promise<DesktopUpdateConfig>
+  ProbeUpdate(rawURL: string): Promise<DesktopUpdateProbe>
+  ApplyManualUpdate(rawURL: string): Promise<void>
   FrontendReady(): Promise<void>
   CancelQuit(): Promise<void>
   ConfirmOverwrite(id: string, confirmed: boolean): Promise<void>

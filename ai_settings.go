@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -515,28 +517,85 @@ func (s *Store) resolveAIModel(ctx context.Context, modelConfigID string) (resol
 	}, cfg, nil
 }
 
+type piDetectCacheEntry struct {
+	path      string
+	detected  bool
+	version   string
+	expiresAt time.Time
+}
+
+const (
+	piDetectHitTTL  = 30 * time.Second
+	piDetectMissTTL = 5 * time.Second
+)
+
+var (
+	piDetectCacheMu sync.Mutex
+	piDetectCache   = map[string]piDetectCacheEntry{}
+)
+
 func detectPiBinary(configured string) (string, bool, string) {
+	return detectPiBinaryWithRefresh(configured, false)
+}
+
+func detectPiBinaryFresh(configured string) (string, bool, string) {
+	return detectPiBinaryWithRefresh(configured, true)
+}
+
+func detectPiBinaryWithRefresh(configured string, forceRefresh bool) (string, bool, string) {
 	candidate := strings.TrimSpace(configured)
+	cacheKey := candidate
 	if candidate == "" {
 		candidate = "pi"
 	}
+
+	now := time.Now()
+	if !forceRefresh {
+		piDetectCacheMu.Lock()
+		entry, ok := piDetectCache[cacheKey]
+		piDetectCacheMu.Unlock()
+		if ok && now.Before(entry.expiresAt) {
+			if !entry.detected {
+				return "", false, ""
+			}
+			if info, err := os.Stat(entry.path); err == nil && !info.IsDir() {
+				return entry.path, true, entry.version
+			}
+		}
+	}
+
 	path, err := exec.LookPath(candidate)
 	if err != nil {
+		piDetectCacheMu.Lock()
+		piDetectCache[cacheKey] = piDetectCacheEntry{
+			expiresAt: time.Now().Add(piDetectMissTTL),
+		}
+		piDetectCacheMu.Unlock()
 		return "", false, ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
-	if err != nil {
-		return path, true, ""
+	cmd := exec.CommandContext(ctx, path, "--version")
+	configureHiddenCmd(cmd)
+	out, err := cmd.CombinedOutput()
+	ver := ""
+	if err == nil {
+		ver = strings.TrimSpace(string(out))
+		if nl := strings.IndexByte(ver, '\n'); nl >= 0 {
+			ver = strings.TrimSpace(ver[:nl])
+		}
+		if len(ver) > 64 {
+			ver = ver[:64]
+		}
 	}
-	ver := strings.TrimSpace(string(out))
-	if nl := strings.IndexByte(ver, '\n'); nl >= 0 {
-		ver = strings.TrimSpace(ver[:nl])
+	piDetectCacheMu.Lock()
+	piDetectCache[cacheKey] = piDetectCacheEntry{
+		path:      path,
+		detected:  true,
+		version:   ver,
+		expiresAt: time.Now().Add(piDetectHitTTL),
 	}
-	if len(ver) > 64 {
-		ver = ver[:64]
-	}
+	piDetectCacheMu.Unlock()
 	return path, true, ver
 }
 
@@ -592,6 +651,7 @@ func (web *Web) putAISettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	web.store.logEvent("", sourceIP(r), fmt.Sprintf("更新全局 AI 模型配置（共 %d 个模型）", len(cfg.Models)))
+	detectPiBinaryFresh(cfg.PiPath)
 	jsonResponse(w, 200, buildAISettingsView(cfg))
 }
 
@@ -644,7 +704,7 @@ func (web *Web) testAISettings(w http.ResponseWriter, r *http.Request) {
 	if piPath == "" {
 		piPath = cfg.PiPath
 	}
-	resolvedPi, piDetected, piVersion := detectPiBinary(piPath)
+	resolvedPi, piDetected, piVersion := detectPiBinaryFresh(piPath)
 
 	protocol := strings.TrimSpace(in.Protocol)
 	model := strings.TrimSpace(in.Model)

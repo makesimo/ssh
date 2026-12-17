@@ -257,7 +257,7 @@ func (a *App) OpenVNCWindow(kind, id, selection string) error {
 		return err
 	}
 	a.application.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: "VNC-" + name + " — SSH Gateway", URL: a.windowLanguage(address),
+		Title: "VNC-" + name + " — " + a.text("SSH Gateway"), URL: a.windowLanguage(address),
 		Width: 1440, Height: 960, MinWidth: 800, MinHeight: 600,
 	})
 	return nil

@@ -10,8 +10,21 @@ export async function desktopFixture(page: Page, methods: Record<string, (...arg
     if (pathname === '/wails/runtime') {
       const { args } = route.request().postDataJSON()
       const method = args?.methodName?.replace('main.App.', '')
-      const result = methods[method]?.(...(args?.args ?? []))
-      return route.fulfill({ contentType: 'application/json', body: JSON.stringify((await result) ?? null) })
+      try {
+        const result = await methods[method]?.(...(args?.args ?? []))
+        return route.fulfill({ contentType: 'application/json', body: JSON.stringify(result ?? null) })
+      } catch (error) {
+        const err = error as { message?: string; cause?: unknown }
+        return route.fulfill({
+          status: 422,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            kind: 'RuntimeError',
+            message: err?.message ?? String(error),
+            cause: err && typeof err === 'object' && 'cause' in err ? err.cause : {},
+          }),
+        })
+      }
     }
     if (pathname === '/wails/custom.js') return route.fulfill({ contentType: 'text/javascript', body: '' })
     if (pathname === '/' || pathname.startsWith('/assets/')) {

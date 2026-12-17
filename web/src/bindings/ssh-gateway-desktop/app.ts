@@ -20,6 +20,10 @@ export function AckTerminal(id: string): $CancellablePromise<void> {
     return $Call.ByName("main.App.AckTerminal", id);
 }
 
+export function ApplyManualUpdate(rawURL: string): $CancellablePromise<void> {
+    return $Call.ByName("main.App.ApplyManualUpdate", rawURL);
+}
+
 export function Call(method: string, path: string, body: string): $CancellablePromise<gateway$0.DesktopReply> {
     return $Call.ByName("main.App.Call", method, path, body);
 }
@@ -61,6 +65,10 @@ export function ForgetRememberedLogin(): $CancellablePromise<void> {
  */
 export function FrontendReady(): $CancellablePromise<void> {
     return $Call.ByName("main.App.FrontendReady");
+}
+
+export function GetUpdateConfig(): $CancellablePromise<$models.DesktopUpdateConfig> {
+    return $Call.ByName("main.App.GetUpdateConfig");
 }
 
 export function Info(): $CancellablePromise<gateway$0.DesktopInfo> {
@@ -115,6 +123,10 @@ export function OpenVNCWindow(kind: string, id: string, selection: string): $Can
     return $Call.ByName("main.App.OpenVNCWindow", kind, id, selection);
 }
 
+export function ProbeUpdate(rawURL: string): $CancellablePromise<$models.DesktopUpdateProbe> {
+    return $Call.ByName("main.App.ProbeUpdate", rawURL);
+}
+
 export function Quit(): $CancellablePromise<void> {
     return $Call.ByName("main.App.Quit");
 }
@@ -143,6 +155,10 @@ export function SaveRememberedLogin(username: string, password: string): $Cancel
 
 export function SaveSettings(settings: gateway$0.DesktopSettings, confirmed: boolean): $CancellablePromise<void> {
     return $Call.ByName("main.App.SaveSettings", settings, confirmed);
+}
+
+export function SaveUpdateURL(rawURL: string): $CancellablePromise<$models.DesktopUpdateConfig> {
+    return $Call.ByName("main.App.SaveUpdateURL", rawURL);
 }
 
 /**

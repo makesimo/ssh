@@ -4,6 +4,7 @@ import http from 'node:http'
 
 function startMockOpenAIServer() {
   let receivedBody: Record<string, unknown> | null = null
+  let releaseSlowChunkFn: (() => void) | null = null
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', c => chunks.push(c))
@@ -85,15 +86,22 @@ function startMockOpenAIServer() {
       }
       if (text.includes('SLOW_STOP')) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' })
-        res.write(`data: ${JSON.stringify({ id: 'cs', choices: [{ index: 0, delta: { role: 'assistant', content: '正在执行长任务检查…' } }] })}\n\n`)
-        const timer = setTimeout(() => {
-          if (!res.writableEnded) {
-            res.write(`data: ${JSON.stringify({ id: 'cs', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
-            res.write('data: [DONE]\n\n')
-            res.end()
-          }
-        }, 15000)
-        res.on('close', () => clearTimeout(timer))
+        let timer: ReturnType<typeof setTimeout> | null = null
+        releaseSlowChunkFn = () => {
+          if (res.writableEnded) return
+          res.write(`data: ${JSON.stringify({ id: 'cs', choices: [{ index: 0, delta: { role: 'assistant', content: '正在执行长任务检查…' } }] })}\n\n`)
+          timer = setTimeout(() => {
+            if (!res.writableEnded) {
+              res.write(`data: ${JSON.stringify({ id: 'cs', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
+              res.write('data: [DONE]\n\n')
+              res.end()
+            }
+          }, 15000)
+        }
+        res.on('close', () => {
+          releaseSlowChunkFn = null
+          if (timer) clearTimeout(timer)
+        })
         return
       }
       if (text.includes('LONG_STREAM_SCROLL')) {
@@ -186,13 +194,17 @@ function startMockOpenAIServer() {
       )
     })
   })
-  return new Promise<{ url: string; close: () => Promise<void>; lastBody: () => Record<string, unknown> | null }>(resolve => {
+  return new Promise<{ url: string; close: () => Promise<void>; lastBody: () => Record<string, unknown> | null; releaseSlowChunk: () => void }>(resolve => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address() as { port: number }
       resolve({
         url: `http://127.0.0.1:${addr.port}/v1`,
         close: () => new Promise<void>(done => server.close(() => done())),
         lastBody: () => receivedBody,
+        releaseSlowChunk: () => {
+          releaseSlowChunkFn?.()
+          releaseSlowChunkFn = null
+        },
       })
     })
   })
@@ -220,6 +232,7 @@ test('Global AI settings, categorized AI shortcuts, per-machine chat model/think
     await aiDialog.getByLabel('API Key（后端加密保存）').fill('sk-playwright-fictional-key-12345')
     await aiDialog.getByRole('button', { name: '添加到列表', exact: true }).click()
 
+    await aiDialog.getByRole('button', { name: '添加模型' }).click()
     await aiDialog.getByLabel('显示名称').fill('Local Fast')
     await aiDialog.getByLabel('模型 ID').fill('local-fast')
     await aiDialog.getByLabel('思考强度支持').selectOption('false')
@@ -253,8 +266,11 @@ test('Global AI settings, categorized AI shortcuts, per-machine chat model/think
     await expect(machine.locator('.terminal-quick-list').getByRole('button', { name: /漏洞核查/ })).toHaveCount(0)
     await expect(machine.locator('.file-footer')).toHaveCount(0)
 
-    // 4. Open AI panel, drag resize handle wider, and verify bottom model + thinking pickers + 4-prompt overflow menu.
-    await machine.locator('.ai-toggle-button').click()
+    // 4. Ensure AI panel is open, drag resize handle wider, and verify bottom model + thinking pickers + 4-prompt overflow menu.
+    const aiToggleBtn = machine.locator('.ai-toggle-button')
+    if ((await aiToggleBtn.getAttribute('aria-pressed')) !== 'true') {
+      await aiToggleBtn.click()
+    }
     const aiPanel = machine.locator('.machine-ai-panel')
     await expect(aiPanel).toBeVisible()
 
@@ -315,7 +331,7 @@ test('Global AI settings, categorized AI shortcuts, per-machine chat model/think
     const blockKinds = await fullMsg.locator('.ai-blocks > *').evaluateAll(els =>
       els.map(el => (el.classList.contains('ai-tool-card') ? 'tool' : 'text')),
     )
-    expect(blockKinds).toEqual(['text', 'tool', 'text'])
+    expect(blockKinds).toEqual(['tool', 'text', 'text'])
     expect(mockLLM.lastBody()?.reasoning_effort).toBe('high')
 
     // 7. Upload a PNG image, verify thumbnail preview, send and confirm multimodal payload + rendered image.
@@ -353,7 +369,15 @@ test('Global AI settings, categorized AI shortcuts, per-machine chat model/think
     await expect(stopBtn).toBeVisible()
     await expect(stopBtn).toBeEnabled()
     await expect(aiPanel.getByRole('button', { name: /发送中/ })).toHaveCount(0)
+    // Before first chunk arrives, only one analyzing indicator is shown (inside the bubble, not duplicated in meta).
+    await expect(aiPanel.locator('.ai-msg-streaming .ai-thinking-inline')).toHaveText('AI 正在分析中…')
+    await expect(aiPanel.getByText('AI 正在分析中…')).toHaveCount(1)
+    mockLLM.releaseSlowChunk()
     await expect(aiPanel.locator('.ai-msg-streaming')).toContainText('正在执行长任务检查')
+    // Once content streams in, inline placeholder disappears and only the meta indicator remains.
+    await expect(aiPanel.locator('.ai-msg-streaming .ai-thinking-inline')).toHaveCount(0)
+    await expect(aiPanel.locator('.ai-msg-streaming .ai-msg-meta')).toContainText('AI 正在分析中…')
+    await expect(aiPanel.getByText('AI 正在分析中…')).toHaveCount(1)
     await stopBtn.click()
     await expect(aiPanel.getByRole('button', { name: '发送', exact: true })).toBeVisible()
     await expect(aiPanel.locator('.ai-error')).toHaveCount(0)
@@ -479,4 +503,57 @@ test('Global AI settings, categorized AI shortcuts, per-machine chat model/think
   } finally {
     await mockLLM.close()
   }
+})
+
+test('AI Assistant workspace stays cached across tab switches without reloading', async ({ page }) => {
+  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+  await page.goto('/?lang=zh-CN')
+  await page.getByLabel('管理员密码', { exact: true }).fill(fixture.admin_password)
+  await page.getByRole('button', { name: '进入中转台 →', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
+
+  let sessionListRequests = 0
+  let messageListRequests = 0
+  page.on('request', req => {
+    if (req.method() !== 'GET') return
+    const url = req.url()
+    if (/\/api\/ai\/sessions(\?|$)/.test(url)) sessionListRequests++
+    if (/\/api\/ai\/sessions\/[^/]+\/messages(\?|$)/.test(url)) messageListRequests++
+  })
+
+  // First visit to AI Assistant mounts and loads sessions once.
+  await page.getByRole('button', { name: 'AI助手' }).click()
+  const aiShell = page.locator('.ai-workspace-shell')
+  await expect(aiShell).toBeVisible()
+
+  // Create a system session if none exists yet so the chat composer is rendered.
+  const createBtn = aiShell.getByRole('button', { name: '新建系统助手', exact: true })
+  const composer = aiShell.getByLabel('向 AI 提问')
+  await expect(createBtn.or(composer)).toBeVisible()
+  if (await createBtn.isVisible()) {
+    await createBtn.click()
+  }
+  await expect(composer).toBeVisible()
+  await composer.fill('保留的草稿内容 draft-cache-check')
+
+  const sessionsBeforeSwitch = sessionListRequests
+  const messagesBeforeSwitch = messageListRequests
+  expect(sessionsBeforeSwitch).toBeGreaterThanOrEqual(1)
+
+  // Switch away to SSH Connections and back to AI Assistant.
+  await page.getByRole('button', { name: 'SSH 连接' }).click()
+  await expect(page.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
+  await expect(aiShell).toBeHidden()
+
+  await page.getByRole('button', { name: 'AI助手' }).click()
+  await expect(aiShell).toBeVisible()
+
+  // Draft input is preserved and no duplicate session/message reload occurred.
+  await expect(composer).toHaveValue('保留的草稿内容 draft-cache-check')
+  expect(sessionListRequests).toBe(sessionsBeforeSwitch)
+  expect(messageListRequests).toBe(messagesBeforeSwitch)
+
+  // Explicit topbar refresh still refreshes the AI session list.
+  await page.getByRole('button', { name: '刷新当前页面数据' }).click()
+  await expect.poll(() => sessionListRequests).toBeGreaterThan(sessionsBeforeSwitch)
 })

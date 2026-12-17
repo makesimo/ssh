@@ -338,7 +338,7 @@ func TestTunnelAgentBuiltInSSHTokenFallbackAndPublicKeyAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := dialSSHConn(context.Background(), conn, "agent.internal:22", "any-user", ssh.Password(tok), "", nil)
+	c, err := dialSSHConn(context.Background(), conn, "agent.internal:22", "any-user", []ssh.AuthMethod{ssh.Password(tok)}, "", false, nil)
 	if err != nil {
 		t.Fatalf("使用通道令牌作为默认 SSH 密码应认证成功：%v", err)
 	}
@@ -408,7 +408,7 @@ func TestTunnelAgentBuiltInSSHTokenFallbackAndPublicKeyAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cBad, err := dialSSHConn(context.Background(), connBad, "agent.internal:22", "ops", ssh.PublicKeys(badSigner), "", nil); err == nil {
+	if cBad, err := dialSSHConn(context.Background(), connBad, "agent.internal:22", "ops", []ssh.AuthMethod{ssh.PublicKeys(badSigner)}, "", false, nil); err == nil {
 		_ = cBad.Close()
 		t.Fatal("未授权公钥应被拒绝")
 	}
@@ -417,7 +417,7 @@ func TestTunnelAgentBuiltInSSHTokenFallbackAndPublicKeyAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cGood, err := dialSSHConn(context.Background(), connGood, "agent.internal:22", "ops", ssh.PublicKeys(goodSigner), "", nil)
+	cGood, err := dialSSHConn(context.Background(), connGood, "agent.internal:22", "ops", []ssh.AuthMethod{ssh.PublicKeys(goodSigner)}, "", false, nil)
 	if err != nil {
 		t.Fatalf("授权公钥应认证成功：%v", err)
 	}

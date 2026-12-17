@@ -109,7 +109,20 @@ func (s *Store) prepareCredentials(in PutInput, old record, creating bool) ([]by
 	return aead.Seal(nonce, nonce, plaintext, credentialAAD(in.ID, in.AuthType)), nil
 }
 
-func (s *Store) targetAuth(r record) (ssh.AuthMethod, error) {
+func passwordAuthMethods(password string) []ssh.AuthMethod {
+	return []ssh.AuthMethod{
+		ssh.Password(password),
+		ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+			answers := make([]string, len(questions))
+			for i := range questions {
+				answers[i] = password
+			}
+			return answers, nil
+		}),
+	}
+}
+
+func (s *Store) targetAuth(r record) ([]ssh.AuthMethod, error) {
 	if len(r.Logins) > 0 {
 		id := r.loginID
 		if id == "" {
@@ -128,13 +141,13 @@ func (s *Store) targetAuth(r record) (ssh.AuthMethod, error) {
 				}
 				pwd = token
 			}
-			return ssh.Password(pwd), nil
+			return passwordAuthMethods(pwd), nil
 		}
 		signer, err := parseTargetKey(secret.PrivateKey, secret.Passphrase)
 		if err != nil {
 			return nil, err
 		}
-		return ssh.PublicKeys(signer), nil
+		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 	}
 
 	secret, err := s.decrypt(r)
@@ -150,7 +163,7 @@ func (s *Store) targetAuth(r record) (ssh.AuthMethod, error) {
 			}
 			secret = token
 		}
-		return ssh.Password(secret), nil
+		return passwordAuthMethods(secret), nil
 	case "private_key":
 		var credentials privateKeyCredentials
 		if err := json.Unmarshal([]byte(secret), &credentials); err != nil {
@@ -160,7 +173,7 @@ func (s *Store) targetAuth(r record) (ssh.AuthMethod, error) {
 		if err != nil {
 			return nil, err
 		}
-		return ssh.PublicKeys(signer), nil
+		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 	default:
 		return nil, fmt.Errorf("不支持的目标认证方式")
 	}

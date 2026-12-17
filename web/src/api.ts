@@ -23,6 +23,7 @@ export interface Target {
   user: string
   auth_type: 'password' | 'private_key'
   host_fingerprint: string
+  legacy_ssh?: boolean
   relay_user: string
   allowed_sources: string[]
   source_mode: string
@@ -59,7 +60,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     if (reply.status >= 400) {
       if (reply.status === 423) window.dispatchEvent(new Event('credentials-locked'))
       if (reply.status === 401 && path !== '/login') window.dispatchEvent(new Event('session-expired'))
-      throw new Error(errorMessage(reply.data))
+      throw Object.assign(new Error(errorMessage(reply.data)), { status: reply.status })
     }
     return localizeReply(reply.data) as T
   }
@@ -73,7 +74,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
   if (!response.ok) {
     if (response.status === 423) window.dispatchEvent(new Event('credentials-locked'))
     if (response.status === 401 && path !== '/login') window.dispatchEvent(new Event('session-expired'))
-    throw new Error(errorMessage(result))
+    throw Object.assign(new Error(errorMessage(result)), { status: response.status })
   }
   return localizeReply(result) as T
 }

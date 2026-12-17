@@ -43,6 +43,7 @@ async function remove(user: Account) {
   finally { busy.value = false }
 }
 watch(() => props.active, active => { if (active) void refresh() }, { immediate: true })
+defineExpose({ refresh })
 </script>
 <template>
   <section v-show="active">

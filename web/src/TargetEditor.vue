@@ -89,7 +89,7 @@ const originalTarget = ref<Target>()
 const editing = ref(false), busy = ref(false), probing = ref(false), testing = ref(false), error = ref(''), testNotice = ref('')
 const tagInput = ref(''), pickingTags = ref(false), activeLogin = ref('')
 const relaySection = ref(false), sourceSection = ref(true), fingerprintSection = ref(false), vncSection = ref(false)
-const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, os_type: 'linux' as 'linux' | 'windows', vnc_enabled: false, vnc_host: '', vnc_port: 5900, vnc_password: '', has_vnc_password: false, clear_vnc_password: false, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', sources: '', root_password_mode: 'same_as_login' as 'same_as_login' | 'custom', root_password: '', has_root_password: false })
+const form = reactive({ id: '', revision: 0, name: '', slug: '', remark: '', jump_target_id: '', tunnel_id: '', host: '', port: 22, enabled: true, os_type: 'linux' as 'linux' | 'windows', vnc_enabled: false, vnc_host: '', vnc_port: 5900, vnc_password: '', has_vnc_password: false, clear_vnc_password: false, tags: [] as string[], logins: [] as Login[], relays: [] as Relay[], default_login_id: '', host_fingerprint: '', legacy_ssh: false, sources: '', root_password_mode: 'same_as_login' as 'same_as_login' | 'custom', root_password: '', has_root_password: false })
 const rootPasswordVisible = ref(false)
 watch(activeLogin, () => {
  revealVersion++; revealingPassword.value = false
@@ -193,7 +193,7 @@ async function show(target?: Target, showRelays = false) {
   const defaultID = target?.default_login_id || logins[0]!.id
   const relays = target?.relays?.length ? target.relays.map(relay => makeRelay(defaultID, relay)) : [makeRelay(defaultID, target ? { id: 'default', username: target.relay_user, login_id: defaultID, enabled: true, expires_at: target.relay_expires_at } : undefined)]
   const resolvedOS: 'linux' | 'windows' = target?.os_type === 'windows' || target?.vnc_enabled ? 'windows' : 'linux'
-  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, os_type: resolvedOS, vnc_enabled: resolvedOS === 'windows' ? (target ? !!target.vnc_enabled : true) : false, vnc_host: target?.vnc_host || '', vnc_port: target?.vnc_port || 5900, vnc_password: '', has_vnc_password: !!target?.has_vnc_password, clear_vnc_password: false, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', sources: target ? target.allowed_sources.join('\n') : privateSources, root_password_mode: target?.root_password_mode === 'custom' ? 'custom' : 'same_as_login', root_password: '', has_root_password: !!target?.has_root_password })
+  Object.assign(form, { id: target?.id || '', revision: target?.revision || 0, name: target?.name || '', slug: target?.slug || '', remark: target?.remark || '', jump_target_id: target?.jump_target_id || '', tunnel_id: target?.tunnel_id || '', host: target?.host || '', port: target?.port || 22, enabled: target?.enabled ?? true, os_type: resolvedOS, vnc_enabled: resolvedOS === 'windows' ? (target ? !!target.vnc_enabled : true) : false, vnc_host: target?.vnc_host || '', vnc_port: target?.vnc_port || 5900, vnc_password: '', has_vnc_password: !!target?.has_vnc_password, clear_vnc_password: false, tags: [...target?.tags || []], logins, relays, default_login_id: defaultID, host_fingerprint: target?.host_fingerprint || '', legacy_ssh: !!target?.legacy_ssh, sources: target ? target.allowed_sources.join('\n') : privateSources, root_password_mode: target?.root_password_mode === 'custom' ? 'custom' : 'same_as_login', root_password: '', has_root_password: !!target?.has_root_password })
   vncSection.value = false
   activeLogin.value = logins[0]!.id
   tagInput.value = ''; pickingTags.value = false; error.value = ''; testNotice.value = ''
@@ -234,6 +234,7 @@ async function duplicate(target: Target) {
     relays,
     default_login_id: defaultID,
     host_fingerprint: '',
+    legacy_ssh: !!target.legacy_ssh,
     sources: target.allowed_sources.length ? target.allowed_sources.join('\n') : privateSources,
     root_password_mode: target.root_password_mode === 'custom' ? 'custom' : 'same_as_login',
     root_password: '',
@@ -292,9 +293,9 @@ async function importKey(event: Event, login: Login) {
 function message(e: unknown) { return e instanceof Error ? e.message : msg('text.e113c7d13e87') }
 async function probe() {
   probing.value = true; error.value = ''; testNotice.value = ''; fingerprintSection.value = true
-  const host = form.host, port = Number(form.port), jump = form.jump_target_id, tunnel = form.tunnel_id
+  const host = form.host, port = Number(form.port), jump = form.jump_target_id, tunnel = form.tunnel_id, legacySSH = form.legacy_ssh
   try {
-    const result = await api<{ fingerprint: string }>('/probe', 'POST', { host, port, jump_target_id: jump, tunnel_id: tunnel })
+    const result = await api<{ fingerprint: string }>('/probe', 'POST', { host, port, jump_target_id: jump, tunnel_id: tunnel, legacy_ssh: legacySSH })
     if (host === form.host && port === Number(form.port) && jump === form.jump_target_id && tunnel === form.tunnel_id && dialog.value?.open) form.host_fingerprint = result.fingerprint
   } catch (e) { error.value = message(e) }
   finally { probing.value = false }
@@ -328,6 +329,7 @@ async function testConnection() {
       jump_target_id: jump,
       tunnel_id: tunnel,
       host_fingerprint: form.host_fingerprint.trim(),
+      legacy_ssh: form.legacy_ssh,
       user: login.user.trim(),
       auth_type: login.auth_mode === 'shared' ? login.auth_type : login.auth_mode,
       credential_target_id: login.auth_mode === 'shared' ? login.credential_target_id : '',
@@ -366,7 +368,7 @@ async function save() {
   try {
     const result = await api<PutResult>(editing.value ? `/targets/${encodeURIComponent(form.id)}` : '/targets', editing.value ? 'PUT' : 'POST', {
       id: form.id, revision: form.revision, name: form.name, slug: form.slug, remark: form.remark, jump_target_id: form.jump_target_id, tunnel_id: form.tunnel_id, host: form.host, port: Number(form.port), enabled: form.enabled, os_type: form.os_type, vnc_enabled: form.os_type === 'windows' && form.vnc_enabled, vnc_host: form.os_type === 'windows' && form.vnc_enabled ? form.vnc_host.trim() : '', vnc_port: form.os_type === 'windows' && form.vnc_enabled ? Number(form.vnc_port || 5900) : 0, vnc_password: form.os_type === 'windows' && form.vnc_enabled ? form.vnc_password : '', clear_vnc_password: form.os_type === 'windows' && form.vnc_enabled && form.clear_vnc_password && !form.vnc_password, tags: form.tags,
-      default_login_id: form.default_login_id, host_fingerprint: form.host_fingerprint, source_mode: 'custom', allowed_sources: form.sources.split(/[\s,，]+/).filter(Boolean),
+      default_login_id: form.default_login_id, host_fingerprint: form.host_fingerprint, legacy_ssh: form.legacy_ssh, source_mode: 'custom', allowed_sources: form.sources.split(/[\s,，]+/).filter(Boolean),
       root_password_mode: form.root_password_mode,
       root_password: form.root_password_mode === 'custom' ? form.root_password : '',
       logins: form.logins.map(({ id, user, auth_mode, auth_type, credential_target_id, credential_login_id, target_password, target_private_key, target_key_passphrase }) => (
@@ -444,6 +446,12 @@ defineExpose({ show, duplicate, close })
           <section class="editor-fold" data-fingerprint>
             <div class="fingerprint-summary"><button class="fold-toggle" type="button" :aria-expanded="fingerprintSection" @click="fingerprintSection = !fingerprintSection"><span>{{ t('text.e78509a5f05a') }}</span><small :class="{ 'needs-input': !form.host_fingerprint }">{{ display(form.host_fingerprint ? t('text.fbf7fc3ed9ec') : t('text.24ae77da351a')) }}</small><ChevronIcon :direction="fingerprintSection ? 'up' : 'down'" /></button><button type="button" class="editor-link" :disabled="probing || busy || !form.host" @click="probe">{{ display(probing ? t('text.346ff60e6c7c') : t('text.b578cbb09126')) }}</button></div>
             <div v-show="fingerprintSection" class="fold-body"><label>{{ t('text.392f6d0403c2') }}<input v-model="form.host_fingerprint" placeholder="SHA256:…" /></label><p class="hint">{{ t('editor.fingerprintOptionalHint') }}</p></div>
+          </section>
+          <section v-if="form.os_type !== 'windows'" class="editor-fold" data-legacy-ssh>
+            <div class="fold-body legacy-ssh-body">
+              <label class="checkbox-label"><input v-model="form.legacy_ssh" type="checkbox" data-legacy-ssh-toggle /> {{ t('editor.legacySSHLabel') }}</label>
+              <p class="hint">{{ t('editor.legacySSHHint') }}</p>
+            </div>
           </section>
           <section v-if="form.os_type === 'windows'" class="editor-fold" data-vnc>
             <div class="fingerprint-summary">
@@ -1074,6 +1082,10 @@ defineExpose({ show, duplicate, close })
 .fold-body {
   padding: 12px;
   border-top: 1px solid var(--editor-line);
+}
+
+.legacy-ssh-body {
+  border-top: 0;
 }
 
 .fold-body .hint {

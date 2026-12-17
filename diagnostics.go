@@ -218,7 +218,7 @@ func (web *Web) runDiagnostic(ctx context.Context, j *diagnosticJob, id, selecti
 			return
 		}
 		defer release()
-		client, e := dialSSH(ctx, net.JoinHostPort(host, port), rec.RelayUser, ssh.Password(password), ssh.FingerprintSHA256(web.signer.PublicKey()))
+		client, e := dialSSH(ctx, net.JoinHostPort(host, port), rec.RelayUser, []ssh.AuthMethod{ssh.Password(password)}, ssh.FingerprintSHA256(web.signer.PublicKey()), false)
 		if e != nil {
 			j.step("relay", "failed", diagnosticCode(e), start)
 			return
@@ -227,7 +227,7 @@ func (web *Web) runDiagnostic(ctx context.Context, j *diagnosticJob, id, selecti
 		j.step("relay", "passed", "ok", start)
 	}
 }
-func diagnoseTarget(ctx context.Context, store *Store, j *diagnosticJob, rec record, auth ssh.AuthMethod) bool {
+func diagnoseTarget(ctx context.Context, store *Store, j *diagnosticJob, rec record, auth []ssh.AuthMethod) bool {
 	if rec.TunnelID != "" {
 		address := net.JoinHostPort(rec.Host, strconv.Itoa(rec.Port))
 		start := time.Now()
@@ -241,10 +241,10 @@ func diagnoseTarget(ctx context.Context, store *Store, j *diagnosticJob, rec rec
 		}
 		defer conn.Close()
 		j.step("tcp", "passed", "ok", start)
-		return diagnoseSSHConn(ctx, j, conn, address, rec.User, auth, rec.HostFingerprint)
+		return diagnoseSSHConn(ctx, j, conn, address, rec.User, auth, rec.HostFingerprint, rec.LegacySSH)
 	}
 	if rec.JumpTargetID == "" {
-		return diagnoseSSH(ctx, j, rec.Host, rec.Port, rec.User, auth, rec.HostFingerprint)
+		return diagnoseSSH(ctx, j, rec.Host, rec.Port, rec.User, auth, rec.HostFingerprint, rec.LegacySSH)
 	}
 	address := net.JoinHostPort(rec.Host, strconv.Itoa(rec.Port))
 	start := time.Now()
@@ -264,10 +264,10 @@ func diagnoseTarget(ctx context.Context, store *Store, j *diagnosticJob, rec rec
 	}
 	defer conn.Close()
 	j.step("tcp", "passed", "ok", start)
-	return diagnoseSSHConn(ctx, j, conn, address, rec.User, auth, rec.HostFingerprint)
+	return diagnoseSSHConn(ctx, j, conn, address, rec.User, auth, rec.HostFingerprint, rec.LegacySSH)
 }
 
-func diagnoseSSH(ctx context.Context, j *diagnosticJob, host string, port int, user string, auth ssh.AuthMethod, fingerprint string) bool {
+func diagnoseSSH(ctx context.Context, j *diagnosticJob, host string, port int, user string, auth []ssh.AuthMethod, fingerprint string, legacySSH bool) bool {
 	start := time.Now()
 	ips, lookupErr := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if lookupErr != nil || len(ips) == 0 {
@@ -284,17 +284,17 @@ func diagnoseSSH(ctx context.Context, j *diagnosticJob, host string, port int, u
 	}
 	defer conn.Close()
 	j.step("tcp", "passed", "ok", start)
-	return diagnoseSSHConn(ctx, j, conn, address, user, auth, fingerprint)
+	return diagnoseSSHConn(ctx, j, conn, address, user, auth, fingerprint, legacySSH)
 }
 
-func diagnoseSSHConn(ctx context.Context, j *diagnosticJob, conn net.Conn, address, user string, auth ssh.AuthMethod, fingerprint string) bool {
+func diagnoseSSHConn(ctx context.Context, j *diagnosticJob, conn net.Conn, address, user string, auth []ssh.AuthMethod, fingerprint string, legacySSH bool) bool {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	start := time.Now()
 	hostSeen := false
 	matched := false
-	config := &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+	config := &ssh.ClientConfig{User: user, Auth: auth, HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		hostSeen = true
 		j.step("ssh", "passed", "ok", start)
 		matched = fingerprint == "" || ssh.FingerprintSHA256(key) == fingerprint
@@ -305,6 +305,7 @@ func diagnoseSSHConn(ctx context.Context, j *diagnosticJob, conn net.Conn, addre
 		j.step("fingerprint", "passed", "ok", start)
 		return nil
 	}}
+	applySSHAlgorithms(config, legacySSH)
 	client, _, _, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {
 		if ctx.Err() != nil {

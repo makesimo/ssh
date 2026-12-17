@@ -71,7 +71,7 @@ func (s *Store) openTerminal(parent context.Context, id string, source net.Addr,
 			return nil, authErr
 		}
 		defer release()
-		client, err = dialSSH(ctx, endpoint.Address, r.RelayUser, ssh.Password(password), endpoint.Fingerprint)
+		client, err = dialSSH(ctx, endpoint.Address, r.RelayUser, []ssh.AuthMethod{ssh.Password(password)}, endpoint.Fingerprint, false)
 	} else {
 		client, err = s.dial(ctx, r)
 	}

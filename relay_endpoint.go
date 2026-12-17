@@ -131,11 +131,7 @@ func (web *Web) relayEntries(r *http.Request) ([]RelayEntry, error) {
 		host = web.relayHost
 	}
 	if host == "" {
-		host = r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		host = strings.Trim(host, "[]")
+		host = "127.0.0.1"
 	}
 	_, port, _ := net.SplitHostPort(web.sshAddress)
 	entries := []RelayEntry{{ID: "local", Host: host, Port: port}}

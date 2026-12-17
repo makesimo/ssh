@@ -67,7 +67,7 @@ func TestDiagnosticCancelClosesConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	job := &diagnosticJob{}
-	diagnoseSSH(ctx, job, "127.0.0.1", listener.Addr().(*net.TCPAddr).Port, "user", nil, "")
+	diagnoseSSH(ctx, job, "127.0.0.1", listener.Addr().(*net.TCPAddr).Port, "user", nil, "", false)
 	select {
 	case <-closed:
 	case <-time.After(time.Second):

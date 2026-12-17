@@ -22,6 +22,7 @@ const emit = defineEmits<{
 const sessions = ref<AISession[]>([])
 const activeSessionId = ref('')
 const loadingList = ref(false)
+const hasLoaded = ref(false)
 const creating = ref(false)
 const error = ref('')
 const sidebarOpen = ref(false)
@@ -49,6 +50,7 @@ async function loadSessions(selectFirstIfEmpty = false) {
   try {
     const res = await listAllAISessions({ scope: 'system' })
     sessions.value = res.items || []
+    hasLoaded.value = true
     if (activeSessionId.value && !sessions.value.some(s => s.id === activeSessionId.value)) {
       activeSessionId.value = sessions.value[0]?.id || ''
     } else if (selectFirstIfEmpty && !activeSessionId.value && sessions.value.length > 0) {
@@ -103,16 +105,18 @@ function handleSessionUpdated(updated: AISession) {
 }
 
 watch(() => props.active, (isActive) => {
-  if (isActive) void loadSessions(true)
+  if (isActive && !hasLoaded.value) void loadSessions(true)
 })
 
 onMounted(() => {
-  if (props.active) void loadSessions(true)
+  if (props.active && !hasLoaded.value) void loadSessions(true)
 })
+
+defineExpose({ refresh: () => loadSessions() })
 </script>
 
 <template>
-  <section v-if="active" class="ai-workspace-shell" :aria-label="t('ai.nav')">
+  <section v-show="active" class="ai-workspace-shell" :aria-label="t('ai.nav')">
     <aside v-if="sidebarOpen" class="ai-workspace-sidebar">
       <div class="ai-workspace-controls">
         <button

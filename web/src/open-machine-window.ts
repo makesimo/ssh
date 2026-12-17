@@ -6,7 +6,7 @@ export function machineWindowTitle(name: string) {
 }
 
 export function vncWindowTitle(name: string) {
-  return `VNC-${name} — SSH Gateway`
+  return `VNC-${name} — ${msg('text.267e3e1a658d')}`
 }
 
 export async function openMachineWindow(targetID: string, selection = '') {

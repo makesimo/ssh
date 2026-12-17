@@ -36,9 +36,8 @@ export function relayCommand(data: RelayAccess, host: string, port = data.ssh_po
   return `ssh -p ${shellArg(port)} ${shellArg(`${data.credential.username}@${host}`)}`
 }
 export function relayInstructions(data: RelayAccess, host: string, port = data.ssh_port) {
-  const targetHost = data.target.host.includes(':') ? `[${data.target.host}]` : data.target.host
   return [
-    msg('text.ef424ee5750f', [data.target.name, data.login.user, targetHost, data.target.port]),
+    msg('text.ef424ee5750f', [data.target.name]),
     msg('text.d3e4bc7bf99b', [relayCommand(data, host, port)]),
     msg('text.0633a7464a97', [data.credential.password]),
     msg('feature.validUntil', [relayOptions(data.target).find(r => r.id === data.credential.id)?.expires_at ? new Date(relayOptions(data.target).find(r => r.id === data.credential.id)!.expires_at!).toISOString() : msg('feature.permanent')]),

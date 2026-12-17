@@ -17,6 +17,7 @@ import (
 
 var Version = "0.1.0"
 var Repository = "" // 发布时通过 -ldflags 注入 owner/repo。
+var DefaultUpdateURL = "https://debug.test3.jxzn.online:28081/downloads/" // 默认固定更新源地址，构建时可通过 -ldflags 覆盖。
 
 var versionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)

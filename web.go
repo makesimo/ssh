@@ -47,6 +47,12 @@ type Web struct {
 	diagnostics     map[string]*diagnosticJob
 	sharedMachines  map[string]sharedMachine
 	updateClient    *updater.Client
+	distDir         string
+	pkgHashMu       sync.Mutex
+	pkgHashPath     string
+	pkgHashSize     int64
+	pkgHashModTime  time.Time
+	pkgHashValue    string
 	masterSlots     chan struct{}
 	publicOrigin      *url.URL
 	tunnelAgentsDir   string
@@ -131,6 +137,7 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("POST /api/backups", web.administrator(web.exportBackup))
 	mux.HandleFunc("GET /api/version", web.programVersion)
 	mux.HandleFunc("GET /api/update", web.protected(web.programUpdate))
+	mux.HandleFunc("GET /api/update/package", web.protected(web.desktopPackageInfo))
 	mux.HandleFunc("GET /api/relay-endpoint", web.administrator(web.relayEndpointSettings))
 	mux.HandleFunc("PUT /api/relay-endpoint", web.administrator(web.relayEndpointSettings))
 	web.mappingRoutes(mux)
@@ -211,11 +218,11 @@ func (web *Web) Handler() http.Handler {
 
 func (web *Web) downloadPackage(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) || (!strings.HasSuffix(name, ".zip") && !strings.HasSuffix(name, ".exe")) {
+	if name == "" || name != filepath.Base(name) || strings.ContainsAny(name, `/\`) || (!strings.HasSuffix(name, ".zip") && !strings.HasSuffix(name, ".exe") && !strings.HasSuffix(name, ".sha256")) {
 		http.NotFound(w, r)
 		return
 	}
-	path := filepath.Join("dist", name)
+	path := filepath.Join(web.desktopDistDir(), name)
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		http.NotFound(w, r)
@@ -561,6 +568,7 @@ func (web *Web) probe(w http.ResponseWriter, r *http.Request) {
 		Port         int    `json:"port"`
 		JumpTargetID string `json:"jump_target_id"`
 		TunnelID     string `json:"tunnel_id"`
+		LegacySSH    bool   `json:"legacy_ssh"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil || input.Host == "" || input.Port < 1 || input.Port > 65535 {
 		apiError(w, 400, "请填写有效的主机和端口")
@@ -576,7 +584,7 @@ func (web *Web) probe(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 400, "所选反连通道无效")
 		return
 	}
-	fp, err := web.store.ProbeFingerprintRoute(r.Context(), input.JumpTargetID, input.TunnelID, net.JoinHostPort(input.Host, fmt.Sprint(input.Port)))
+	fp, err := web.store.ProbeFingerprintRouteWithOptions(r.Context(), input.JumpTargetID, input.TunnelID, net.JoinHostPort(input.Host, fmt.Sprint(input.Port)), input.LegacySSH)
 	if err != nil {
 		apiError(w, 400, "读取主机指纹失败："+err.Error())
 		return

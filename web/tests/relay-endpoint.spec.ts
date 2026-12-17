@@ -129,7 +129,7 @@ test('本机与内网共用入口，复制前选择入口并使用各自地址�
       await expect(details).not.toBeVisible()
       const destination = entry === 'local' ? '10.20.30.40' : 'ssh.example.com'
       const port = entry === 'local' ? sshPort : '443'
-      await expect.poll(commandLine).toBe(`连接：ssh -p ${port} ${fixture.target.relay_user}@${destination}`)
+      await expect.poll(commandLine).toBe(`连接参数：ssh -p ${port} ${fixture.target.relay_user}@${destination}`)
     }
     const credentials = '**/api/targets/*/relays/*/credentials'
     let releaseFirst = () => {}
@@ -147,12 +147,12 @@ test('本机与内网共用入口，复制前选择入口并使用各自地址�
       const request = await first
       await channel.selectOption('external')
       await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
-      await expect.poll(commandLine).toBe(`连接：ssh -p 443 ${fixture.target.relay_user}@ssh.example.com`)
+      await expect.poll(commandLine).toBe(`连接参数：ssh -p 443 ${fixture.target.relay_user}@ssh.example.com`)
       releaseFirst()
       await (await request.response())?.finished()
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
       await expect(details).not.toBeVisible()
-      await expect.poll(commandLine).toBe(`连接：ssh -p 443 ${fixture.target.relay_user}@ssh.example.com`)
+      await expect.poll(commandLine).toBe(`连接参数：ssh -p 443 ${fixture.target.relay_user}@ssh.example.com`)
     } finally { releaseFirst() }
     // Both languages, both themes, and narrow screens keep the channel selector and direct copy usable.
     for (const language of ['zh-CN', 'en']) {
@@ -203,10 +203,13 @@ test('本机与内网共用入口，复制前选择入口并使用各自地址�
     await page.goto('/?lang=zh-CN')
     await page.setViewportSize({ width: 1440, height: 1000 })
     await expect(channel).toHaveValue('local')
-    await expect(channel.locator('option[value=external]')).toHaveAttribute('disabled', '')
-    await expect(row.getByRole('button', { name: '外网需配置中转访问', exact: true })).toBeVisible()
+    await expect(row.getByRole('button', { name: '外网需配置中转访问', exact: true })).toHaveCount(0)
+    await expect(row.locator('.relay-config-hint')).toHaveCount(0)
+    await channel.selectOption('external')
+    await expect(channel).toHaveValue('local')
+    await expect(page.locator('.copy-toast.toast-warn')).toContainText('外网需配置中转访问')
     await row.getByRole('button', { name: '复制连接信息', exact: true }).click()
-    await expect.poll(commandLine).toBe(`连接：ssh -p ${sshPort} ${fixture.target.relay_user}@127.0.0.1`)
+    await expect.poll(commandLine).toBe(`连接参数：ssh -p ${sshPort} ${fixture.target.relay_user}@127.0.0.1`)
     await expect(details).not.toBeVisible()
   } finally {
     await page.request.put('/api/relay-endpoint', { data: original })

@@ -14,7 +14,7 @@ test('v3 退出事件支持取消、重新确认和无连接退出', async ({ pa
   await page.goto('/')
   await expect.poll(() => ready).toBe(1)
   await desktopEvent(page, 'desktop:confirm-quit')
-  const dialog = page.locator('dialog').filter({ has: page.getByRole('heading', { name: '退出 SSH Gateway' }) })
+  const dialog = page.locator('dialog').filter({ has: page.getByRole('heading', { name: '退出 SSH网关' }) })
   await expect(dialog).toBeVisible()
   await desktopEvent(page, 'desktop:confirm-quit')
   await expect(page.locator('dialog[open]')).toHaveCount(1)

@@ -1,9 +1,13 @@
 package gateway
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -46,5 +50,51 @@ func TestWebProgramVersionAndUpdate(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("未复用更新缓存：%d", calls)
+	}
+}
+
+func TestWebDesktopPackageInfo(t *testing.T) {
+	f := newWebFixture(t)
+	if got := f.request(t, "GET", "/api/update/package", nil, nil).StatusCode; got != 401 {
+		t.Fatalf("未登录不应读取安装包信息：%d", got)
+	}
+	f.web.distDir = t.TempDir()
+	f.login(t)
+
+	resp := f.request(t, "GET", "/api/update/package", nil, nil)
+	var info DesktopPackageInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 || info.Available || info.Filename != DefaultDesktopWindowsZip || info.PackageType != "zip" || !strings.HasSuffix(info.DownloadURL, "/downloads/"+DefaultDesktopWindowsZip) {
+		t.Fatalf("缺失安装包时响应异常：%+v", info)
+	}
+
+	exePayload := append([]byte("MZ"), []byte("test-desktop-binary-payload")...)
+	if err := os.WriteFile(filepath.Join(f.web.distDir, DefaultDesktopWindowsExe), exePayload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	exeSum := sha256.Sum256(exePayload)
+	resp = f.request(t, "GET", "/api/update/package", nil, nil)
+	info = DesktopPackageInfo{}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 || !info.Available || info.Filename != DefaultDesktopWindowsExe || info.PackageType != "exe" || info.Size != int64(len(exePayload)) || info.SHA256 != hex.EncodeToString(exeSum[:]) {
+		t.Fatalf("仅存在 EXE 时回退响应异常：%+v", info)
+	}
+
+	zipPayload := append([]byte("PK\x03\x04"), []byte("test-desktop-zip-payload")...)
+	if err := os.WriteFile(filepath.Join(f.web.distDir, DefaultDesktopWindowsZip), zipPayload, 0644); err != nil {
+		t.Fatal(err)
+	}
+	zipSum := sha256.Sum256(zipPayload)
+	resp = f.request(t, "GET", "/api/update/package", nil, nil)
+	info = DesktopPackageInfo{}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 || !info.Available || info.Filename != DefaultDesktopWindowsZip || info.PackageType != "zip" || info.Size != int64(len(zipPayload)) || info.SHA256 != hex.EncodeToString(zipSum[:]) {
+		t.Fatalf("ZIP 安装包优先元数据异常：%+v", info)
 	}
 }

@@ -7,5 +7,7 @@ export {
 };
 
 export type {
+    DesktopUpdateConfig,
+    DesktopUpdateProbe,
     RememberedLogin
 } from "./models.js";

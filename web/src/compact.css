@@ -51,6 +51,12 @@
   gap: 4px;
 }
 
+#app .topbar .topbar-refresh-button {
+  min-height: 28px;
+  padding: 4px 11px;
+  font-size: 12.5px;
+}
+
 #app .avatar {
   width: 26px;
   height: 26px;

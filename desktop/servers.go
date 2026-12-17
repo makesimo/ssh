@@ -13,11 +13,13 @@ import (
 const maxRecentServers = 12
 
 type serverPreference struct {
-	Mode        string                      `json:"mode"`
-	ServerURL   string                      `json:"server_url,omitempty"`
-	ServerLabel string                      `json:"server_label,omitempty"`
-	InsecureTLS bool                        `json:"insecure_tls,omitempty"`
-	Recent      []gateway.RemoteServerEntry `json:"recent,omitempty"`
+	Mode             string                      `json:"mode"`
+	ServerURL        string                      `json:"server_url,omitempty"`
+	ServerLabel      string                      `json:"server_label,omitempty"`
+	InsecureTLS      bool                        `json:"insecure_tls,omitempty"`
+	UpdateURL        string                      `json:"update_url,omitempty"`
+	LastUpdateSHA256 string                      `json:"last_update_sha256,omitempty"`
+	Recent           []gateway.RemoteServerEntry `json:"recent,omitempty"`
 }
 
 func serverPreferencePath() string {
@@ -71,6 +73,8 @@ func readServerPreference(path string) serverPreference {
 			break
 		}
 	}
+	parsed.UpdateURL = strings.TrimSpace(parsed.UpdateURL)
+	parsed.LastUpdateSHA256 = strings.TrimSpace(parsed.LastUpdateSHA256)
 	parsed.Recent = cleaned
 	return parsed
 }
@@ -123,6 +127,8 @@ func (a *App) loadServerPreference() {
 	a.serverURL = pref.ServerURL
 	a.serverLabel = pref.ServerLabel
 	a.insecureTLS = pref.InsecureTLS
+	a.updateURL = pref.UpdateURL
+	a.lastUpdateSHA256 = pref.LastUpdateSHA256
 	a.recentServers = pref.Recent
 	a.mu.Unlock()
 	if pref.Mode == "remote" && pref.ServerURL != "" {
@@ -149,11 +155,13 @@ func (a *App) serverPrefFile() string {
 
 func (a *App) persistServerPreferenceLocked() {
 	pref := serverPreference{
-		Mode:        a.mode,
-		ServerURL:   a.serverURL,
-		ServerLabel: a.serverLabel,
-		InsecureTLS: a.insecureTLS,
-		Recent:      append([]gateway.RemoteServerEntry(nil), a.recentServers...),
+		Mode:             a.mode,
+		ServerURL:        a.serverURL,
+		ServerLabel:      a.serverLabel,
+		InsecureTLS:      a.insecureTLS,
+		UpdateURL:        a.updateURL,
+		LastUpdateSHA256: a.lastUpdateSHA256,
+		Recent:           append([]gateway.RemoteServerEntry(nil), a.recentServers...),
 	}
 	_ = writeServerPreference(a.serverPrefFile(), pref)
 }
