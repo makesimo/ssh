@@ -875,7 +875,7 @@ label {
   padding: 5px 12px;
   min-height: 30px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--accent-border);
+  border: 1px solid transparent;
   background: var(--accent-soft);
   color: var(--accent-text);
   font-size: 12.5px;
@@ -883,18 +883,16 @@ label {
   line-height: 1.2;
   white-space: nowrap;
   flex-shrink: 0;
-  box-shadow: var(--shadow-xs);
+  box-shadow: none;
   transition: background var(--duration-fast) var(--ease),
-    border-color var(--duration-fast) var(--ease),
-    color var(--duration-fast) var(--ease),
-    box-shadow var(--duration-fast) var(--ease);
+    color var(--duration-fast) var(--ease);
 }
 
 .topbar-refresh-button:hover:not(:disabled) {
   background: var(--accent-soft-hover);
-  border-color: var(--accent);
+  border-color: transparent;
   color: var(--accent-text);
-  box-shadow: 0 0 0 2px var(--accent-ring);
+  box-shadow: none;
 }
 
 .topbar-refresh-button:focus-visible {
