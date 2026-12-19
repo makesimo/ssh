@@ -23,6 +23,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   send: [text: string]
   fillTerminal: [command: string]
+  openTerminal: [targetId: string]
 }>()
 
 const showSource = ref(false)
@@ -134,6 +135,9 @@ async function runActions(actions: readonly Action[]) {
         break
       case 'fillTerminal':
         triggerFillTerminal(action.command)
+        break
+      case 'openTerminal':
+        emit('openTerminal', action.targetId)
         break
       case 'copy':
         await copyText(action.text)

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { msg, t, display } from './i18n'
+import { confirmAction } from './confirm'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import type { Target } from './api'
 import { errorText, machineAPI, MachineError } from './machine-api'
@@ -13,7 +14,7 @@ let controller: AbortController | undefined
 
 async function read() {
   if (!target.value || busy.value) return
-  if (dirty.value && !window.confirm(display(msg('text.9d46f70819ef')))) return
+  if (dirty.value && !(await confirmAction(display(msg('text.9d46f70819ef')), { danger: true }))) return
   busy.value = true; error.value = ''; notice.value = ''
   controller = new AbortController()
   try {
@@ -40,9 +41,9 @@ async function save() {
       : errorText(e)
   } finally { busy.value = false }
 }
-function close() {
+async function close() {
   if (busy.value) return
-  if (dirty.value && !window.confirm(display(msg('text.46a78c4e0039')))) return
+  if (dirty.value && !(await confirmAction(display(msg('text.46a78c4e0039')), { danger: true }))) return
   dialog.value?.close()
 }
 onBeforeUnmount(() => controller?.abort())

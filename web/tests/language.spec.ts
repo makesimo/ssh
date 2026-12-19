@@ -97,7 +97,7 @@ test('登录页和主界面右上角入口适配浅深主题与窄屏', async ({
   }
   await page.setViewportSize({ width: 1440, height: 1000 })
   await login(page)
-  await expect(page.getByLabel('Active connections', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'SSH connections', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Expand menu', exact: true }).click()
   await expect(page.getByRole('button', { name: /^Current version / })).toBeVisible()
   for (const theme of ['light', 'dark']) {
@@ -130,6 +130,9 @@ test('独立机器页切换保留终端、笔记草稿与原始输出', async ({
   await terminal.locator('.xterm-helper-textarea').press('Enter')
   await expect.poll(() => terminal.locator('.xterm-screen').innerText()).toContain('locale-session-alive')
   await page.evaluate(() => { (window as any).languageSentinel = 42 })
+  await machine.getByRole('tab', { name: /Notes/ }).click()
+  const editBtn = machine.locator('.preview-mode-btn[aria-pressed="true"]')
+  if (await editBtn.isVisible()) await editBtn.click()
   const editor = machine.locator('.monaco-editor textarea').first()
   await expect(editor).toBeVisible()
   await editor.focus()

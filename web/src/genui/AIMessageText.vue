@@ -15,6 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   send: [text: string]
   fillTerminal: [command: string]
+  openTerminal: [targetId: string]
 }>()
 
 const segments = computed(() => segmentMessage(props.text))
@@ -42,6 +43,7 @@ const hasUI = computed(() => segments.value.some(s => s.kind === 'ui'))
         :disabled="disabled"
         @send="emit('send', $event)"
         @fill-terminal="emit('fillTerminal', $event)"
+        @open-terminal="emit('openTerminal', $event)"
       />
     </template>
   </div>

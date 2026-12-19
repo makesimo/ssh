@@ -452,7 +452,7 @@ function showTerminalNotice(message: string) {
 defineExpose({ leave })
 </script>
 <template>
-  <MappingWorkspace v-if="canManage" ref="mappings" :targets="[target]" :theme="theme" />
+  <MappingWorkspace v-if="canManage" ref="mappings" :targets="[target]" />
   <TunnelQuickManageDialog v-if="canManage && target.tunnel_id" ref="tunnelManage" :theme="theme" />
   <main class="machine-page" :data-theme="theme" :aria-label="t('text.791ca16886db')">
     <header class="machine-header">

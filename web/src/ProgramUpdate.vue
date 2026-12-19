@@ -420,7 +420,7 @@ onBeforeUnmount(() => {
   position: fixed;
   left: 16px;
   bottom: 12px;
-  z-index: 500;
+  z-index: var(--z-status);
   display: flex;
   gap: 8px;
   flex-wrap: wrap;

@@ -73,12 +73,12 @@ test('Invalid saved layout and unavailable storage do not prevent resizing', asy
   await expect(divider).toHaveAttribute('aria-valuenow', '5')
 })
 
-test('Right drawer width, tab, and open state are cached per machine with 400px default', async ({ page }) => {
+test('Right drawer width, tab, and open state are cached per machine with half-width default', async ({ page }) => {
   const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
   await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
 
   // Create a second target to verify per-machine isolation.
-  const peer = { ...fixture.mapping_target, id: 'layout-peer-target', name: 'layout-peer-target' }
+  const peer = { ...fixture.target, id: 'layout-peer-target', name: 'layout-peer-target', slug: 'layout-peer-target', relay_user: 'layout-peer-relay' }
   const createRes = await page.request.post('/api/targets', { data: peer })
   expect(createRes.ok(), await createRes.text()).toBe(true)
 
@@ -86,8 +86,9 @@ test('Right drawer width, tab, and open state are cached per machine with 400px 
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(`/?lang=en&window=1&machine=${encodeURIComponent(fixture.target.id)}`)
     const handleA = page.getByRole('separator', { name: 'Resize AI panel width', exact: true })
-    await expect(handleA).toHaveAttribute('aria-valuenow', '400')
+    await expect(handleA).toHaveAttribute('aria-valuenow', '720')
     await expect(handleA).toHaveAttribute('aria-valuemax', '960')
+    await expect(page.locator('.machine-ai-panel')).toBeVisible()
     const themeBtn = page.getByRole('button', { name: 'Switch theme', exact: true })
     await expect(themeBtn).toContainText('Dark')
     await themeBtn.click()
@@ -95,34 +96,35 @@ test('Right drawer width, tab, and open state are cached per machine with 400px 
     await themeBtn.click()
     await expect(themeBtn).toContainText('Dark')
 
-    // Resize Machine A right drawer wider and switch to AI tab.
-    await page.locator('.ai-toggle-button').click()
-    await expect(page.locator('.machine-ai-panel')).toBeVisible()
+    // Resize Machine A right drawer wider and switch to Info tab.
+    await page.locator('.machine-right-drawer [role="tab"]').nth(1).click()
+    await expect(page.locator('.machine-ai-panel')).not.toBeVisible()
     await handleA.focus()
     await page.keyboard.press('ArrowLeft')
     await page.keyboard.press('ArrowLeft')
-    await expect(handleA).toHaveAttribute('aria-valuenow', '440')
+    await expect(handleA).toHaveAttribute('aria-valuenow', '760')
 
-    // Reload Machine A -> restores 440px and AI tab.
+    // Reload Machine A -> restores 760px and Info tab.
     page.on('dialog', dialog => dialog.accept())
     await page.reload()
-    await expect(handleA).toHaveAttribute('aria-valuenow', '440')
-    await expect(page.locator('.machine-ai-panel')).toBeVisible()
-
-    // Open Machine B -> keeps its own default 400px and Info tab (does not inherit Machine A's 440px / AI tab).
-    await page.goto(`/?lang=en&window=1&machine=${encodeURIComponent(peer.id)}`)
-    const handleB = page.getByRole('separator', { name: 'Resize AI panel width', exact: true })
-    await expect(handleB).toHaveAttribute('aria-valuenow', '400')
+    await expect(handleA).toHaveAttribute('aria-valuenow', '760')
     await expect(page.locator('.machine-ai-panel')).not.toBeVisible()
 
-    // Adjust Machine B to 360px and verify Machine A still retains 440px & open AI tab.
-    await handleB.press('ArrowRight')
-    await handleB.press('ArrowRight')
-    await expect(handleB).toHaveAttribute('aria-valuenow', '360')
+    // Open Machine B -> keeps its own default 720px and AI tab (does not inherit Machine A's 760px / Info tab).
+    await page.goto(`/?lang=en&window=1&machine=${encodeURIComponent(peer.id)}`)
+    const handleB = page.getByRole('separator', { name: 'Resize AI panel width', exact: true })
+    await expect(handleB).toHaveAttribute('aria-valuenow', '720')
+    await expect(page.locator('.machine-ai-panel')).toBeVisible()
+
+    // Adjust Machine B to 680px and verify Machine A still retains 760px & Info tab.
+    await handleB.focus()
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('ArrowRight')
+    await expect(handleB).toHaveAttribute('aria-valuenow', '680')
 
     await page.goto(`/?lang=en&window=1&machine=${encodeURIComponent(fixture.target.id)}`)
-    await expect(page.getByRole('separator', { name: 'Resize AI panel width', exact: true })).toHaveAttribute('aria-valuenow', '440')
-    await expect(page.locator('.machine-ai-panel')).toBeVisible()
+    await expect(page.getByRole('separator', { name: 'Resize AI panel width', exact: true })).toHaveAttribute('aria-valuenow', '760')
+    await expect(page.locator('.machine-ai-panel')).not.toBeVisible()
   } finally {
     await page.request.delete(`/api/targets/${encodeURIComponent(peer.id)}`, { data: {} })
   }

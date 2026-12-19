@@ -58,6 +58,7 @@ export interface Binding {
 export type Action =
   | { readonly kind: "action"; readonly type: "send"; readonly text: string }
   | { readonly kind: "action"; readonly type: "fillTerminal"; readonly command: string }
+  | { readonly kind: "action"; readonly type: "openTerminal"; readonly targetId: string }
   | {
       readonly kind: "action";
       readonly type: "set";

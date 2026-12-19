@@ -244,6 +244,10 @@ CREATE TABLE IF NOT EXISTS events (
 		db.Close()
 		return nil, err
 	}
+	if err := s.migrateAPIKeys(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if aead != nil {
 		if err := s.migrateRelayPasswords(aead); err != nil {
 			db.Close()

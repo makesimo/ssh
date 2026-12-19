@@ -150,6 +150,7 @@ func (web *Web) Handler() http.Handler {
 	mux.HandleFunc("GET /api/targets/summary", web.protected(web.targetSummary))
 	mux.HandleFunc("GET /api/targets/{id}", web.machineProtected(web.targetDetail))
 	web.shortcutRoutes(mux)
+	web.apiKeyRoutes(mux)
 	web.aiRoutes(mux)
 	mux.HandleFunc("GET /api/targets", web.protected(web.targetPage))
 	mux.HandleFunc("POST /api/targets", web.administrator(web.put))
@@ -482,7 +483,7 @@ func (web *Web) me(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "读取中转访问设置失败")
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"id": id, "username": username, "is_admin": id == "", "source_ip": sourceIP(r), "ssh_port": port, "host_fingerprint": ssh.FingerprintSHA256(web.signer.PublicKey()), "relay_entries": entries})
+	jsonResponse(w, 200, map[string]any{"id": id, "username": username, "is_admin": id == "", "has_api_keys": id == "" || web.store.accountHasAnyAPIKeys(r.Context(), id), "source_ip": sourceIP(r), "ssh_port": port, "host_fingerprint": ssh.FingerprintSHA256(web.signer.PublicKey()), "relay_entries": entries})
 }
 
 func (web *Web) put(w http.ResponseWriter, r *http.Request) {

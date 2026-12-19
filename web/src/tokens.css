@@ -76,6 +76,27 @@
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --duration-fast: 140ms;
   --duration-normal: 200ms;
+
+  /* Type scale. Prefer these steps for new styles; half-pixel sizes remain only where layouts are tuned. */
+  --font-size-2xs: 10px;
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-md: 13px;
+  --font-size-base: 14px;
+  --font-size-lg: 16px;
+  --font-size-xl: 18px;
+  --font-size-2xl: 20px;
+  --font-size-3xl: 24px;
+
+  /* Global stacking layers (component-local stacking stays numeric). */
+  --z-sidebar: 15;
+  --z-floating: 20;
+  --z-page: 40;
+  --z-menu: 60;
+  --z-context-menu: 70;
+  --z-titlebar: 100;
+  --z-status: 500;
+  --z-toast: 1000;
 }
 
 :root[data-theme='dark'] {

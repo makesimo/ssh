@@ -21,7 +21,7 @@
 .window-controls-overlay #app-window-titlebar {
   display: block;
   position: fixed;
-  z-index: 100;
+  z-index: var(--z-titlebar);
   inset: 0 0 auto;
   height: var(--app-titlebar-space);
   background: var(--accent, #3b5bfd);

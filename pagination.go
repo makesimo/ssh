@@ -242,15 +242,18 @@ func (web *Web) accountPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sqlPage(w, r, web.store, p, "FROM users u", `u.id,u.username,u.enabled,(SELECT json_group_array(target_id) FROM user_targets WHERE user_id=u.id),(SELECT json_group_array(tag) FROM user_tags WHERE user_id=u.id)`, "u.username,u.id", nil, func(rows *sql.Rows) (Account, error) {
+	sqlPage(w, r, web.store, p, "FROM users u", `u.id,u.username,u.enabled,(SELECT json_group_array(target_id) FROM user_targets WHERE user_id=u.id),(SELECT json_group_array(tag) FROM user_tags WHERE user_id=u.id),(SELECT json_group_array(key_id) FROM user_api_keys WHERE user_id=u.id)`, "u.username,u.id", nil, func(rows *sql.Rows) (Account, error) {
 		var item Account
-		var targets, tags string
-		err := rows.Scan(&item.ID, &item.Username, &item.Enabled, &targets, &tags)
+		var targets, tags, apiKeys string
+		err := rows.Scan(&item.ID, &item.Username, &item.Enabled, &targets, &tags, &apiKeys)
 		if err == nil {
 			err = json.Unmarshal([]byte(targets), &item.TargetIDs)
 		}
 		if err == nil {
 			err = json.Unmarshal([]byte(tags), &item.Tags)
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(apiKeys), &item.APIKeyIDs)
 		}
 		return item, err
 	})

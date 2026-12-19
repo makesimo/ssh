@@ -57,11 +57,12 @@ test('映射总览、四种真实转发、冲突、修改、单机同步及删�
   const first = rows.filter({ hasText: '本地回环验收' }); await first.getByRole('button', { name: '停止', exact: true }).click(); await expect(first).toContainText('已停止'); await expect(first.getByRole('button', { name: '打开', exact: true })).toBeDisabled()
   await overview.getByRole('button', { name: '新增映射' }).click(); await drawer.getByLabel('所属服务器').selectOption(fixture.mapping_target.id); await drawer.getByLabel('名称', { exact: true }).fill('端口冲突'); await drawer.getByLabel('本地映射端口', { exact: true }).fill(String(firstPort)); await drawer.getByRole('button', { name: '仅保存', exact: true }).click(); await expect(drawer.getByRole('alert')).toContainText('端口已被其他规则使用'); await drawer.getByRole('button', { name: '取消', exact: true }).click()
   await first.getByRole('button', { name: '编辑', exact: true }).click(); await drawer.getByLabel('名称', { exact: true }).fill('修改后的映射'); await drawer.getByLabel('访问范围', { exact: true }).selectOption('shared'); await drawer.getByRole('button', { name: '仅保存', exact: true }).click(); await expect(drawer).toContainText('修改后的映射'); await drawer.getByRole('button', { name: '关闭端口映射', exact: true }).click(); await expect(rows.filter({ hasText: '修改后的映射' })).toContainText('允许其他机器访问')
-  await page.locator('.nav-item').filter({ hasText: 'SSH 连接' }).click(); await page.getByRole('row').filter({ hasText: '转发验收服务器' }).getByRole('button', { name: /映射/ }).click(); await expect(drawer.locator('.mapping-rule')).toHaveCount(4); await expect(drawer.getByRole('link', { name: '打开' })).toHaveCount(2); await expect(drawer.getByRole('button', { name: '打开', exact: true })).toHaveCount(2)
+  await overview.locator('tbody tr').filter({ hasText: '转发验收服务器' }).first().locator('button.mapping-link').click(); await expect(drawer.locator('.mapping-rule')).toHaveCount(4); await expect(drawer.getByRole('link', { name: '打开' })).toHaveCount(2); await expect(drawer.getByRole('button', { name: '打开', exact: true })).toHaveCount(2)
   await drawer.getByRole('button', { name: '新增映射' }).click(); await drawer.locator('input[type=radio][value=reverse]').check(); await drawer.getByLabel('访问范围', { exact: true }).selectOption('shared'); await page.screenshot({ path: test.info().outputPath('mapping-reverse.png'), fullPage: true }); await drawer.getByRole('button', { name: '取消', exact: true }).click()
-  for (let i = 0; i < 4; i++) await drawer.getByRole('button', { name: '删除', exact: true }).first().click()
+  const confirmDialog = page.getByRole('dialog', { name: '确认操作' }); for (let i = 0; i < 4; i++) { await drawer.getByRole('button', { name: '删除', exact: true }).first().click(); await expect(confirmDialog).toContainText('该映射的现有连接将断开'); await confirmDialog.getByRole('button', { name: '确认', exact: true }).click(); await expect(confirmDialog).not.toBeVisible() }
   await expect(drawer.locator('.mapping-rule')).toHaveCount(0); await drawer.getByRole('button', { name: '关闭端口映射', exact: true }).click(); expect((await page.request.delete(`/api/targets/${fixture.mapping_target.id}`, { data: {} })).ok()).toBeTruthy()
   // 机器工作页使用同一套映射配置，窄屏弹窗可操作。
+  await page.locator('.nav-item').filter({ hasText: 'SSH 连接' }).click()
   const targetRow = page.getByRole('row').filter({ hasText: fixture.target.name }).first()
   const popupPromise = page.waitForEvent('popup')
   await targetRow.getByRole('button', { name: '终端' }).click()
@@ -196,8 +197,24 @@ test('快捷映射只需指定一个端口即可在弹窗和总览中同端口�
   const createdPorts: number[] = []
   try {
     await page.reload()
-    // 1. 从单机弹窗发起快捷映射（同端口回环 + 校验 + 端口冲突 + 窄屏布局）
-    await page.getByRole('row').filter({ hasText: '转发验收服务器' }).getByRole('button', { name: /映射/ }).click()
+    // 1. 在端口映射总览通过快捷映射建立共享范围同端口转发
+    await page.locator('.nav-item').filter({ hasText: '端口映射' }).click()
+    const overview = page.getByRole('region', { name: '端口映射总览' })
+    const port2 = await unusedPort()
+    createdPorts.push(port2)
+    await overview.getByLabel('快捷映射服务器').selectOption(fixture.mapping_target.id)
+    await overview.getByLabel('快捷映射端口').fill(String(port2))
+    await overview.getByLabel('快捷映射访问范围').selectOption('shared')
+    await overview.getByRole('button', { name: '立即映射', exact: true }).click()
+    const row2 = overview.locator('tbody tr').filter({ hasText: `端口 ${port2}` })
+    await expect(row2).toContainText('运行中')
+    await expect(row2).toContainText(`127.0.0.1:${port2}`)
+    await expect(row2).toContainText(`0.0.0.0:${port2}`)
+    await expect(row2).toContainText('允许其他机器访问')
+
+    // 2. 从单机弹窗发起快捷映射（同端口回环 + 校验 + 端口冲突 + 窄屏布局）
+    await overview.getByLabel('快捷映射访问范围').selectOption('loopback')
+    await row2.locator('button.mapping-link').click()
     const drawer = page.getByRole('dialog', { name: '端口映射配置' })
     await expect(drawer).toBeVisible()
     const drawerPort = drawer.getByLabel('快捷映射端口')
@@ -223,21 +240,6 @@ test('快捷映射只需指定一个端口即可在弹窗和总览中同端口�
     expect(await drawer.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy()
     await page.setViewportSize({ width: 1280, height: 800 })
     await drawer.getByRole('button', { name: '关闭端口映射', exact: true }).click()
-
-    // 2. 在端口映射总览通过快捷映射建立共享范围同端口转发
-    await page.locator('.nav-item').filter({ hasText: '端口映射' }).click()
-    const overview = page.getByRole('region', { name: '端口映射总览' })
-    const port2 = await unusedPort()
-    createdPorts.push(port2)
-    await overview.getByLabel('快捷映射服务器').selectOption(fixture.mapping_target.id)
-    await overview.getByLabel('快捷映射端口').fill(String(port2))
-    await overview.getByLabel('快捷映射访问范围').selectOption('shared')
-    await overview.getByRole('button', { name: '立即映射', exact: true }).click()
-    const row2 = overview.locator('tbody tr').filter({ hasText: `端口 ${port2}` })
-    await expect(row2).toContainText('运行中')
-    await expect(row2).toContainText(`127.0.0.1:${port2}`)
-    await expect(row2).toContainText(`0.0.0.0:${port2}`)
-    await expect(row2).toContainText('允许其他机器访问')
     expect(errors).toEqual([])
   } finally {
     const res = await page.request.get(`/api/mappings?target_id=${fixture.mapping_target.id}&page_size=50`)

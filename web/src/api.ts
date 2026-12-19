@@ -49,10 +49,10 @@ export interface Event {
   message: string
 }
 
-export interface Account { id: string; username: string; enabled: boolean; target_ids: string[]; tags: string[] }
+export interface Account { id: string; username: string; enabled: boolean; target_ids: string[]; tags: string[]; api_key_ids?: string[] }
 
 export interface RelayEntry { id: 'local' | 'external'; host: string; port: string }
-export interface Me { id: string; username: string; is_admin: boolean; source_ip: string; ssh_port: string; host_fingerprint: string; relay_entries?: RelayEntry[] }
+export interface Me { id: string; username: string; is_admin: boolean; has_api_keys?: boolean; source_ip: string; ssh_port: string; host_fingerprint: string; relay_entries?: RelayEntry[] }
 
 export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   if (native) {

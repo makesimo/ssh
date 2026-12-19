@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { msg, t, display } from './i18n'
 import {
   createUnifiedAISession,
@@ -13,11 +13,57 @@ import './machine.css'
 const props = defineProps<{
   active: boolean
   canManage: boolean
+  floating?: boolean
+  mobile?: boolean
 }>()
 
 const emit = defineEmits<{
   systemChanged: []
+  minimize: []
+  openFullPage: []
+  openDesktop: []
 }>()
+
+const FLOATING_SIZE_STORAGE_KEY = 'ssh-gateway:ai-floating-size'
+const FLOATING_DEFAULT_WIDTH = 420
+const FLOATING_DEFAULT_HEIGHT = 560
+const FLOATING_MIN_WIDTH = 340
+const FLOATING_MIN_HEIGHT = 360
+const FLOATING_VIEWPORT_MARGIN = 24
+
+function clampFloatingSize(width: number, height: number) {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  const maxW = Math.max(FLOATING_MIN_WIDTH, vw - FLOATING_VIEWPORT_MARGIN)
+  const maxH = Math.max(FLOATING_MIN_HEIGHT, vh - FLOATING_VIEWPORT_MARGIN)
+  const minW = Math.min(FLOATING_MIN_WIDTH, maxW)
+  const minH = Math.min(FLOATING_MIN_HEIGHT, maxH)
+  return {
+    width: Math.round(Math.max(minW, Math.min(maxW, width))),
+    height: Math.round(Math.max(minH, Math.min(maxH, height))),
+  }
+}
+
+function loadFloatingSize() {
+  try {
+    const raw = localStorage.getItem(FLOATING_SIZE_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { width?: unknown; height?: unknown }
+      const w = Number(parsed?.width)
+      const h = Number(parsed?.height)
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+        return clampFloatingSize(w, h)
+      }
+    }
+  } catch {}
+  return clampFloatingSize(FLOATING_DEFAULT_WIDTH, FLOATING_DEFAULT_HEIGHT)
+}
+
+function saveFloatingSize(size: { width: number; height: number }) {
+  try {
+    localStorage.setItem(FLOATING_SIZE_STORAGE_KEY, JSON.stringify(size))
+  } catch {}
+}
 
 const sessions = ref<AISession[]>([])
 const activeSessionId = ref('')
@@ -25,7 +71,75 @@ const loadingList = ref(false)
 const hasLoaded = ref(false)
 const creating = ref(false)
 const error = ref('')
-const sidebarOpen = ref(false)
+const pageSidebarOpen = ref(true)
+const floatingSidebarOpen = ref(false)
+const mobileSidebarOpen = ref(false)
+const floatingSize = ref(loadFloatingSize())
+const resizing = ref(false)
+
+const sidebarOpen = computed({
+  get: () => (props.floating ? floatingSidebarOpen.value : props.mobile ? mobileSidebarOpen.value : pageSidebarOpen.value),
+  set: (next: boolean) => {
+    if (props.floating) floatingSidebarOpen.value = next
+    else if (props.mobile) mobileSidebarOpen.value = next
+    else pageSidebarOpen.value = next
+  },
+})
+
+const isOverlaySidebar = computed(() => (!!props.floating && floatingSize.value.width < 640) || !!props.mobile)
+
+const shellStyle = computed(() => {
+  if (!props.floating) return undefined
+  return {
+    width: `${floatingSize.value.width}px`,
+    height: `${floatingSize.value.height}px`,
+  }
+})
+
+type ResizeEdge = 'w' | 'n' | 'nw'
+let stopResizeDrag: (() => void) | undefined
+
+function startResize(edge: ResizeEdge, event: PointerEvent) {
+  if (!props.floating || event.button !== 0) return
+  event.preventDefault()
+  const handle = event.currentTarget as HTMLElement
+  try {
+    handle.setPointerCapture?.(event.pointerId)
+  } catch {}
+  const startX = event.clientX
+  const startY = event.clientY
+  const startW = floatingSize.value.width
+  const startH = floatingSize.value.height
+  resizing.value = true
+
+  const onMove = (next: PointerEvent) => {
+    const dx = startX - next.clientX
+    const dy = startY - next.clientY
+    const nextW = edge === 'n' ? startW : startW + dx
+    const nextH = edge === 'w' ? startH : startH + dy
+    const clamped = clampFloatingSize(nextW, nextH)
+    floatingSize.value = clamped
+    saveFloatingSize(clamped)
+  }
+
+  const cleanup = () => {
+    resizing.value = false
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', cleanup)
+    window.removeEventListener('pointercancel', cleanup)
+    stopResizeDrag = undefined
+  }
+
+  stopResizeDrag?.()
+  stopResizeDrag = cleanup
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', cleanup, { once: true })
+  window.addEventListener('pointercancel', cleanup, { once: true })
+}
+
+function onViewportResize() {
+  floatingSize.value = clampFloatingSize(floatingSize.value.width, floatingSize.value.height)
+}
 
 const activeSession = computed(() => sessions.value.find(s => s.id === activeSessionId.value) || null)
 
@@ -75,11 +189,17 @@ async function createSystemSession() {
     })
     sessions.value = [created, ...sessions.value.filter(s => s.id !== created.id)]
     activeSessionId.value = created.id
+    if (isOverlaySidebar.value) sidebarOpen.value = false
   } catch (e) {
     error.value = e instanceof Error ? e.message : msg('ai.saveFailed')
   } finally {
     creating.value = false
   }
+}
+
+function selectSession(id: string) {
+  activeSessionId.value = id
+  if (isOverlaySidebar.value) sidebarOpen.value = false
 }
 
 async function removeSession(event: MouseEvent, id: string) {
@@ -109,15 +229,69 @@ watch(() => props.active, (isActive) => {
 })
 
 onMounted(() => {
+  window.addEventListener('resize', onViewportResize)
   if (props.active && !hasLoaded.value) void loadSessions(true)
+})
+
+onBeforeUnmount(() => {
+  stopResizeDrag?.()
+  window.removeEventListener('resize', onViewportResize)
 })
 
 defineExpose({ refresh: () => loadSessions() })
 </script>
 
 <template>
-  <section v-show="active" class="ai-workspace-shell" :aria-label="t('ai.nav')">
-    <aside v-if="sidebarOpen" class="ai-workspace-sidebar">
+  <section
+    v-show="active"
+    class="ai-workspace-shell"
+    :class="{
+      'is-floating': floating,
+      'is-mobile': mobile && !floating,
+      'is-resizing': resizing,
+      'has-overlay-sidebar': isOverlaySidebar,
+    }"
+    :style="shellStyle"
+    :aria-label="t('ai.nav')"
+  >
+    <template v-if="floating">
+      <div
+        class="ai-resize-handle ai-resize-handle-n"
+        :title="t('ai.floatingResize')"
+        aria-hidden="true"
+        @pointerdown="startResize('n', $event)"
+      />
+      <div
+        class="ai-resize-handle ai-resize-handle-w"
+        :title="t('ai.floatingResize')"
+        aria-hidden="true"
+        @pointerdown="startResize('w', $event)"
+      />
+      <div
+        class="ai-resize-handle ai-resize-handle-nw"
+        :title="t('ai.floatingResize')"
+        aria-hidden="true"
+        @pointerdown="startResize('nw', $event)"
+      />
+    </template>
+
+    <div
+      v-if="sidebarOpen && isOverlaySidebar"
+      class="ai-sidebar-backdrop"
+      aria-hidden="true"
+      @click="sidebarOpen = false"
+    />
+
+    <aside v-if="sidebarOpen" class="ai-workspace-sidebar" :class="{ 'is-overlay': isOverlaySidebar }">
+      <div v-if="mobile && !floating" class="ai-mobile-drawer-head">
+        <strong>{{ t('ai.nav') }}</strong>
+        <button
+          type="button"
+          class="ai-head-icon-btn"
+          :aria-label="t('ai.hideSessionList')"
+          @click="sidebarOpen = false"
+        >×</button>
+      </div>
       <div class="ai-workspace-controls">
         <button
           v-if="canManage"
@@ -141,8 +315,8 @@ defineExpose({ refresh: () => loadSessions() })
           tabindex="0"
           class="ai-session-card"
           :class="{ active: item.id === activeSessionId }"
-          @click="activeSessionId = item.id"
-          @keydown.enter="activeSessionId = item.id"
+          @click="selectSession(item.id)"
+          @keydown.enter="selectSession(item.id)"
         >
           <div class="ai-session-card-head">
             <span class="ai-session-card-title" :title="display(item.title)">{{ display(item.title) }}</span>
@@ -174,9 +348,49 @@ defineExpose({ refresh: () => loadSessions() })
           >{{ sidebarOpen ? '◧' : '☰' }}</button>
           <template v-if="activeSession">
             <strong class="ai-workspace-title">{{ display(activeSession.title) }}</strong>
-            <span class="ai-scope-badge system">{{ t('ai.scopeSystem') }}</span>
+            <span v-if="!mobile" class="ai-scope-badge system">{{ t('ai.scopeSystem') }}</span>
           </template>
           <strong v-else class="ai-workspace-title">{{ t('ai.nav') }}</strong>
+        </div>
+        <div v-if="floating" class="ai-workspace-head-actions">
+          <button
+            type="button"
+            class="ai-head-icon-btn ai-floating-fullpage-btn"
+            :title="t('ai.floatingFullPage')"
+            :aria-label="t('ai.floatingFullPage')"
+            @click="emit('openFullPage')"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          </button>
+          <button
+            type="button"
+            class="ai-head-icon-btn ai-floating-minimize-btn"
+            :title="t('ai.floatingMinimize')"
+            :aria-label="t('ai.floatingMinimize')"
+            @click="emit('minimize')"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
+          </button>
+        </div>
+        <div v-else-if="mobile" class="ai-workspace-head-actions">
+          <button
+            v-if="canManage"
+            type="button"
+            class="ai-head-icon-btn ai-mobile-new-btn"
+            :disabled="creating"
+            :title="t('ai.newSystemSession')"
+            :aria-label="t('ai.newSystemSession')"
+            @click="createSystemSession"
+          >＋</button>
+          <button
+            type="button"
+            class="ai-mobile-desktop-btn"
+            :title="t('ai.mobileBackDesktop')"
+            @click="emit('openDesktop')"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            <span>{{ t('ai.mobileBackDesktop') }}</span>
+          </button>
         </div>
       </div>
 
@@ -204,6 +418,7 @@ defineExpose({ refresh: () => loadSessions() })
 
 <style scoped>
 .ai-workspace-shell {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -214,6 +429,71 @@ defineExpose({ refresh: () => loadSessions() })
   overflow: hidden;
   box-shadow: var(--shadow-xs);
 }
+.ai-workspace-shell.is-floating {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 50;
+  flex: none;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+.ai-workspace-shell.is-resizing {
+  user-select: none;
+}
+.ai-resize-handle {
+  position: absolute;
+  z-index: 12;
+  touch-action: none;
+}
+.ai-resize-handle-n {
+  top: 0;
+  left: 14px;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+}
+.ai-resize-handle-w {
+  top: 14px;
+  left: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+.ai-resize-handle-nw {
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+}
+.ai-resize-handle-nw::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 7px;
+  height: 7px;
+  border-top: 2px solid var(--border-strong);
+  border-left: 2px solid var(--border-strong);
+  border-top-left-radius: 2px;
+  opacity: 0.45;
+  transition: opacity var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease);
+}
+.ai-resize-handle-nw:hover::after,
+.ai-workspace-shell.is-resizing .ai-resize-handle-nw::after {
+  opacity: 1;
+  border-color: var(--accent);
+}
+.ai-sidebar-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: rgba(15, 23, 42, 0.24);
+}
 .ai-workspace-sidebar {
   width: 268px;
   flex-shrink: 0;
@@ -221,6 +501,18 @@ defineExpose({ refresh: () => loadSessions() })
   flex-direction: column;
   border-right: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
+}
+.ai-workspace-shell.is-floating .ai-workspace-sidebar {
+  width: 224px;
+}
+.ai-workspace-sidebar.is-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 8;
+  width: min(244px, 78%);
+  box-shadow: 8px 0 24px rgba(15, 23, 42, 0.16);
 }
 .ai-workspace-controls {
   padding: 12px;
@@ -339,12 +631,12 @@ defineExpose({ refresh: () => loadSessions() })
 }
 .ai-workspace-head {
   height: 44px;
-  padding: 0 14px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 .ai-workspace-head-left {
@@ -353,7 +645,14 @@ defineExpose({ refresh: () => loadSessions() })
   gap: 8px;
   min-width: 0;
 }
-.ai-toggle-list-btn {
+.ai-workspace-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.ai-toggle-list-btn,
+.ai-head-icon-btn {
   width: 28px;
   height: 28px;
   padding: 0;
@@ -386,7 +685,7 @@ defineExpose({ refresh: () => loadSessions() })
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 32px;
+  padding: 28px 20px;
   text-align: center;
   gap: 10px;
 }
@@ -403,5 +702,83 @@ defineExpose({ refresh: () => loadSessions() })
   .ai-workspace-sidebar {
     width: 220px;
   }
+}
+@media (max-width: 600px) {
+  .ai-workspace-shell.is-floating {
+    right: 12px;
+    bottom: 12px;
+  }
+}
+
+.ai-workspace-shell.is-mobile {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  height: 100%;
+}
+.ai-workspace-shell.is-mobile .ai-workspace-head {
+  height: auto;
+  min-height: calc(50px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) 10px 0;
+  gap: 8px;
+}
+.ai-workspace-shell.is-mobile .ai-workspace-title {
+  font-size: 15px;
+}
+.ai-workspace-shell.is-mobile .ai-toggle-list-btn,
+.ai-workspace-shell.is-mobile .ai-head-icon-btn {
+  width: 36px;
+  height: 36px;
+  font-size: 16px;
+}
+.ai-mobile-desktop-btn {
+  height: 34px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+.ai-mobile-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 15px;
+}
+.ai-workspace-shell.is-mobile .ai-workspace-sidebar.is-overlay {
+  width: min(300px, 84vw);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.ai-workspace-shell.is-mobile .ai-new-system-btn {
+  height: 40px;
+  font-size: 14px;
+}
+.ai-workspace-shell.is-mobile .ai-session-card {
+  padding: 11px 12px;
+}
+.ai-workspace-shell.is-mobile .ai-session-card-title {
+  font-size: 14px;
+}
+.ai-workspace-shell.is-mobile .ai-session-delete-btn {
+  opacity: 0.78;
+  width: 32px;
+  height: 32px;
+  font-size: 16px;
+}
+.ai-workspace-shell.is-mobile .ai-workspace-empty {
+  padding: 32px 24px;
+}
+.ai-workspace-shell.is-mobile .ai-workspace-empty h2 {
+  font-size: 18px;
+}
+.ai-workspace-shell.is-mobile .ai-workspace-empty-actions button {
+  min-height: 42px;
+  padding: 0 20px;
+  font-size: 14.5px;
 }
 </style>

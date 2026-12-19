@@ -570,7 +570,9 @@ const Interpreter = defineClass(
                 ? "Copy"
                 : item.type === "fillTerminal"
                   ? item.command
-                  : item.text;
+                  : item.type === "openTerminal"
+                    ? "Open Terminal"
+                    : item.text;
           out.push(this.node("Button", `${key}.${out.length}`, { label: text, action: [item], variant: null, icon: null }, pos));
         } else {
           throw new RuntimeError(pos, `${label} must be components or text, got ${describe(item)}`);
@@ -614,6 +616,9 @@ const Interpreter = defineClass(
           return { kind: "action", type: "send", text };
         case "FillTerminal":
           return { kind: "action", type: "fillTerminal", command: text };
+        case "OpenTerminal":
+          if (!text.trim()) throw new RuntimeError(first.pos, "OpenTerminal needs a target ID");
+          return { kind: "action", type: "openTerminal", targetId: text.trim() };
         case "Copy":
           return { kind: "action", type: "copy", text };
         case "Queue":

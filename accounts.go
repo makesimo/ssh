@@ -19,6 +19,7 @@ type Account struct {
 	Enabled   bool     `json:"enabled"`
 	TargetIDs []string `json:"target_ids"`
 	Tags      []string `json:"tags"`
+	APIKeyIDs []string `json:"api_key_ids"`
 }
 type accountInput struct {
 	Username  string   `json:"username"`
@@ -26,6 +27,7 @@ type accountInput struct {
 	Enabled   bool     `json:"enabled"`
 	TargetIDs []string `json:"target_ids"`
 	Tags      []string `json:"tags"`
+	APIKeyIDs []string `json:"api_key_ids"`
 }
 
 func cleanTags(tags []string) ([]string, error) {
@@ -86,6 +88,43 @@ func (web *Web) isAdmin(r *http.Request) bool { return web.validSession(r) && we
 func (web *Web) canAccess(r *http.Request, target string) bool {
 	return web.validSession(r) && web.store.accountAccess(r.Context(), web.sessionID(r), target)
 }
+func (s *Store) accountAPIKeyAccess(ctx context.Context, userID, keyID string) bool {
+	if strings.TrimSpace(keyID) == "" {
+		return false
+	}
+	var allowed bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys k WHERE k.id=? AND
+ (?='' OR EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.enabled=1 AND
+ EXISTS(SELECT 1 FROM user_api_keys g WHERE g.user_id=u.id AND g.key_id=k.id))))`, keyID, userID, userID).Scan(&allowed)
+	return err == nil && allowed
+}
+
+func (s *Store) accountHasAnyAPIKeys(ctx context.Context, userID string) bool {
+	if userID == "" {
+		return true
+	}
+	var has bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users u
+ JOIN user_api_keys g ON g.user_id=u.id
+ JOIN api_keys k ON k.id=g.key_id
+ WHERE u.id=? AND u.enabled=1)`, userID).Scan(&has)
+	return err == nil && has
+}
+
+func (web *Web) canAccessAPIKey(r *http.Request, keyID string) bool {
+	return web.validSession(r) && web.store.accountAPIKeyAccess(r.Context(), web.sessionID(r), keyID)
+}
+
+func (web *Web) apiKeyProtected(next http.HandlerFunc) http.HandlerFunc {
+	return web.protected(func(w http.ResponseWriter, r *http.Request) {
+		if !web.canAccessAPIKey(r, r.PathValue("id")) {
+			apiError(w, 403, "没有此 Key 的访问权限")
+			return
+		}
+		next(w, r)
+	})
+}
+
 func (web *Web) administrator(next http.HandlerFunc) http.HandlerFunc {
 	return web.protected(func(w http.ResponseWriter, r *http.Request) {
 		if !web.isAdmin(r) {
@@ -176,6 +215,9 @@ func (s *Store) saveAccount(ctx context.Context, id string, in accountInput) (st
 	if _, err = tx.ExecContext(ctx, `DELETE FROM user_tags WHERE user_id=?`, id); err != nil {
 		return "", err
 	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM user_api_keys WHERE user_id=?`, id); err != nil {
+		return "", err
+	}
 	for _, target := range in.TargetIDs {
 		var exists bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM targets WHERE id=?)`, target).Scan(&exists); err != nil {
@@ -190,6 +232,22 @@ func (s *Store) saveAccount(ctx context.Context, id string, in accountInput) (st
 	}
 	for _, tag := range tags {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO user_tags VALUES(?,?)`, id, tag); err != nil {
+			return "", err
+		}
+	}
+	for _, keyID := range in.APIKeyIDs {
+		keyID = strings.TrimSpace(keyID)
+		if keyID == "" {
+			continue
+		}
+		var exists bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=?)`, keyID).Scan(&exists); err != nil {
+			return "", err
+		}
+		if !exists {
+			return "", fail(400, "所选 API Key 不存在")
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO user_api_keys(user_id, key_id) VALUES(?,?)`, id, keyID); err != nil {
 			return "", err
 		}
 	}

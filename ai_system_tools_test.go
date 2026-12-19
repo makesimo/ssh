@@ -319,3 +319,129 @@ func TestBuildSystemAISystemPromptGenUI(t *testing.T) {
 		t.Fatalf("expected no genui instructions when disabled, got: %s", disabled)
 	}
 }
+
+func TestSystemAIAPIKeyToolsAndRedaction(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	secretKey := "sk-fictional-sys-key-1234567890"
+	secretVal := "sec-fictional-sys-secret-987654"
+	summary := formatSystemCommandSummary("sys_save_api_key", map[string]any{
+		"name":   "Demo Provider",
+		"key":    secretKey,
+		"secret": secretVal,
+	})
+	if strings.Contains(summary, secretKey) || strings.Contains(summary, secretVal) {
+		t.Fatalf("expected api key secrets to be redacted in command summary, got: %s", summary)
+	}
+	if !strings.Contains(summary, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] placeholder in command summary, got: %s", summary)
+	}
+
+	req := httptest.NewRequest("POST", "/api/ai/sessions", nil)
+	if f.cookie != nil {
+		req.AddCookie(f.cookie)
+	}
+	exec := &gatewaySystemExecutor{web: f.web, req: req, sessionID: "test-sess", mode: "full"}
+
+	saveOut, _, _, err := exec.Execute(context.Background(), "sys_save_api_key", map[string]any{
+		"name":     "OpenAI Relay",
+		"tag":      "llm",
+		"base_url": "https://api.example.invalid/v1",
+		"key":      secretKey,
+		"secret":   secretVal,
+		"remark":   "test key",
+	})
+	if err != nil {
+		t.Fatalf("sys_save_api_key failed: %v", err)
+	}
+	if strings.Contains(saveOut, secretKey) || strings.Contains(saveOut, secretVal) {
+		t.Fatalf("sys_save_api_key leaked secret in output: %s", saveOut)
+	}
+	var saved struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(saveOut), &saved); err != nil || saved.ID == "" {
+		t.Fatalf("unexpected save output: %s (%v)", saveOut, err)
+	}
+
+	listOut, _, _, err := exec.Execute(context.Background(), "sys_list_api_keys", map[string]any{"tag": "llm"})
+	if err != nil {
+		t.Fatalf("sys_list_api_keys failed: %v", err)
+	}
+	if !strings.Contains(listOut, "OpenAI Relay") || strings.Contains(listOut, secretKey) {
+		t.Fatalf("unexpected sys_list_api_keys output: %s", listOut)
+	}
+
+	if _, _, _, err := exec.Execute(context.Background(), "sys_delete_api_key", map[string]any{"id": saved.ID}); err != nil {
+		t.Fatalf("sys_delete_api_key failed: %v", err)
+	}
+	listAfter, _, _, err := exec.Execute(context.Background(), "sys_list_api_keys", nil)
+	if err != nil {
+		t.Fatalf("sys_list_api_keys after delete failed: %v", err)
+	}
+	if strings.Contains(listAfter, saved.ID) {
+		t.Fatalf("expected api key %s to be deleted, got: %s", saved.ID, listAfter)
+	}
+}
+
+func TestSystemAIRemoteSSHToolsApproval(t *testing.T) {
+	specs := systemToolSpecs()
+	has := map[string]bool{}
+	for _, s := range specs {
+		has[s.Name] = true
+	}
+	for _, name := range []string{"remote_inspect", "remote_read_file", "remote_exec"} {
+		if !has[name] {
+			t.Fatalf("expected systemToolSpecs to include %s", name)
+		}
+	}
+
+	f := newWebFixture(t)
+	f.login(t)
+	targetRes, err := f.store.PutTarget(context.Background(), PutInput{
+		Target: Target{
+			Name:           "prod-app-1",
+			Host:           "10.0.0.21",
+			Port:           22,
+			User:           "ops",
+			AuthType:       "password",
+			SourceMode:     "private",
+			AllowedSources: []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+			Enabled:        true,
+		},
+		TargetPassword: "fictional-target-pw-2",
+	})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+
+	req := httptest.NewRequest("POST", "/api/ai/sessions/sys-remote-test/messages", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(f.cookie)
+	exec := &gatewaySystemExecutor{
+		web:       f.web,
+		req:       req,
+		sessionID: "sys-remote-test",
+		mode:      "readonly",
+	}
+
+	if _, _, _, err := exec.Execute(context.Background(), "remote_exec", map[string]any{"command": "systemctl restart nginx"}); err == nil {
+		t.Fatalf("expected error when target_id is missing")
+	}
+
+	out, _, ap, err := exec.Execute(context.Background(), "remote_exec", map[string]any{
+		"target_id": targetRes.ID,
+		"command":   "systemctl restart nginx",
+		"purpose":   "重启 Nginx 服务",
+	})
+	if err != nil {
+		t.Fatalf("remote_exec approval failed: %v", err)
+	}
+	if out != "WAITING_FOR_USER_APPROVAL" || ap == nil {
+		t.Fatalf("expected pending approval card, got out=%q ap=%+v", out, ap)
+	}
+	if ap.State != "pending" || ap.TargetID != targetRes.ID || ap.TargetName != "prod-app-1" || ap.PayloadEnc == "" {
+		t.Fatalf("unexpected approval payload: %+v", ap)
+	}
+}

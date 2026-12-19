@@ -3,13 +3,17 @@ import { msg, t, display } from './i18n'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, type Target } from './api'
 import { machineConnectionKey } from './machine-connection'
+import { openMachineWindow } from './open-machine-window'
 import AIMessageText from './genui/AIMessageText.vue'
 import './genui/genui.css'
 import {
   createAISession,
+  createUnifiedAISession,
   decideAIApproval,
   decideUnifiedAIApproval,
   deleteAISession,
+  deleteUnifiedAISession,
+  listAllAISessions,
   listAIMessages,
   listAIModels,
   listAISessions,
@@ -32,6 +36,8 @@ import {
 const props = defineProps<{
   target?: Target
   scope?: AIScope
+  apiKeyId?: string
+  apiKeyName?: string
   externalSessionId?: string
   selection?: string
   active?: boolean
@@ -46,7 +52,8 @@ const emit = defineEmits<{
 
 const isExternal = computed(() => !!props.externalSessionId)
 const effectiveScope = computed<AIScope>(() => props.scope || (props.target ? 'machine' : 'system'))
-const composerStorageId = computed(() => props.target?.id || (effectiveScope.value === 'system' ? 'system' : 'default'))
+const useUnifiedApi = computed(() => isExternal.value || effectiveScope.value === 'apikey')
+const composerStorageId = computed(() => props.target?.id || (effectiveScope.value === 'apikey' ? `apikey:${props.apiKeyId || 'none'}` : effectiveScope.value === 'system' ? 'system' : 'default'))
 
 const sharedID = inject(machineConnectionKey, computed(() => ''))
 
@@ -133,31 +140,120 @@ function dragComposerHeight(event: PointerEvent) {
 
 const activeModel = computed(() => models.value.find(m => m.id === selectedModelId.value) || models.value[0])
 const thinkingSupported = computed(() => !!activeModel.value?.supports_thinking)
+type PromptUsageRecord = Record<string, { count: number; lastUsed: number }>
+const PROMPT_USAGE_STORAGE_PREFIX = 'ssh-gateway:ai-prompt-usage:'
+const MAX_VISIBLE_QUICK_SHORTCUTS = 3
+
+function loadPromptUsage(scope: AIScope): PromptUsageRecord {
+  try {
+    const raw = localStorage.getItem(`${PROMPT_USAGE_STORAGE_PREFIX}${scope}`)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const out: PromptUsageRecord = {}
+    for (const [k, v] of Object.entries(parsed || {})) {
+      if (v && typeof v === 'object') {
+        const rec = v as { count?: unknown; lastUsed?: unknown }
+        const count = Number(rec.count)
+        const lastUsed = Number(rec.lastUsed)
+        if (Number.isFinite(count) && count > 0) {
+          out[k] = { count: Math.floor(count), lastUsed: Number.isFinite(lastUsed) ? lastUsed : 0 }
+        }
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function savePromptUsage(scope: AIScope, usage: PromptUsageRecord) {
+  try {
+    localStorage.setItem(`${PROMPT_USAGE_STORAGE_PREFIX}${scope}`, JSON.stringify(usage))
+  } catch {}
+}
+
+const promptUsage = ref<PromptUsageRecord>(loadPromptUsage(effectiveScope.value))
+watch(effectiveScope, (scope) => {
+  promptUsage.value = loadPromptUsage(scope)
+})
+
+function recordPromptUsage(id: string) {
+  const scope = effectiveScope.value
+  const prev = promptUsage.value[id]
+  const next: PromptUsageRecord = {
+    ...promptUsage.value,
+    [id]: {
+      count: (prev?.count || 0) + 1,
+      lastUsed: Date.now(),
+    },
+  }
+  promptUsage.value = next
+  savePromptUsage(scope, next)
+}
+
 const systemQuickShortcuts = computed<QuickShortcutItem[]>(() => [
   { id: 'sys-targets', name: t('ai.sysPromptTargets'), command: t('ai.sysPromptTargetsCmd'), category: t('ai.sysPromptCatQuery') },
   { id: 'sys-mappings', name: t('ai.sysPromptMappings'), command: t('ai.sysPromptMappingsCmd'), category: t('ai.sysPromptCatQuery') },
+  { id: 'sys-api-keys', name: t('ai.sysPromptApiKeys'), command: t('ai.sysPromptApiKeysCmd'), category: t('ai.sysPromptCatQuery') },
   { id: 'sys-users', name: t('ai.sysPromptUsers'), command: t('ai.sysPromptUsersCmd'), category: t('ai.sysPromptCatQuery') },
+  { id: 'sys-connect-terminal', name: t('ai.sysPromptConnectTerminal'), command: t('ai.sysPromptConnectTerminalCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
   { id: 'sys-add-target', name: t('ai.sysPromptAddTarget'), command: t('ai.sysPromptAddTargetCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
   { id: 'sys-add-mapping', name: t('ai.sysPromptAddMapping'), command: t('ai.sysPromptAddMappingCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
+  { id: 'sys-add-api-key', name: t('ai.sysPromptAddApiKey'), command: t('ai.sysPromptAddApiKeyCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
+  { id: 'sys-edit-api-key', name: t('ai.sysPromptEditApiKey'), command: t('ai.sysPromptEditApiKeyCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
   { id: 'sys-add-user', name: t('ai.sysPromptAddUser'), command: t('ai.sysPromptAddUserCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
   { id: 'sys-edit-target', name: t('ai.sysPromptEditTarget'), command: t('ai.sysPromptEditTargetCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
 ])
+const apiKeyQuickShortcuts = computed<QuickShortcutItem[]>(() => [
+  { id: 'key-status-note', name: t('apiKeys.aiPromptStatusNote'), command: t('apiKeys.aiPromptStatusNoteCmd') },
+  { id: 'key-check-conn', name: t('apiKeys.aiPromptCheckConn'), command: t('apiKeys.aiPromptCheckConnCmd') },
+  { id: 'key-tidy-note', name: t('apiKeys.aiPromptTidyNote'), command: t('apiKeys.aiPromptTidyNoteCmd') },
+])
 const orderedAIShortcuts = computed<QuickShortcutItem[]>(() => {
-  if (effectiveScope.value === 'system') return systemQuickShortcuts.value
-  const isNoteShortcut = (item: { name: string; category?: string }) =>
-    item.name === '写笔记' || item.name === '记笔记' || item.category === '笔记'
-  return [...aiShortcuts.value].sort((a, b) => Number(isNoteShortcut(b)) - Number(isNoteShortcut(a)))
+  let base: QuickShortcutItem[]
+  if (effectiveScope.value === 'system') {
+    base = systemQuickShortcuts.value
+  } else if (effectiveScope.value === 'apikey') {
+    base = apiKeyQuickShortcuts.value
+  } else {
+    const isNoteShortcut = (item: { name: string; category?: string }) =>
+      item.name === '写笔记' || item.name === '记笔记' || item.category === '笔记'
+    base = [...aiShortcuts.value].sort((a, b) => Number(isNoteShortcut(b)) - Number(isNoteShortcut(a)))
+  }
+  const usage = promptUsage.value
+  return base
+    .map((item, index) => ({ item, index, u: usage[item.id] }))
+    .sort((a, b) => {
+      const ca = a.u?.count || 0
+      const cb = b.u?.count || 0
+      if (cb !== ca) return cb - ca
+      const la = a.u?.lastUsed || 0
+      const lb = b.u?.lastUsed || 0
+      if (lb !== la) return lb - la
+      return a.index - b.index
+    })
+    .map(entry => entry.item)
 })
-const visibleAIShortcuts = computed(() => effectiveScope.value === 'system' ? orderedAIShortcuts.value : orderedAIShortcuts.value.slice(0, 4))
-const overflowAIShortcuts = computed(() => effectiveScope.value === 'system' ? [] : orderedAIShortcuts.value.slice(4))
+const visibleAIShortcuts = computed(() => orderedAIShortcuts.value.slice(0, MAX_VISIBLE_QUICK_SHORTCUTS))
+const overflowAIShortcuts = computed(() => orderedAIShortcuts.value.slice(MAX_VISIBLE_QUICK_SHORTCUTS))
 function triggerShortcut(item: QuickShortcutItem) {
   morePromptsOpen.value = false
+  recordPromptUsage(item.id)
   if (item.fillOnly) {
     input.value = item.command
     void nextTick(() => inputEl.value?.focus())
     return
   }
   void send(item.command)
+}
+
+async function openTargetTerminal(targetId: string) {
+  error.value = ''
+  try {
+    await openMachineWindow(targetId)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
+  }
 }
 
 function buildQuery() {
@@ -340,7 +436,7 @@ async function loadMessages(sessionId: string) {
   loading.value = true
   error.value = ''
   try {
-    const res = isExternal.value
+    const res = useUnifiedApi.value
       ? await listUnifiedAIMessages(sessionId)
       : await listAIMessages(props.target!.id, sessionId)
     messages.value = res.items || []
@@ -378,6 +474,25 @@ async function loadWorkspace() {
       }
       return
     }
+    if (effectiveScope.value === 'apikey') {
+      if (!props.apiKeyId) {
+        sessions.value = []
+        activeSessionId.value = ''
+        messages.value = []
+        return
+      }
+      const res = await listAllAISessions({ scope: 'apikey', target_id: props.apiKeyId })
+      sessions.value = res.items || []
+      if (sessions.value.length) {
+        activeSessionId.value = sessions.value[0].id
+        await loadMessages(activeSessionId.value)
+      } else {
+        activeSessionId.value = ''
+        messages.value = []
+        genui.value = true
+      }
+      return
+    }
     if (!props.target?.id) {
       sessions.value = []
       activeSessionId.value = ''
@@ -402,6 +517,23 @@ async function loadWorkspace() {
 }
 
 async function createSessionInternal() {
+  if (effectiveScope.value === 'apikey') {
+    if (!props.apiKeyId) return null
+    const created = await createUnifiedAISession({
+      scope: 'apikey',
+      target_id: props.apiKeyId,
+      title: props.apiKeyName || t('ai.newSessionTitle'),
+      model_id: selectedModelId.value || models.value[0]?.id || '',
+      thinking: thinking.value,
+      mode: mode.value,
+      genui: genui.value,
+    })
+    sessions.value = [created, ...sessions.value]
+    activeSessionId.value = created.id
+    genui.value = !!created.genui
+    messages.value = []
+    return created
+  }
   if (!props.target?.id) return null
   const created = await createAISession(props.target.id, {
     title: t('ai.newSessionTitle'),
@@ -433,8 +565,12 @@ async function removeCurrentSession() {
   error.value = ''
   const deleting = activeSessionId.value
   try {
-    if (!props.target?.id) return
-    await deleteAISession(props.target.id, deleting)
+    if (effectiveScope.value === 'apikey') {
+      await deleteUnifiedAISession(deleting)
+    } else {
+      if (!props.target?.id) return
+      await deleteAISession(props.target.id, deleting)
+    }
     sessions.value = sessions.value.filter(s => s.id !== deleting)
     if (sessions.value.length) {
       activeSessionId.value = sessions.value[0].id
@@ -458,7 +594,7 @@ async function persistSessionPrefs() {
       mode: mode.value,
       genui: genui.value,
     }
-    const updated = isExternal.value
+    const updated = useUnifiedApi.value
       ? await updateUnifiedAISession(activeSessionId.value, payload)
       : await updateAISession(props.target!.id, activeSessionId.value, payload)
     sessions.value = sessions.value.map(s => (s.id === updated.id ? updated : s))
@@ -621,7 +757,7 @@ async function send(overridePrompt?: string) {
           tools: [...(streamingMsg.value.tools || []), trace],
           blocks: [...(streamingMsg.value.blocks || []), { type: 'tool', tool: trace }],
         }
-        if (effectiveScope.value === 'system' && trace.write) emit('systemChanged')
+        if ((effectiveScope.value === 'system' || effectiveScope.value === 'apikey') && trace.write) emit('systemChanged')
         void scrollToBottom()
       },
       onThinking(delta: string) {
@@ -661,7 +797,7 @@ async function send(overridePrompt?: string) {
         messages.value = [...withoutTemp, res.user_message, res.assistant_msg]
         streamingMsg.value = null
         emit('sessionUpdated', res.session)
-        if (effectiveScope.value === 'system' && res.assistant_msg.tools?.some(t => t.write)) {
+        if ((effectiveScope.value === 'system' || effectiveScope.value === 'apikey') && res.assistant_msg.tools?.some(t => t.write)) {
           emit('systemChanged')
         }
         void scrollToBottom()
@@ -675,7 +811,7 @@ async function send(overridePrompt?: string) {
       mode: mode.value,
       genui: genui.value,
     }
-    if (isExternal.value) {
+    if (useUnifiedApi.value) {
       await sendUnifiedAIMessageStream(activeSessionId.value, payload, streamHandlers, controller.signal)
     } else {
       await sendAIMessageStream(props.target!.id, activeSessionId.value, payload, streamHandlers, buildQuery(), controller.signal)
@@ -714,14 +850,14 @@ async function handleApproval(messageId: string, decision: 'approve' | 'reject')
   decidingId.value = messageId
   error.value = ''
   try {
-    const res = isExternal.value
+    const res = useUnifiedApi.value
       ? await decideUnifiedAIApproval(activeSessionId.value, messageId, decision)
       : await decideAIApproval(props.target!.id, activeSessionId.value, messageId, decision, buildQuery())
     messages.value = messages.value.map(m => (m.id === messageId ? { ...m, approval: res.approval } : m))
     if (res.followup) {
       messages.value = [...messages.value, res.followup]
     }
-    if (effectiveScope.value === 'system' && decision === 'approve') {
+    if ((effectiveScope.value === 'system' || effectiveScope.value === 'apikey') && decision === 'approve') {
       emit('systemChanged')
     }
     await scrollToBottom()
@@ -806,7 +942,7 @@ async function submitPrompt(prompt: string) {
   await send(prompt)
 }
 
-watch(() => [props.target?.id, props.externalSessionId, props.scope] as const, () => {
+watch(() => [props.target?.id, props.apiKeyId, props.externalSessionId, props.scope] as const, () => {
   activeAbort?.abort()
   pendingImages.value = []
   morePromptsOpen.value = false
@@ -881,8 +1017,8 @@ defineExpose({ submitPrompt, refreshModels })
         <small>{{ display(canManage ? t('ai.noGlobalModelAdminHint') : t('ai.noGlobalModelUserHint')) }}</small>
       </div>
       <div v-else-if="!messages.length && !loading" class="ai-empty-state">
-        <p>{{ display(effectiveScope === 'system' ? t('ai.systemWelcomeMessage') : t('ai.welcomeMessage', [target?.name || activeSession?.target_name || ''])) }}</p>
-        <small>{{ display(effectiveScope === 'system' ? t('ai.systemWelcomeSub') : t('ai.welcomeSub')) }}</small>
+        <p>{{ display(effectiveScope === 'system' ? t('ai.systemWelcomeMessage') : effectiveScope === 'apikey' ? t('apiKeys.aiWelcome', [apiKeyName || activeSession?.target_name || '']) : t('ai.welcomeMessage', [target?.name || activeSession?.target_name || ''])) }}</p>
+        <small>{{ display(effectiveScope === 'system' ? t('ai.systemWelcomeSub') : effectiveScope === 'apikey' ? t('apiKeys.aiWelcomeSub') : t('ai.welcomeSub')) }}</small>
       </div>
 
       <article v-for="m in messages" :key="m.id" class="ai-msg" :class="m.role === 'user' ? 'ai-msg-user' : 'ai-msg-assistant'">
@@ -997,6 +1133,7 @@ defineExpose({ submitPrompt, refreshModels })
                   :disabled="sending"
                   @send="send($event)"
                   @fill-terminal="emit('fillTerminal', $event)"
+                  @open-terminal="openTargetTerminal($event)"
                 />
               </template>
             </div>
@@ -1139,6 +1276,7 @@ defineExpose({ submitPrompt, refreshModels })
                 :disabled="true"
                 @send="send($event)"
                 @fill-terminal="emit('fillTerminal', $event)"
+                @open-terminal="openTargetTerminal($event)"
               />
             </template>
           </div>

@@ -140,6 +140,7 @@ test('账号、白名单、日志、映射总览和抽屉服务端分页', async
     const accountRows = page.locator('section:visible .connection-list tbody tr')
     await expect(accountRows).toHaveCount(1)
     await accountRows.getByRole('button', { name: '删除', exact: true }).click()
+    await page.getByRole('dialog', { name: '确认操作' }).getByRole('button', { name: '确认', exact: true }).click()
     await expect(accountPage.getByRole('button', { name: '第 1 页', exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(accountRows).toHaveCount(20)
     await page.getByRole('button', { name: /SSH 连接/ }).click()

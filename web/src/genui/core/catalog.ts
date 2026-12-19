@@ -664,6 +664,10 @@ export const ACTIONS = {
     params: [{ name: "command", kind: "string" }],
     summary: "fill command into the active WebSSH terminal input",
   },
+  OpenTerminal: {
+    params: [{ name: "targetId", kind: "string" }],
+    summary: "open a WebSSH terminal window for the given SSH target ID",
+  },
   Set: {
     params: [
       { name: "state", kind: "binding" },

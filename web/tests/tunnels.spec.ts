@@ -159,8 +159,11 @@ for (const lang of ['zh-CN', 'en'] as const) {
       await expect(sendEcho(agentPort, 'should-fail\n')).rejects.toThrow()
 
       // Delete rule cleanly.
-      page.once('dialog', d => d.accept())
       await ruleRow.getByRole('button', { name: lang === 'en' ? 'Delete' : '删除', exact: true }).click()
+      const confirmDelete = page.getByRole('dialog', { name: lang === 'en' ? 'Confirm action' : '确认操作' })
+      await expect(confirmDelete.getByRole('button', { name: lang === 'en' ? 'Cancel' : '取消', exact: true })).toBeFocused()
+      await confirmDelete.getByRole('button', { name: lang === 'en' ? 'Confirm' : '确认', exact: true }).click()
+      await expect(confirmDelete).not.toBeVisible()
       await expect(ruleRow).toHaveCount(0)
       await forwardsDialog.locator('.dialog-footer').getByRole('button', { name: lang === 'en' ? 'Close' : '关闭', exact: true }).click()
       await expect(forwardsDialog).not.toBeVisible()

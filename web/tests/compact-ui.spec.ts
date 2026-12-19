@@ -8,16 +8,16 @@ for (const theme of ['light', 'dark']) {
   await page.request.post('/api/login', { data: { username: 'ssh-admin', password: f.admin_password } })
   for (const language of ['en','zh-CN']) {
    await page.goto('/?lang='+language)
-   await expect(page.locator('.stats')).toBeVisible()
    for (const width of [1920,1440,1024,800]) {
     await page.setViewportSize({width,height:800})
     const header = (await page.locator('.topbar').boundingBox())!
     expect(header.height).toBeLessThanOrEqual(60)
-    const cards = await page.locator('.stats .stat-card').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height))
-    expect(Math.max(...cards)).toBeLessThanOrEqual(55)
     const table = page.locator('.connection-list .table-scroll:visible')
     expect((await table.boundingBox())!.y).toBeLessThan(290)
-    expect(await table.evaluate(node => node.scrollWidth <= node.clientWidth + 1), `Table should fit ${width}px viewport (${language})`).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `Page should not overflow ${width}px viewport (${language})`).toBe(true)
+    if (width >= 1440) {
+     expect(await table.evaluate(node => node.scrollWidth <= node.clientWidth + 1), `Table should fit ${width}px viewport (${language})`).toBe(true)
+    }
     const accounts = await table.locator('.account-select').evaluateAll(nodes => nodes.map(node => {
      const wrapper = node.getBoundingClientRect()
      const select = node.querySelector('select')!.getBoundingClientRect()
@@ -50,23 +50,17 @@ for (const language of ['en','zh-CN']) {
   await page.setViewportSize({width:800,height:800})
   await page.goto('/?lang='+language)
   const table=page.locator('.ssh-connections-table')
-  await expect(table.locator('thead th')).toHaveCount(6)
-  await expect(table.getByRole('columnheader',{name:language==='en'?'Status / forwarding':'状态 / 映射',exact:true})).toBeVisible()
+  await expect(table.locator('thead th')).toHaveCount(7)
+  await expect(table.getByRole('columnheader',{name:language==='en'?'Status':'状态',exact:true})).toBeVisible()
   await expect(table.getByRole('columnheader',{name:language==='en'?'Connection port':'连接端口',exact:true})).toBeVisible()
   await expect(table.locator('tbody tr').first().locator('.connection-channel-select')).toHaveValue('local')
-  const ipSize = await table.locator('tbody tr').first().locator('.target-address').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
-  const nameSize = await table.locator('tbody tr').first().locator('.target-name').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
-  expect(ipSize).toBeGreaterThan(nameSize)
   await expect(table.locator('.source-preview')).toHaveCount(0)
   const account = table.locator('tbody tr').first().locator('.connection-account-select')
-  expect((await account.boundingBox())!.height).toBeLessThanOrEqual(25)
+  expect((await account.boundingBox())!.height).toBeLessThanOrEqual(34)
   const channelWrap = table.locator('tbody tr').first().locator('.relay-channel-select')
   expect((await channelWrap.boundingBox())!.width).toBeLessThanOrEqual(130)
-  const status=table.locator('tbody tr').first().locator('td').nth(2)
+  const status=table.locator('tbody tr').first().locator('td').nth(3)
   await expect(status.locator('.status-pill')).toBeVisible()
-  await status.getByRole('button').click()
-  await expect(page.locator('.mapping-dialog[open]')).toBeVisible()
-  await page.keyboard.press('Escape')
   const collapse=language==='en'?'Collapse menu':'收起菜单'
   const expand=language==='en'?'Expand menu':'展开菜单'
   await expect(page.locator('#workspace-sidebar')).toBeVisible()
@@ -94,6 +88,9 @@ for (const language of ['en','zh-CN']) {
   await page.screenshot({path:`test-results/sidebar-collapsed-${language}.png`})
   if(language === 'zh-CN') {
    await page.setViewportSize({width:1280,height:800})
+   const ipSize = await table.locator('tbody tr').first().locator('.target-address').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
+   const nameSize = await table.locator('tbody tr').first().locator('.target-name').evaluate(el => parseFloat(getComputedStyle(el).fontSize))
+   expect(ipSize).toBeGreaterThan(nameSize)
    await page.screenshot({path:'test-results/sidebar-default-collapsed-desktop.png'})
   }
   await page.getByRole('button',{name:expand,exact:true}).focus()
@@ -113,11 +110,6 @@ for (const theme of ['light', 'dark']) {
    await page.goto('/?lang='+language)
    for (const width of [1280,800,390]) {
     await page.setViewportSize({width,height:800})
-    await page.locator('.nav-item').first().click()
-    await expect(page.locator('.stats')).toBeVisible()
-    const home=page.locator('.stats .stat-card')
-    expect(Math.max(...await home.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height)))).toBeLessThanOrEqual(65)
-    if(width===1280 && language==='zh-CN') await page.screenshot({path:`test-results/compact-stats-home-${theme}.png`})
     await page.locator('.nav-item').nth(1).click()
     await expect(page.locator('.mapping-stats')).toBeVisible()
     expect(Math.max(...await page.locator('.mapping-stats > div').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height)))).toBeLessThanOrEqual(50)

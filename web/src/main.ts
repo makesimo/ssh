@@ -6,7 +6,6 @@ import { initAppWindowTitle } from './page-title'
 import './tokens.css'
 import './style.css'
 import './theme.css'
-import './compact.css'
 import './app-window-title.css'
 
 async function start() {

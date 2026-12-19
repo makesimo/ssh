@@ -463,7 +463,13 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
 
 		extPath = filepath.Join(tmpDir, "gateway-remote.mjs")
 		var extSource string
-		if req.ToolScope == "system" {
+		if req.ToolScope == "system" || req.ToolScope == "apikey" {
+			toolsJSON := systemPiToolsJSON()
+			pendingHint := "This system action requires administrator approval before execution. Stop calling further tools and briefly explain what change is awaiting approval."
+			if req.ToolScope == "apikey" {
+				toolsJSON = apiKeyPiToolsJSON()
+				pendingHint = "This API Key action requires administrator approval before execution. Stop calling further tools and briefly explain what request or script is awaiting approval."
+			}
 			extSource = fmt.Sprintf(`export default function (pi) {
   const endpoint = %q;
   const token = %q;
@@ -476,7 +482,7 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
     const data = await res.json();
     if (data.error) throw new Error(data.error);
     const outText = data.pending
-      ? "This system action requires administrator approval before execution. Stop calling further tools and briefly explain what change is awaiting approval."
+      ? %q
       : (data.output || "");
     return { content: [{ type: "text", text: outText }], details: data };
   }
@@ -485,7 +491,7 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
     pi.registerTool({ ...tool, async execute(_id, params) { return callGateway(tool.name, params || {}); } });
   }
 }
-`, callbackURL, callbackToken, systemPiToolsJSON())
+`, callbackURL, callbackToken, pendingHint, toolsJSON)
 		} else {
 			extSource = fmt.Sprintf(`export default function (pi) {
   const endpoint = %q;
@@ -1157,9 +1163,12 @@ func runOpenAICompat(ctx context.Context, req aiRunRequest) (string, []AIToolTra
 			"messages": messages,
 		}
 		if req.Executor != nil {
-			if req.ToolScope == "system" {
+			switch req.ToolScope {
+			case "system":
 				body["tools"] = systemOpenAITools()
-			} else {
+			case "apikey":
+				body["tools"] = apiKeyOpenAITools()
+			default:
 				body["tools"] = openAIToolDefinitions()
 			}
 		}
@@ -1489,8 +1498,11 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"click", "move", "scroll", "type", "key"}}, "x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"}, "button": map[string]any{"type": "string"}, "double": map[string]any{"type": "boolean"}, "delta": map[string]any{"type": "integer"}, "text": map[string]any{"type": "string"}, "keys": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "ref_width": map[string]any{"type": "integer"}, "ref_height": map[string]any{"type": "integer"}, "purpose": map[string]any{"type": "string"}, "target_id": map[string]any{"type": "string"}}, "required": []string{"action"}},
 		},
 	}
-	if req.ToolScope == "system" {
+	switch req.ToolScope {
+	case "system":
 		tools = systemAnthropicTools()
+	case "apikey":
+		tools = apiKeyAnthropicTools()
 	}
 
 	var traces []AIToolTrace
@@ -1713,8 +1725,11 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"action": map[string]any{"type": "STRING"}, "x": map[string]any{"type": "INTEGER"}, "y": map[string]any{"type": "INTEGER"}, "button": map[string]any{"type": "STRING"}, "double": map[string]any{"type": "BOOLEAN"}, "delta": map[string]any{"type": "INTEGER"}, "text": map[string]any{"type": "STRING"}, "keys": map[string]any{"type": "ARRAY", "items": map[string]any{"type": "STRING"}}, "ref_width": map[string]any{"type": "INTEGER"}, "ref_height": map[string]any{"type": "INTEGER"}, "purpose": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"action"}},
 		},
 	}
-	if req.ToolScope == "system" {
+	switch req.ToolScope {
+	case "system":
 		toolDecls = systemGeminiTools()
+	case "apikey":
+		toolDecls = apiKeyGeminiTools()
 	}
 
 	var traces []AIToolTrace

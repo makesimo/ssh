@@ -2,8 +2,25 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { api } from './api'
 import { display, formatDate, msg, t } from './i18n'
+import { confirmAction } from './confirm'
 import { copyText } from './relay-access'
 import { openTunnelVNCWindow } from './open-machine-window'
+import {
+  confirmDeleteTunnel,
+  confirmRotateTunnelToken,
+  confirmUnbindTunnel,
+  confirmVncOperation,
+  deleteTunnel,
+  revealTunnelToken as revealToken,
+  revealTunnelVNCPassword,
+  rotateTunnelToken,
+  setTunnelEnabled,
+  tunnelEnabledNotice,
+  tunnelErrorText as errorText,
+  unbindTunnel,
+  useVncOperation,
+  type VncOperationMode,
+} from './tunnel-actions'
 import TunnelQuickManageDialog from './TunnelQuickManageDialog.vue'
 import { theme } from './theme'
 import {
@@ -20,7 +37,6 @@ import {
   type Tunnel,
   type TunnelCreateResult,
   type TunnelForward,
-  type TunnelInstallVNCResult,
   type TunnelListResponse,
 } from './tunnels'
 
@@ -65,22 +81,7 @@ const editError = ref('')
 const quickManageDialog = ref<InstanceType<typeof TunnelQuickManageDialog>>()
 
 const vncInstallDialog = ref<HTMLDialogElement>()
-const vncInstallState = reactive<{
-  tunnel: Tunnel | null
-  mode: 'install' | 'uninstall'
-  status: 'idle' | 'running' | 'success' | 'error'
-  message: string
-  output: string
-  elapsed: number
-}>({
-  tunnel: null,
-  mode: 'install',
-  status: 'idle',
-  message: '',
-  output: '',
-  elapsed: 0,
-})
-let vncInstallTimer: ReturnType<typeof setInterval> | undefined
+const { state: vncInstallState, begin: beginVncOp, finish: finishVncOp, stopTimer: stopVncInstallTimer } = useVncOperation()
 
 const vncPasswordDialog = ref<HTMLDialogElement>()
 const vncPasswordState = reactive<{
@@ -96,13 +97,6 @@ const vncPasswordState = reactive<{
   visible: false,
   error: '',
 })
-
-function stopVncInstallTimer() {
-  if (vncInstallTimer) {
-    clearInterval(vncInstallTimer)
-    vncInstallTimer = undefined
-  }
-}
 
 const forwardsDialog = ref<HTMLDialogElement>()
 const forwardsTunnelID = ref('')
@@ -261,10 +255,6 @@ function liveHostSummary(item: Tunnel): string {
     item.remote_addr,
   ].filter(Boolean)
   return parts.length ? parts.join(' · ') : '-'
-}
-
-function errorText(error: unknown, fallback: Parameters<typeof msg>[0]) {
-  return error instanceof Error ? error.message : msg(fallback)
 }
 
 function statusLabel(item: Tunnel): string {
@@ -467,7 +457,7 @@ async function toggleForward(item: TunnelForward) {
 async function deleteForward(item: TunnelForward) {
   const tunnelID = forwardsTunnelID.value
   if (!tunnelID || forwardBusy.value) return
-  if (!window.confirm(display(msg('tunnel.forwardDeleteConfirm', [item.name])))) return
+  if (!(await confirmAction(display(msg('tunnel.forwardDeleteConfirm', [item.name])), { danger: true }))) return
   forwardBusy.value = `delete:${item.id}`
   forwardsError.value = ''
   forwardsNotice.value = ''
@@ -534,11 +524,6 @@ async function createTunnel() {
   }
 }
 
-async function revealToken(item: Tunnel): Promise<string> {
-  const result = await api<{ token: string }>(`/tunnels/${encodeURIComponent(item.id)}/reveal`, 'POST', {})
-  return result.token
-}
-
 async function viewInstall(item: Tunnel) {
   busy.value = `install:${item.id}`
   pageError.value = ''
@@ -565,29 +550,29 @@ async function copyValue(value: string, noticeKey: Parameters<typeof msg>[0]) {
 
 async function unbindClient(item: Tunnel) {
   if (!item.bound_client_id) return
-  if (!window.confirm(display(msg('tunnel.unbindConfirm', [item.name, item.bound_client_id])))) return
+  if (!(await confirmUnbindTunnel(item))) return
   busy.value = `unbind:${item.id}`
   pageError.value = ''
   try {
-    await api<{ item: Tunnel }>(`/tunnels/${encodeURIComponent(item.id)}/unbind`, 'POST', {})
+    await unbindTunnel(item)
     await refresh()
     emit('updated')
     pageNotice.value = msg('tunnel.unboundNotice')
   } catch (err) {
-    pageError.value = err instanceof Error ? err.message : msg('tunnel.unbindFailed')
+    pageError.value = errorText(err, 'tunnel.unbindFailed')
   } finally {
     busy.value = ''
   }
 }
 
 async function rotateToken(item: Tunnel) {
-  if (!window.confirm(display(msg('tunnel.rotateConfirm', [item.name])))) return
+  if (!(await confirmRotateTunnelToken(item))) return
   busy.value = `rotate:${item.id}`
   pageError.value = ''
   dialogError.value = ''
   dialogNotice.value = ''
   try {
-    const result = await api<TunnelCreateResult>(`/tunnels/${encodeURIComponent(item.id)}/rotate`, 'POST', {})
+    const result = await rotateTunnelToken(item)
     await refresh()
     emit('updated')
     if (selectedID.value === item.id && installDialog.value?.open) {
@@ -611,15 +596,10 @@ async function toggleEnabled(item: Tunnel) {
   pageError.value = ''
   pageNotice.value = ''
   try {
-    await api<{ item: Tunnel }>(`/tunnels/${encodeURIComponent(item.id)}`, 'PUT', {
-      name: item.name,
-      remark: item.remark || '',
-      enabled: !item.enabled,
-      revision: item.revision,
-    })
+    await setTunnelEnabled(item, !item.enabled)
     await refresh()
     emit('updated')
-    pageNotice.value = msg(!item.enabled ? 'tunnel.enabledNotice' : 'tunnel.disabledNotice', [item.name])
+    pageNotice.value = tunnelEnabledNotice(item, !item.enabled)
   } catch (error) {
     pageError.value = errorText(error, 'text.6309a3bb5ba4')
   } finally {
@@ -674,92 +654,26 @@ async function openTunnelVNC(item: Tunnel) {
   }
 }
 
-async function installRemoteVNC(item: Tunnel, inDialog = false, skipConfirm = false) {
+async function runRemoteVNC(item: Tunnel, mode: VncOperationMode, inDialog = false, skipConfirm = false) {
   if (busy.value) return
-  if (!skipConfirm && !window.confirm(display(msg('tunnel.installVncConfirm', [item.name])))) return
-  busy.value = `vnc:${item.id}`
-  if (inDialog) {
-    dialogError.value = ''
-    dialogNotice.value = ''
-  } else {
-    pageError.value = ''
-    pageNotice.value = ''
-  }
-  vncInstallState.tunnel = item
-  vncInstallState.mode = 'install'
-  vncInstallState.status = 'running'
-  vncInstallState.message = msg('tunnel.installVncProgress', [item.name])
-  vncInstallState.output = ''
-  vncInstallState.elapsed = 0
-  stopVncInstallTimer()
-  vncInstallTimer = setInterval(() => {
-    vncInstallState.elapsed++
-  }, 1000)
+  if (!skipConfirm && !(await confirmVncOperation(item, mode))) return
+  busy.value = `${mode === 'install' ? 'vnc' : 'unvnc'}:${item.id}`
+  const error = inDialog ? dialogError : pageError
+  const notice = inDialog ? dialogNotice : pageNotice
+  error.value = ''
+  notice.value = ''
+  beginVncOp(item, mode)
   await nextTick()
   if (!vncInstallDialog.value?.open) vncInstallDialog.value?.showModal()
-
   try {
-    const result = await api<TunnelInstallVNCResult>(`/tunnels/${encodeURIComponent(item.id)}/install-vnc`, 'POST', {})
-    const notice = result.message || msg('tunnel.installVncSuccess', [item.name])
-    vncInstallState.status = 'success'
-    vncInstallState.message = notice
-    vncInstallState.output = result.output || ''
-    if (inDialog) dialogNotice.value = notice
-    else pageNotice.value = notice
-    await refresh(true)
-  } catch (error) {
-    const text = errorText(error, 'tunnel.installVncFailed')
-    vncInstallState.status = 'error'
-    vncInstallState.message = text
-    if (inDialog) dialogError.value = text
-    else pageError.value = text
+    const ok = await finishVncOp(item, mode)
+    if (ok) {
+      notice.value = vncInstallState.message
+      await refresh(true)
+    } else {
+      error.value = vncInstallState.message
+    }
   } finally {
-    stopVncInstallTimer()
-    busy.value = ''
-  }
-}
-
-async function uninstallRemoteVNC(item: Tunnel, inDialog = false, skipConfirm = false) {
-  if (busy.value) return
-  if (!skipConfirm && !window.confirm(display(msg('tunnel.uninstallVncConfirm', [item.name])))) return
-  busy.value = `unvnc:${item.id}`
-  if (inDialog) {
-    dialogError.value = ''
-    dialogNotice.value = ''
-  } else {
-    pageError.value = ''
-    pageNotice.value = ''
-  }
-  vncInstallState.tunnel = item
-  vncInstallState.mode = 'uninstall'
-  vncInstallState.status = 'running'
-  vncInstallState.message = msg('tunnel.uninstallVncProgress', [item.name])
-  vncInstallState.output = ''
-  vncInstallState.elapsed = 0
-  stopVncInstallTimer()
-  vncInstallTimer = setInterval(() => {
-    vncInstallState.elapsed++
-  }, 1000)
-  await nextTick()
-  if (!vncInstallDialog.value?.open) vncInstallDialog.value?.showModal()
-
-  try {
-    const result = await api<TunnelInstallVNCResult>(`/tunnels/${encodeURIComponent(item.id)}/uninstall-vnc`, 'POST', {})
-    const notice = result.message || msg('tunnel.uninstallVncSuccess', [item.name])
-    vncInstallState.status = 'success'
-    vncInstallState.message = notice
-    vncInstallState.output = result.output || ''
-    if (inDialog) dialogNotice.value = notice
-    else pageNotice.value = notice
-    await refresh(true)
-  } catch (error) {
-    const text = errorText(error, 'tunnel.uninstallVncFailed')
-    vncInstallState.status = 'error'
-    vncInstallState.message = text
-    if (inDialog) dialogError.value = text
-    else pageError.value = text
-  } finally {
-    stopVncInstallTimer()
     busy.value = ''
   }
 }
@@ -773,8 +687,7 @@ async function openVNCPasswordDialog(item: Tunnel) {
   await nextTick()
   if (!vncPasswordDialog.value?.open) vncPasswordDialog.value?.showModal()
   try {
-    const result = await api<{ password: string }>(`/tunnels/${encodeURIComponent(item.id)}/reveal-vnc-password`, 'POST', {})
-    vncPasswordState.password = result.password || ''
+    vncPasswordState.password = await revealTunnelVNCPassword(item)
   } catch (error) {
     vncPasswordState.error = errorText(error, 'tunnel.vncPasswordLoadFailed')
   } finally {
@@ -805,12 +718,12 @@ function closeVncInstallDialog() {
 }
 
 async function removeTunnel(item: Tunnel) {
-  if (!window.confirm(display(msg('tunnel.deleteConfirm', [item.name])))) return
+  if (!(await confirmDeleteTunnel(item))) return
   busy.value = `delete:${item.id}`
   pageError.value = ''
   pageNotice.value = ''
   try {
-    await api(`/tunnels/${encodeURIComponent(item.id)}`, 'DELETE')
+    await deleteTunnel(item)
     if (selectedID.value === item.id) closeInstallDialog()
     await refresh()
     emit('updated')
@@ -1130,7 +1043,7 @@ defineExpose({ close, refresh })
             :disabled="!!busy || !hasVNCInstaller"
             :title="!hasVNCInstaller ? display(t('tunnel.noVncInstallerHint')) : undefined"
             data-dialog-install-vnc
-            @click="installRemoteVNC(selectedItem, true)"
+            @click="runRemoteVNC(selectedItem, 'install', true)"
           >
             {{ display(busy === `vnc:${selectedItem.id}` ? t('tunnel.installingVnc') : t('tunnel.installVncButton')) }}
           </button>
@@ -1140,7 +1053,7 @@ defineExpose({ close, refresh })
             class="tunnel-unbind-chip"
             :disabled="!!busy"
             data-dialog-uninstall-vnc
-            @click="uninstallRemoteVNC(selectedItem, true)"
+            @click="runRemoteVNC(selectedItem, 'uninstall', true)"
           >
             {{ t('tunnel.uninstallVncButton') }}
           </button>
@@ -1529,7 +1442,7 @@ defineExpose({ close, refresh })
           v-if="vncInstallState.status === 'error' && vncInstallState.tunnel"
           type="button"
           :disabled="!!busy"
-          @click="vncInstallState.mode === 'uninstall' ? uninstallRemoteVNC(vncInstallState.tunnel, false, true) : installRemoteVNC(vncInstallState.tunnel, false, true)"
+          @click="runRemoteVNC(vncInstallState.tunnel, vncInstallState.mode, false, true)"
         >
           {{ t('tunnel.installVncRetry') }}
         </button>

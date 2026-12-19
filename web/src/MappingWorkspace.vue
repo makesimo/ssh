@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { msg, t, display } from './i18n'
+import { confirmAction } from './confirm'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { api, type TargetOption } from './api'
 import MappingOpenLink from './MappingOpenLink.vue'
@@ -7,7 +8,7 @@ import MappingHelp from './MappingHelp.vue'
 import Pagination from './Pagination.vue'
 import { useServerPage, watchPageQuery, watchPageScroll } from './pagination'
 import { mappingPath, type Mapping, type MappingView, type MappingList, type MappingSummary } from './mappings-api'
-const props = withDefaults(defineProps<{ targets: TargetOption[]; overview?: boolean; summaryActive?: boolean; theme?: string }>(), { overview: false, theme: 'light' })
+const props = withDefaults(defineProps<{ targets: TargetOption[]; overview?: boolean; summaryActive?: boolean}>(), { overview: false })
 const emit = defineEmits<{ change: [summary: MappingSummary] }>()
 const editorID = useId()
 const localDesktop = ref(false)
@@ -124,7 +125,7 @@ async function save(start: boolean) {
   if (busy.value) return
   const creating = !form.id
   const old = [...items.value, ...ownList.items].find(r => r.id === form.id)
-  if (old && ['running','connecting'].includes(old.status) && !window.confirm(display(msg('text.9b8f4cb64976')))) return
+  if (old && ['running','connecting'].includes(old.status) && !(await confirmAction(display(msg('text.9b8f4cb64976'))))) return
   busy.value = 'save'; formError.value = ''
   try {
     const saved = await api<Mapping>(form.id ? mappingPath(form.id) : '/mappings', form.id ? 'PUT' : 'POST', { ...form, name: form.name.trim(), service_host: form.service_host.trim(), service_port: Number(form.service_port), listen_port: Number(form.listen_port) })
@@ -138,7 +139,7 @@ async function save(start: boolean) {
 }
 async function action(r: MappingView, op: 'start' | 'stop' | 'delete') {
   if(busy.value) return
-  if(op === 'delete' && !window.confirm(display(msg('text.132cb70421e8', [r.name])))) return
+  if(op === 'delete' && !(await confirmAction(display(msg('text.132cb70421e8', [r.name])), { danger: true }))) return
   busy.value = r.id; notice.value = ''; formError.value = ''
   try { await api(mappingPath(r.id) + (op === 'delete' ? '' : '/' + op), op === 'delete' ? 'DELETE' : 'POST', {}); await refreshAfterWrite(); notice.value = op === 'start' ? msg('text.4d37c21d40d5') : op === 'stop' ? msg('text.9713081c05ca') : msg('text.2d57dd6a67cc') }
   catch(e) { notice.value = message(e) }
@@ -156,7 +157,7 @@ onBeforeUnmount(() => { summaryGeneration++; clearInterval(timer); drawer.value?
 defineExpose({ show, refresh, counts })
 </script>
 <template>
-  <section v-if="overview" class="mapping-ui" :data-theme="theme" :aria-label="t('text.ec60cd7c6ce1')">
+  <section v-if="overview" class="mapping-ui" :aria-label="t('text.ec60cd7c6ce1')">
     <header class="page-heading mapping-page-heading"><div><h1>{{ t('text.c263674112e4') }}</h1><div class="mapping-description muted"><span>{{ t('text.54d679dc7d91') }}</span><MappingHelp inline :local-side="localSide" :local-desktop="localDesktop" /></div></div><div class="page-heading-actions"><button class="primary" :disabled="!loaded || !targets.length" @click="addGlobal">{{ t('text.9ea48f1f6488') }}</button></div></header>
     <div class="mapping-stats"><div v-for="[title, count] in stats" :key="title"><small>{{ display(title) }}</small><strong>{{ display(count) }}<small>{{ t('text.f4b3a5c9d858') }}</small></strong></div></div>
     <p v-if="list.error" class="mapping-error" role="alert">{{ display(list.error) }} <button @click="list.retry">{{ t('text.b8784c8dd563') }}</button></p><p v-if="notice" class="mapping-notice" role="status">{{ display(notice) }}</p>
@@ -175,7 +176,7 @@ defineExpose({ show, refresh, counts })
       <div v-if="loaded && !filtered.length" class="mapping-empty">{{ display(summary.total ? t('text.8edce10e7400') : t('text.fc144b45fb53')) }}</div><div v-if="!loaded" class="mapping-empty">{{ display(loadError ? t('text.1c1966d71842') : t('text.ff9620fafb3d')) }}</div><Pagination :label="t('text.d64c99930a61')" v-bind="list" @change="list.change($event, tableScroll)" />
     </div>
   </section>
-  <Teleport to="body"><dialog ref="drawer" class="mapping-ui mapping-dialog" :data-theme="theme" :aria-label="t('text.9980a68dde86')" @cancel.prevent="close">
+  <Teleport to="body"><dialog ref="drawer" class="mapping-ui mapping-dialog" :aria-label="t('text.9980a68dde86')" @cancel.prevent="close">
     <header class="mapping-dialog-heading"><div><h2>{{ display(editing ? (form.id ? t('text.4afbbdfed7e0') : t('text.e250746cb10e')) : t('text.c263674112e4')) }}</h2><small>{{ display(globalCreate ? t('text.d74277f98f8b') : targetName(currentTarget)) }}</small></div><button :disabled="!!busy" :aria-label="t('text.d1794b83ea2d')" @click="close">×</button></header>
     <div ref="drawerScroll" class="mapping-dialog-body"><MappingHelp :local-side="localSide" :local-desktop="localDesktop" /><p v-if="ownList.error" class="mapping-error" role="alert">{{ display(ownList.error) }} <button @click="ownList.retry">{{ t('text.b8784c8dd563') }}</button></p><p v-if="notice" class="mapping-notice" role="status">{{ display(notice) }}</p>
       <template v-if="!editing">
@@ -200,26 +201,17 @@ defineExpose({ show, refresh, counts })
 </template>
 <style>
 .mapping-ui {
-  --mp-bg: var(--bg-subtle, #f8f9fc);
-  --mp-card: var(--bg-surface, #ffffff);
-  --mp-text: var(--text-primary, #0f172a);
-  --mp-muted: var(--text-muted, #64748b);
-  --mp-border: var(--border-subtle, #e6e9f2);
-  --mp-border-strong: var(--border-default, #d5dbe8);
-  --mp-tint: var(--accent-soft, #eef2ff);
+  /* Local aliases of the global tokens; light and dark values come from tokens.css. */
+  --mp-bg: var(--bg-subtle);
+  --mp-card: var(--bg-surface);
+  --mp-text: var(--text-primary);
+  --mp-muted: var(--text-muted);
+  --mp-border: var(--border-subtle);
+  --mp-border-strong: var(--border-default);
+  --mp-tint: var(--accent-soft);
   color: var(--mp-text);
   font-size: 13px;
   line-height: 1.55;
-}
-
-.mapping-ui[data-theme='dark'] {
-  --mp-bg: #151a27;
-  --mp-card: #111520;
-  --mp-text: #f1f5f9;
-  --mp-muted: #76859f;
-  --mp-border: #1e2536;
-  --mp-border-strong: #293247;
-  --mp-tint: #1a2448;
 }
 
 .mapping-ui button,

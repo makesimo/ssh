@@ -50,6 +50,8 @@ func normalizeAIScope(scope string) (string, bool) {
 		return "machine", true
 	case "system":
 		return "system", true
+	case "apikey":
+		return "apikey", true
 	default:
 		return "", false
 	}
@@ -245,6 +247,12 @@ func (web *Web) authorizeAISession(r *http.Request, session AISession) error {
 		}
 		return nil
 	}
+	if session.Scope == "apikey" {
+		if !web.canAccessAPIKey(r, session.TargetID) {
+			return fail(403, "没有此 Key 的访问权限")
+		}
+		return nil
+	}
 	if !web.canAccess(r, session.TargetID) {
 		return fail(403, "没有此机器的访问权限")
 	}
@@ -295,6 +303,12 @@ func (web *Web) listAllAISessions(w http.ResponseWriter, r *http.Request) {
 			targetNames[t.ID] = t.Name
 		}
 	}
+	apiKeyNames := map[string]string{}
+	if keys, err := web.store.listAPIKeysForUser(r.Context(), userID); err == nil {
+		for _, k := range keys {
+			apiKeyNames[k.ID] = k.Name
+		}
+	}
 
 	items := make([]AISession, 0, len(rawItems))
 	for _, item := range rawItems {
@@ -302,6 +316,11 @@ func (web *Web) listAllAISessions(w http.ResponseWriter, r *http.Request) {
 			if !isAdmin {
 				continue
 			}
+		} else if item.Scope == "apikey" {
+			if !web.canAccessAPIKey(r, item.TargetID) {
+				continue
+			}
+			item.TargetName = apiKeyNames[item.TargetID]
 		} else {
 			if !web.canAccess(r, item.TargetID) {
 				continue
@@ -390,6 +409,17 @@ func (web *Web) createUnifiedAISession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		targetID = ""
+	} else if scope == "apikey" {
+		if targetID == "" || !web.canAccessAPIKey(r, targetID) {
+			apiError(w, 403, "没有此 Key 的访问权限")
+			return
+		}
+		item, err := web.store.getAPIKeyItem(r.Context(), targetID)
+		if err != nil {
+			machineFailure(w, err)
+			return
+		}
+		targetName = item.Name
 	} else {
 		if targetID == "" || !web.canAccess(r, targetID) {
 			apiError(w, 403, "没有此机器的访问权限")
@@ -434,6 +464,12 @@ func (web *Web) createAISessionWithInput(w http.ResponseWriter, r *http.Request,
 	if title == "" {
 		if scope == "system" {
 			title = "系统助手"
+		} else if scope == "apikey" {
+			if targetName != "" {
+				title = targetName
+			} else {
+				title = "Key 助手"
+			}
 		} else {
 			title = "新会话"
 		}
@@ -1623,6 +1659,25 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 				req:       r,
 				sessionID: session.ID,
 				mode:      session.Mode,
+				denyList:  cfg.DenyList,
+			}
+		}
+	} else if session.Scope == "apikey" {
+		toolScope = "apikey"
+		keyItem, err := web.store.getAPIKeyItem(r.Context(), targetID)
+		if err != nil {
+			machineFailure(w, err)
+			return
+		}
+		session.TargetName = keyItem.Name
+		systemPrompt = buildAPIKeySystemPrompt(keyItem, session.Mode, session.GenUI, web.isAdmin(r))
+		if session.Mode != "chat" {
+			executor = &gatewayAPIKeyExecutor{
+				web:       web,
+				req:       r,
+				sessionID: session.ID,
+				keyID:     targetID,
+				mode:      session.Mode,
 			}
 		}
 	} else {
@@ -1870,6 +1925,8 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 		cancelText := "已取消该操作，不会对目标机器进行任何修改。"
 		if session.Scope == "system" {
 			cancelText = "已取消该系统配置操作，未做任何修改。"
+		} else if session.Scope == "apikey" {
+			cancelText = "已取消该 Key 操作，未发起请求或执行脚本。"
 		}
 		followMsg, err := web.store.insertAIMessage(r.Context(), AIMessage{
 			SessionID: session.ID,
@@ -1884,9 +1941,13 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 
-	if session.Scope == "system" {
-		if !web.isAdmin(r) {
+	if session.Scope == "system" || session.Scope == "apikey" {
+		if session.Scope == "system" && !web.isAdmin(r) {
 			apiError(w, 403, "仅管理员可操作")
+			return
+		}
+		if session.Scope == "apikey" && !web.canAccessAPIKey(r, session.TargetID) {
+			apiError(w, 403, "没有此 Key 的访问权限")
 			return
 		}
 		if ap.PayloadEnc == "" {
@@ -1903,9 +1964,19 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 			apiError(w, 400, "审批参数解析失败")
 			return
 		}
-		sysExec := &gatewaySystemExecutor{web: web, req: r, sessionID: session.ID, mode: "full"}
 		start := time.Now()
-		out, execErr := sysExec.runSystemTool(r.Context(), ap.ToolName, args)
+		var (
+			out     string
+			execErr error
+		)
+		if session.Scope == "apikey" {
+			keyExec := &gatewayAPIKeyExecutor{web: web, req: r, sessionID: session.ID, keyID: session.TargetID, mode: "full"}
+			out, execErr = keyExec.runAPIKeyTool(r.Context(), ap.ToolName, args)
+		} else {
+			cfg, _ := web.store.loadStoredAISettings(r.Context())
+			sysExec := &gatewaySystemExecutor{web: web, req: r, sessionID: session.ID, mode: "full", denyList: cfg.DenyList}
+			out, execErr = sysExec.runSystemTool(r.Context(), ap.ToolName, args)
+		}
 		if execErr != nil {
 			machineFailure(w, execErr)
 			return

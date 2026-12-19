@@ -300,7 +300,7 @@ test('Global AI settings, categorized AI shortcuts, per-machine chat model/think
     await thinkingSelect.selectOption('high')
 
     // Composer top shows at most 4 quick prompts inline and puts the rest into the More dropdown; no + Terminal button.
-    await expect(aiPanel.locator('.ai-quick-prompts > .ai-quick-chip.is-prompt')).toHaveCount(4)
+    await expect(aiPanel.locator('.ai-quick-prompts > .ai-quick-chip.is-prompt')).toHaveCount(3)
     const moreBtn = aiPanel.locator('.ai-more-trigger')
     await expect(moreBtn).toBeVisible()
     await moreBtn.click()

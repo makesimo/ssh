@@ -6,7 +6,7 @@ export type AIProtocol = 'openai-compat' | 'anthropic-compat' | 'gemini-compat'
 export type AIEngineMode = 'auto' | 'pi' | 'builtin'
 export type AIMode = 'chat' | 'readonly' | 'ask' | 'full'
 export type AIThinking = 'off' | 'low' | 'medium' | 'high'
-export type AIScope = 'machine' | 'system'
+export type AIScope = 'machine' | 'system' | 'apikey'
 
 export interface AIModelView {
   id: string

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { msg, t, display, locale, formatDate } from './i18n'
+import { confirmAction } from './confirm'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api, type Target, type TargetOption, type GlobalIP, type Me, type PutResult } from './api'
 const MachinePage = defineAsyncComponent(() => import('./MachinePage.vue'))
 const AIWorkspace = defineAsyncComponent(() => import('./AIWorkspace.vue'))
+const ApiKeyWorkspace = defineAsyncComponent(() => import('./ApiKeyWorkspace.vue'))
 const VncWindowPage = defineAsyncComponent(() => import('./VncWindowPage.vue'))
 import { native, onDesktopEvent, type DesktopInfo, type RemoteServerEntry } from './desktop'
+import { applyMobileViewportMode, isMobilePhone } from './mobile'
 import ServerSwitchDialog from './ServerSwitchDialog.vue'
 import { formatServerHost, normalizeServerURL } from './server-endpoints'
 import TerminalQuickActions from './TerminalQuickActions.vue'
@@ -13,6 +16,7 @@ const shortcutManager = ref<InstanceType<typeof TerminalQuickActions>>()
 import AccountWorkspace from './AccountWorkspace.vue'
 const accountWorkspace = ref<InstanceType<typeof AccountWorkspace>>()
 const aiWorkspace = ref<{ refresh?: () => Promise<void> }>()
+const apiKeyWorkspace = ref<{ refresh?: () => Promise<void> }>()
 import TunnelWorkspace from './TunnelWorkspace.vue'
 import type { Tunnel, TunnelOption } from './tunnels'
 const tunnelWorkspace = ref<InstanceType<typeof TunnelWorkspace>>()
@@ -25,6 +29,7 @@ const programUpdate = ref<InstanceType<typeof ProgramUpdate>>()
 import LanguageSwitcher from './LanguageSwitcher.vue'
 import RelayCredentials from './RelayCredentials.vue'
 import NoteDialog from './NoteDialog.vue'
+import ConfirmHost from './ConfirmHost.vue'
 const noteDialog = ref<InstanceType<typeof NoteDialog>>()
 const copyNotice = ref('')
 const copyNoticeWarn = ref(false)
@@ -308,7 +313,7 @@ async function saveDesktopSettings() {
   busy.value = 'desktop'
   try {
     await updateDesktop()
-    const confirmed = !desktopInfo.value!.active || window.confirm(display(msg('text.8f802af71f31')))
+    const confirmed = !desktopInfo.value!.active || (await confirmAction(display(msg('text.8f802af71f31'))))
     if (!confirmed) return
     await native!.SaveSettings({ ...desktopSettings, port: Number(desktopSettings.port) }, true)
     await updateDesktop(); me.value = await api<Me>('/me')
@@ -364,10 +369,10 @@ const targetList = useServerPage<Target>('/targets', () => {
 }, undefined, 50)
 const targets = computed(() => targetList.items)
 const targetScroll = ref<HTMLElement>(), globalScroll = ref<HTMLElement>()
-type WorkspaceTab = 'targets' | 'tunnels' | 'mappings' | 'ai' | 'users'
+type WorkspaceTab = 'targets' | 'tunnels' | 'mappings' | 'apikeys' | 'ai' | 'users'
 const activeTabStorageKey = 'ssh-gateway:active-tab'
 function parseWorkspaceTab(value?: string | null): WorkspaceTab | null {
-  if (value === 'targets' || value === 'tunnels' || value === 'mappings' || value === 'ai' || value === 'users') return value
+  if (value === 'targets' || value === 'tunnels' || value === 'mappings' || value === 'apikeys' || value === 'ai' || value === 'users') return value
   return null
 }
 function loadInitialTab(): WorkspaceTab {
@@ -401,11 +406,94 @@ function persistTab(value: WorkspaceTab) {
 }
 const tab = ref<WorkspaceTab>(loadInitialTab())
 const aiWorkspaceMounted = ref(false)
-watch([tab, () => me.value?.is_admin], ([nextTab, isAdmin]) => {
+const apiKeyWorkspaceMounted = ref(false)
+const aiFloatingOpenStorageKey = 'ssh-gateway:ai-floating-open'
+function loadAIFloatingOpen(): boolean {
+  try {
+    return localStorage.getItem(aiFloatingOpenStorageKey) === '1'
+  } catch {
+    return false
+  }
+}
+const aiFloatingOpen = ref(loadAIFloatingOpen())
+const isMobileDevice = isMobilePhone()
+const mobileAIPromptDismissedStorageKey = 'ssh-gateway:mobile-ai-prompt-dismissed'
+function loadMobileAIPromptDismissed(): boolean {
+  try {
+    return sessionStorage.getItem(mobileAIPromptDismissedStorageKey) === '1'
+  } catch {
+    return false
+  }
+}
+const mobileAIPromptDismissed = ref(loadMobileAIPromptDismissed())
+const mobileAIPromptDialog = ref<HTMLDialogElement>()
+const mobileAIMode = computed(() => isMobileDevice && !!me.value?.is_admin && tab.value === 'ai' && !detached && !terminal.value)
+const shouldShowMobileAIPrompt = computed(() => (
+  isMobileDevice
+  && !loading.value
+  && !!me.value?.is_admin
+  && !detached
+  && !terminal.value
+  && tab.value !== 'ai'
+  && !mobileAIPromptDismissed.value
+))
+function dismissMobileAIPrompt() {
+  mobileAIPromptDismissed.value = true
+  try { sessionStorage.setItem(mobileAIPromptDismissedStorageKey, '1') } catch {}
+  if (mobileAIPromptDialog.value?.open) mobileAIPromptDialog.value.close()
+}
+function goToMobileAI() {
+  if (mobileAIPromptDialog.value?.open) mobileAIPromptDialog.value.close()
+  tab.value = 'ai'
+}
+function switchFromMobileAIToDesktop() {
+  dismissMobileAIPrompt()
+  tab.value = 'targets'
+}
+watch(mobileAIMode, (active) => {
+  applyMobileViewportMode(isMobileDevice, active)
+}, { immediate: true })
+watch(shouldShowMobileAIPrompt, (show) => {
+  if (show) {
+    void nextTick(() => {
+      if (mobileAIPromptDialog.value && !mobileAIPromptDialog.value.open) {
+        mobileAIPromptDialog.value.showModal()
+      }
+    })
+  } else if (mobileAIPromptDialog.value?.open) {
+    mobileAIPromptDialog.value.close()
+  }
+}, { immediate: true })
+watch(aiFloatingOpen, (open) => {
+  try {
+    localStorage.setItem(aiFloatingOpenStorageKey, open ? '1' : '0')
+  } catch {}
+})
+function openAIFloating() {
+  if (isMobileDevice) {
+    tab.value = 'ai'
+    return
+  }
+  aiWorkspaceMounted.value = true
+  aiFloatingOpen.value = true
+}
+function handleAISystemChanged() {
+  void refresh()
+  if (tab.value === 'users') void accountWorkspace.value?.refresh()
+  else if (tab.value === 'tunnels') void tunnelWorkspace.value?.refresh()
+  else if (tab.value === 'mappings') void mappings.value?.refresh()
+  else if (tab.value === 'apikeys') void apiKeyWorkspace.value?.refresh?.()
+}
+watch([tab, aiFloatingOpen, () => me.value?.is_admin, () => me.value?.has_api_keys], ([nextTab, isFloatingOpen, isAdmin, hasAPIKeys]) => {
   if (!isAdmin) {
     aiWorkspaceMounted.value = false
-  } else if (nextTab === 'ai') {
+  } else if (nextTab === 'ai' || (!isMobileDevice && isFloatingOpen)) {
     aiWorkspaceMounted.value = true
+  }
+  if (!isAdmin && !hasAPIKeys) {
+    apiKeyWorkspaceMounted.value = false
+  } else if (nextTab === 'apikeys') {
+    apiKeyWorkspaceMounted.value = true
   }
 }, { immediate: true })
 const globalList = useServerPage<GlobalIP>('/global-ips')
@@ -609,6 +697,7 @@ async function refreshCurrentView() {
     else if (tab.value === 'tunnels') tasks.push(tunnelWorkspace.value?.refresh() ?? Promise.resolve())
     else if (tab.value === 'mappings') tasks.push(mappings.value?.refresh() ?? Promise.resolve())
     else if (tab.value === 'ai') tasks.push(aiWorkspace.value?.refresh?.() ?? Promise.resolve())
+    else if (tab.value === 'apikeys') tasks.push(apiKeyWorkspace.value?.refresh?.() ?? Promise.resolve())
     await Promise.allSettled(tasks)
   } finally {
     const remaining = 320 - (Date.now() - started)
@@ -640,7 +729,7 @@ async function restore() {
       await loadRememberedLogin()
       throw error
     }
-    if (!me.value.is_admin && tab.value !== 'targets') tab.value = 'targets'
+    if (!me.value.is_admin && tab.value !== 'targets' && !(tab.value === 'apikeys' && me.value.has_api_keys)) tab.value = 'targets'
     await refresh()
     if (detached) {
       if (detachedVncKind === 'tunnel' && detachedTunnelID) {
@@ -719,6 +808,9 @@ function clearSession() {
   activeConnections.value = null
   globalSummary.value = []
   tab.value = 'targets'
+  mobileAIPromptDismissed.value = false
+  if (mobileAIPromptDialog.value?.open) mobileAIPromptDialog.value.close()
+  try { sessionStorage.removeItem(mobileAIPromptDismissedStorageKey) } catch {}
   try { sessionStorage.removeItem(activeTabStorageKey) } catch {}
   try { localStorage.removeItem(activeTabStorageKey) } catch {}
   mappingSummary.value = { total: 0, running: 0, stopped: 0, error: 0, by_target: {} }; search.value = ''; tagFilter.value = ''
@@ -789,6 +881,10 @@ async function openEditor(target?: Target) {
   closeActionMenu()
   creatingTarget = !target
   if (me.value?.is_admin) await editor.value?.show(target)
+}
+function openNote(target: Target) {
+  closeActionMenu()
+  noteDialog.value?.show(target)
 }
 async function duplicateTarget(target: Target) {
   closeActionMenu()
@@ -879,6 +975,8 @@ const pageTitle = computed(() => {
         ? t('tunnel.nav')
         : tab.value === 'ai'
           ? t('ai.nav')
+          : tab.value === 'apikeys'
+            ? t('apiKeys.nav')
           : t('text.7f4405d07770')
   return formatSectionTitle(section, brand)
 })
@@ -948,13 +1046,14 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
 
   <VncWindowPage v-else-if="detachedVnc && (vncTarget || vncTunnel)" :target="vncTarget" :tunnel="vncTunnel" :selection="params.get('connection') || ''" />
   <main v-else-if="detached" class="loading"><p v-if="detachedError" role="alert">{{ display(detachedError) }}</p><p v-else>{{ t('text.75b2d2120793') }}</p></main>
-  <div v-else class="app-layout" :class="{ 'sidebar-collapsed': sidebarCollapsed }" :inert="!!terminal">
+  <div v-else class="app-layout" :class="{ 'sidebar-collapsed': sidebarCollapsed, 'mobile-ai-layout': mobileAIMode }" :inert="!!terminal">
     <aside id="workspace-sidebar" class="sidebar">
       <div class="brand"><div class="brand-symbol">&gt;_</div><div><strong>{{ t('text.267e3e1a658d') }}</strong><small>{{ t('text.66c649904a85') }}</small></div></div>
       <div class="nav-label">{{ t('text.6fed7e860168') }}</div>
       <button class="nav-item" :class="{ active: tab === 'targets' }" :aria-label="t('text.7f4405d07770')" :title="t('text.7f4405d07770')" @click="tab = 'targets'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6.5" rx="2"/><rect x="3" y="13.5" width="18" height="6.5" rx="2"/><circle cx="7" cy="7.25" r="1" fill="currentColor" stroke="none"/><circle cx="7" cy="16.75" r="1" fill="currentColor" stroke="none"/></svg></span><span class="nav-text">{{ t('text.7f4405d07770') }}</span> <span class="nav-count">{{ display(targetStats.total) }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'mappings' }" :aria-label="t('text.c263674112e4')" :title="t('text.c263674112e4')" @click="tab = 'mappings'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4 4 4"/><path d="M3 8h14a4 4 0 0 1 4 4"/><path d="m17 20 4-4-4-4"/><path d="M21 16H7a4 4 0 0 1-4-4"/></svg></span><span class="nav-text">{{ t('text.c263674112e4') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'tunnels' }" :aria-label="t('tunnel.nav')" :title="t('tunnel.nav')" @click="tab = 'tunnels'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/><path d="M5 6v12"/></svg></span><span class="nav-text">{{ t('tunnel.nav') }}</span> <span v-if="tunnelOptions.length" class="nav-count">{{ display(`${onlineTunnelCount}/${tunnelOptions.length}`) }}</span></button>
+      <button v-if="me.is_admin || me.has_api_keys" class="nav-item" :class="{ active: tab === 'apikeys' }" :aria-label="t('apiKeys.nav')" :title="t('apiKeys.nav')" @click="tab = 'apikeys'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4"/><path d="m18 5 2 2"/><path d="m15 8 2 2"/></svg></span><span class="nav-text">{{ t('apiKeys.nav') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'ai' }" :aria-label="t('ai.nav')" :title="t('ai.nav')" @click="tab = 'ai'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="14" r="1" fill="currentColor" stroke="none"/></svg></span><span class="nav-text">{{ t('ai.nav') }}</span></button>
       <div v-if="me.is_admin" class="nav-divider" aria-hidden="true"></div>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'users' }" :aria-label="t('text.50112fbf8b9e')" :title="t('text.50112fbf8b9e')" @click="tab = 'users'"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1.5a6.5 6.5 0 0 1 13 0V20"/></svg></span><span class="nav-text">{{ t('text.50112fbf8b9e') }}</span></button>
@@ -978,17 +1077,29 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
       </div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><button class="text-button sidebar-toggle-button" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" :aria-label="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" :title="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" @click="toggleSidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span>{{ t('text.6fed7e860168') }} <span class="separator">/</span> {{ display(tab === 'targets' ? t('text.7f4405d07770') : tab === 'tunnels' ? t('tunnel.nav') : tab === 'mappings' ? t('text.c263674112e4') : tab === 'ai' ? t('ai.nav') : t('text.44d36735fde5')) }}</span><div class="admin-menu"><button type="button" class="topbar-refresh-button" :class="{ refreshing }" :disabled="refreshing" :aria-busy="refreshing" :aria-label="t('layout.refreshTitle')" :title="t('layout.refreshTitle')" @click="refreshCurrentView"><svg class="topbar-refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>{{ t('layout.refresh') }}</span></button><div class="language-theme-controls"><button class="text-button theme-toggle" :aria-label="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" :title="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" @click="changeTheme"><span aria-hidden="true"><svg v-if="theme === 'light'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></span> {{ display(theme === 'light' ? t('text.ed7d2c54184b') : t('text.f56e7eff58bf')) }}</button><LanguageSwitcher v-if="!terminal" /></div><span v-if="!native" class="avatar">{{ display(me.is_admin ? t('text.0f9effe3a253') : t('text.04e45efb3be8')) }}</span><span v-if="!native">{{ display(me.is_admin ? t('text.e19796712f1c') : me.username) }}</span><div v-if="native" class="settings-menu">
+      <header class="topbar"><button class="text-button sidebar-toggle-button" aria-controls="workspace-sidebar" :aria-expanded="!sidebarCollapsed" :aria-label="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" :title="t(sidebarCollapsed ? 'layout.expandMenu' : 'layout.collapseMenu')" @click="toggleSidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span>{{ t('text.6fed7e860168') }} <span class="separator">/</span> {{ display(tab === 'targets' ? t('text.7f4405d07770') : tab === 'tunnels' ? t('tunnel.nav') : tab === 'mappings' ? t('text.c263674112e4') : tab === 'apikeys' ? t('apiKeys.nav') : tab === 'ai' ? t('ai.nav') : t('text.44d36735fde5')) }}</span><div class="admin-menu"><button type="button" class="topbar-refresh-button" :class="{ refreshing }" :disabled="refreshing" :aria-busy="refreshing" :aria-label="t('layout.refreshTitle')" :title="t('layout.refreshTitle')" @click="refreshCurrentView"><svg class="topbar-refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>{{ t('layout.refresh') }}</span></button><div class="language-theme-controls"><button class="text-button theme-toggle" :aria-label="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" :title="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" @click="changeTheme"><span aria-hidden="true"><svg v-if="theme === 'light'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></span> {{ display(theme === 'light' ? t('text.ed7d2c54184b') : t('text.f56e7eff58bf')) }}</button><LanguageSwitcher v-if="!terminal" /></div><span v-if="!native" class="avatar">{{ display(me.is_admin ? t('text.0f9effe3a253') : t('text.04e45efb3be8')) }}</span><span v-if="!native">{{ display(me.is_admin ? t('text.e19796712f1c') : me.username) }}</span><div v-if="native" class="settings-menu">
 <button class="text-button menu-trigger" popovertarget="desktop-account-menu" @click="positionDesktopMenu"><span>{{ me.is_admin ? t('text.e19796712f1c') : me.username }}</span><svg class="menu-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
 <div id="desktop-account-menu" ref="desktopMenu" popover class="compact-menu" @click="desktopMenu?.hidePopover()">
 <button v-if="me.is_admin && !isRemoteActive" @click="openDesktopSettings">{{ t('text.108498328f97') }}</button><button class="desktop-session-action" @click="logout">{{ t('text.3ab8cc15939f') }}</button><button @click="native.Quit()">{{ t('text.b0d269c8707c') }}</button></div></div><button v-if="!native" class="text-button" @click="logout">{{ t('text.498e1d59b4d7') }}</button></div></header>
-      <div class="workspace-scroll" :class="{ 'workspace-scroll-ai': tab === 'ai' }">
-      <main class="content" :class="{ 'content-ai': tab === 'ai' }"><div v-if="desktopInfo?.error" class="notice notice-error" role="alert">{{ display(desktopInfo.error) }}<button v-if="me.is_admin" @click="openDesktopSettings">{{ t('text.06af026e91b8') }}</button></div>
+      <div class="workspace-scroll" :class="{ 'workspace-scroll-ai': tab === 'ai' || tab === 'apikeys' }">
+      <main class="content" :class="{ 'content-ai': tab === 'ai' || tab === 'apikeys' }"><div v-if="desktopInfo?.error" class="notice notice-error" role="alert">{{ display(desktopInfo.error) }}<button v-if="me.is_admin" @click="openDesktopSettings">{{ t('text.06af026e91b8') }}</button></div>
         <div v-if="notice && noticeError" class="notice notice-error" role="alert"><span>{{ display(notice) }}</span><button :aria-label="t('text.d301bc125833')" @click="notice = ''">×</button></div>
         <AccountWorkspace v-if="me.is_admin" ref="accountWorkspace" :active="tab === 'users'" :targets="targetOptions" />
         <TunnelWorkspace v-if="me.is_admin" ref="tunnelWorkspace" :active="tab === 'tunnels'" @copied="showCopyNotice" @updated="refreshTunnelOptions" />
-        <MappingWorkspace v-if="me.is_admin" ref="mappings" :theme="theme" :targets="targetOptions" :overview="tab === 'mappings' && !terminal" :summary-active="tab === 'targets' && !terminal" @change="mappingSummary = $event" />
-        <AIWorkspace v-if="me.is_admin && aiWorkspaceMounted" ref="aiWorkspace" :active="tab === 'ai'" :can-manage="me.is_admin" @system-changed="refresh()" />
+        <MappingWorkspace v-if="me.is_admin" ref="mappings" :targets="targetOptions" :overview="tab === 'mappings' && !terminal" :summary-active="tab === 'targets' && !terminal" @change="mappingSummary = $event" />
+        <ApiKeyWorkspace v-if="(me.is_admin || me.has_api_keys) && apiKeyWorkspaceMounted" v-show="tab === 'apikeys'" ref="apiKeyWorkspace" :active="tab === 'apikeys'" :can-manage="me.is_admin" />
+        <AIWorkspace
+          v-if="me.is_admin && aiWorkspaceMounted"
+          ref="aiWorkspace"
+          :active="tab === 'ai' || (!isMobileDevice && aiFloatingOpen && !terminal)"
+          :floating="tab !== 'ai'"
+          :mobile="mobileAIMode"
+          :can-manage="me.is_admin"
+          @system-changed="handleAISystemChanged"
+          @minimize="aiFloatingOpen = false"
+          @open-full-page="tab = 'ai'"
+          @open-desktop="switchFromMobileAIToDesktop"
+        />
         <div v-if="tab === 'targets'" class="page-heading"><div><h1>{{ t('text.7f4405d07770') }}</h1><p class="muted">{{ t('text.85dc6c6b1f86') }}</p></div><div v-if="me.is_admin" class="page-heading-actions"><button type="button" :aria-label="t('text.e57488851025')" @click="showGlobalIPs">{{ t('text.71b11c26ac9c') }}<span v-if="activeGlobalIPs.length" class="badge">{{ display(activeGlobalIPs.length) }}</span></button><button @click="shortcutManager?.manage()">{{ t('text.c813e695f267') }}</button><button class="primary" @click="openEditor()">{{ t('text.2715b6599085') }}</button></div></div>
 
         <template v-if="tab === 'targets'">
@@ -997,16 +1108,28 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
             <div v-if="targetStats.total === 0 && targetList.loaded" class="empty-state"><div class="empty-icon">&gt;_</div><h2>{{ display(me.is_admin ? t('text.f2343b3efc72') : t('text.f2e680c6c362')) }}</h2><p class="muted">{{ display(me.is_admin ? t('text.e381a908b5ba') : t('text.35170ca96dbd')) }}</p><button v-if="me.is_admin" @click="openEditor()">{{ t('text.2715b6599085') }}</button></div>
             <div v-else-if="filtered.length === 0" class="empty-state"><p>{{ t('text.7b0272977a09') }}</p><button @click="search = ''; tagFilter = ''">{{ t('text.ee32f25f7050') }}</button></div>
             <div v-else ref="targetScroll" class="table-scroll"><table class="ssh-connections-table"><thead><tr><th class="seq-heading"><button type="button" class="table-sort-btn" :class="{ active: targetSort === 'seq' }" @click="targetSort = 'seq'">{{ t('layout.seq') }}<span v-if="targetSort === 'seq'" aria-hidden="true"> ↑</span></button></th><th class="tag-heading"><button type="button" class="table-sort-btn" :class="{ active: targetSort === 'tag' }" @click="targetSort = 'tag'">{{ t('text.1d0fd5f9336d') }}<span v-if="targetSort === 'tag'" aria-hidden="true"> ↑</span></button></th><th>{{ t('text.9d39d0195c94') }}</th><th>{{ t('text.6320b4a8722a') }}</th><th>{{ t('text.7977db408132') }}</th><th>{{ t('layout.relayChannel') }}</th><th class="actions-heading">{{ t('text.ed31fbb483ee') }}</th></tr></thead><tbody><tr v-for="(target, index) in filtered" :key="target.id"><td class="seq-cell">{{ display(target.seq ?? (targetList.page - 1) * targetList.pageSize + index + 1) }}</td><td class="tag-cell"><div v-if="target.tags?.length" class="target-tags" :title="target.tags.join(' / ')"><span v-for="tag in target.tags" :key="tag" class="badge">{{ display(tag) }}</span></div><span v-else class="muted">—</span></td><td><div class="target-title"><div><div class="target-primary-row"><span class="target-address" :title="`${target.host}:${target.port}`">{{ display(target.host) }}<span class="target-port">:{{ display(target.port) }}</span></span></div><div class="target-meta-row"><strong class="target-name" :title="display(target.name)">{{ display(target.name) }}</strong><span v-if="target.os_type === 'windows'" class="target-os-badge">Windows</span><small v-if="target.tunnel_id && tunnelLabel(target.tunnel_id)" class="target-tunnel" :class="{ online: tunnelOptionByID(target.tunnel_id)?.online }" :title="display(t('target.tunnelVia', [tunnelLabel(target.tunnel_id)]))"><i></i>{{ display(t('target.tunnelVia', [tunnelLabel(target.tunnel_id)])) }} · {{ display(tunnelOptionByID(target.tunnel_id)?.online ? t('tunnel.statusOnline') : t('tunnel.statusOffline')) }}</small><small v-if="target.jump_target_id && jumpTargetLabel(target.jump_target_id)" class="target-jump" :title="display(t('target.jumpVia', [jumpTargetLabel(target.jump_target_id)]))">↪ {{ display(t('target.jumpVia', [jumpTargetLabel(target.jump_target_id)])) }}</small><small v-if="target.remark" class="target-remark" :title="display(target.remark)">{{ display(target.remark) }}</small></div></div></div></td><td><div class="target-status-mappings"><span class="status-pill" :class="{ disabled: !target.enabled }"><i></i>{{ display(target.enabled ? t('text.8a4ef3e48e4e') : t('text.bc5a87a757a5')) }}</span></div></td><td class="connection-access-cell"><span class="polished-select account-select"><select class="connection-account-select" :aria-label="display(target.name + t('text.79c3a049f169'))" :value="display(currentConnection(target))" @change="selectConnection(target, ($event.target as HTMLSelectElement).value)"><option v-for="relay in relayOptions(target)" :key="relay.id" :value="display(relay.id)" :disabled="!relayActive(relay)" :title="display(relay.username)">{{ t('text.dc4b05496399') }} {{ display(shortRelayLabel(target, relay)) }}</option><template v-if="me.is_admin"><option v-for="login in loginOptions(target)" :key="login.id" :value="display('server:' + login.id)">{{ t('text.939fd941988b') }} {{ display(login.user) }}</option></template></select></span><small v-if="currentConnection(target).startsWith('server:')" class="server-account-warning">{{ t('text.6d3dd5ccccf6') }}</small></td><td class="relay-channel-cell"><div class="relay-channel-picker"><span class="polished-select relay-channel-select"><select class="connection-channel-select" :aria-label="display(target.name + t('relayEntry.selectChannel'))" :title="display(formatEntryAddress(currentChannel(target) === 'external' ? externalRelayEntry : localRelayEntry))" :value="currentChannel(target)" :disabled="currentConnection(target).startsWith('server:')" @change="selectChannel(target, $event.target as HTMLSelectElement)"><option value="local" :title="display(formatEntryAddress(localRelayEntry))">{{ t('relayEntry.shortLocal') }}</option><option value="external" :title="display(externalRelayEntry ? formatEntryAddress(externalRelayEntry) : t('relayEntry.configureExternal'))">{{ t('relayEntry.shortExternal') }}</option></select></span></div></td><td><div class="row-actions"><button class="copy-connect-button" :disabled="!currentConnection(target).startsWith('server:') && (!target.enabled || !relayOptions(target).some(r => r.id === currentConnection(target) && relayActive(r)))" @click="connectionDialog?.copyTarget(target, currentConnection(target), currentChannel(target))">{{ display(currentConnection(target).startsWith('server:') ? t('text.872fdffc7054') : t('text.c4a5b222e09d')) }}</button><button class="terminal-button" @click="openTerminal(target)">{{ t('text.aac0c509aacb') }}</button><button v-if="target.vnc_enabled" type="button" class="vnc-window-button" data-open-target-vnc :disabled="!target.enabled" @click="openTargetVNC(target)">{{ t('vnc.openWindowButton') }}</button><button v-if="me.is_admin" type="button" :disabled="!!busy" @click="openEditor(target)">{{ t('text.051836569928') }}</button><button type="button" class="row-more-button" aria-haspopup="menu" :aria-expanded="openActionMenu === target.id" :aria-label="t('layout.moreActions')" :title="t('layout.moreActions')" @click.stop="toggleActionMenu(target, $event)">···</button></div></td></tr></tbody></table></div>
-            <div v-if="actionMenuTarget" class="row-action-menu" role="menu" :aria-label="t('layout.moreActions')" :style="actionMenuStyle"><button type="button" role="menuitem" @click="const target = actionMenuTarget; closeActionMenu(); if (target) noteDialog?.show(target)">{{ t('text.b778e307964f') }}</button><button v-if="me.is_admin" type="button" role="menuitem" :disabled="!!busy" @click="actionMenuTarget && duplicateTarget(actionMenuTarget)">{{ t('target.duplicate') }}</button><button v-if="me.is_admin" type="button" role="menuitem" class="danger-text" :disabled="!!busy" @click="actionMenuTarget && askDelete(actionMenuTarget)">{{ t('text.2f9daa828907') }}</button></div>
+            <div v-if="actionMenuTarget" class="row-action-menu" role="menu" :aria-label="t('layout.moreActions')" :style="actionMenuStyle"><button type="button" role="menuitem" @click="actionMenuTarget && openNote(actionMenuTarget)">{{ t('text.b778e307964f') }}</button><button v-if="me.is_admin" type="button" role="menuitem" :disabled="!!busy" @click="actionMenuTarget && duplicateTarget(actionMenuTarget)">{{ t('target.duplicate') }}</button><button v-if="me.is_admin" type="button" role="menuitem" class="danger-text" :disabled="!!busy" @click="actionMenuTarget && askDelete(actionMenuTarget)">{{ t('text.2f9daa828907') }}</button></div>
             <p v-if="targetList.error" class="error" role="alert">{{ display(targetList.error) }} <button @click="targetList.retry">{{ t('text.b8784c8dd563') }}</button></p>
             <Pagination :label="t('text.ded17f7f73fb')" v-bind="targetList" @change="targetList.change($event, targetScroll)" />
             <div class="list-footer"><span class="status-dot"></span> {{ t('text.2ec469ec1e8b') }}</div>
           </section>
         </template>
-        <footer v-if="tab !== 'ai'" class="workspace-footer">{{ t('text.267e3e1a658d') }} <span>{{ t('text.eac9ab31d4ea') }}</span></footer>
+        <footer v-if="tab !== 'ai' && tab !== 'apikeys'" class="workspace-footer">{{ t('text.267e3e1a658d') }} <span>{{ t('text.eac9ab31d4ea') }}</span></footer>
       </main>
       </div>
     </div>
+
+    <button
+      v-if="me.is_admin && tab !== 'ai' && !terminal && (isMobileDevice || !aiFloatingOpen)"
+      type="button"
+      class="ai-floating-fab"
+      :aria-label="t(isMobileDevice ? 'ai.mobilePromptAction' : 'ai.floatingOpen')"
+      :title="t(isMobileDevice ? 'ai.mobilePromptAction' : 'ai.floatingOpen')"
+      @click="openAIFloating"
+    >
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="14" r="1" fill="currentColor" stroke="none"/></svg>
+      <span>{{ t('ai.floatingButtonShort') }}</span>
+    </button>
 
     <TerminalQuickActions v-if="me.is_admin" ref="shortcutManager" manager-only target-id="" target-name="" :connected="false" :has-terminal="false" :can-manage="true" />
     <dialog v-if="me.is_admin" ref="globalDialog" class="global-ip-dialog" aria-labelledby="global-ip-heading">
@@ -1059,6 +1182,26 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
         <p v-if="desktopError" class="error" role="alert">{{ display(desktopError) }}</p>
       </div>
     </dialog>
+    <dialog
+      v-if="isMobileDevice && me.is_admin"
+      ref="mobileAIPromptDialog"
+      class="mobile-ai-prompt-dialog"
+      aria-labelledby="mobile-ai-prompt-heading"
+      @cancel.prevent="dismissMobileAIPrompt"
+    >
+      <div class="mobile-ai-prompt-body">
+        <div class="mobile-ai-prompt-icon" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="14" r="1" fill="currentColor" stroke="none"/></svg>
+        </div>
+        <h2 id="mobile-ai-prompt-heading">{{ t('ai.mobilePromptTitle') }}</h2>
+        <p class="mobile-ai-prompt-desc">{{ t('ai.mobilePromptDesc') }}</p>
+        <div class="mobile-ai-prompt-actions">
+          <button type="button" class="primary mobile-ai-prompt-primary" @click="goToMobileAI">{{ t('ai.mobilePromptAction') }}</button>
+          <button type="button" class="mobile-ai-prompt-secondary" @click="dismissMobileAIPrompt">{{ t('ai.mobilePromptStay') }}</button>
+        </div>
+      </div>
+    </dialog>
+
     <dialog ref="deleteDialog" class="small-dialog" @close="pendingDelete = null; deleteError = ''"><div class="dialog-heading"><h2>{{ t('text.92e11347ed70') }}</h2></div><div class="dialog-content"><p>{{ t('text.9fad3beb4471') }}{{ display(pendingDelete?.name) }}{{ t('text.18f62bfaba71') }}</p><p v-if="deleteError" class="error" role="alert">{{ display(deleteError) }}</p></div><div class="dialog-footer"><button @click="deleteDialog?.close()">{{ t('text.2cd0f3be8738') }}</button><button class="danger" :disabled="!!busy" @click="remove">{{ t('text.a3ea3c17b401') }}</button></div></dialog>
   </div>
   <MachinePage v-if="me && terminal" ref="machinePage" :key="terminal.id" :target="terminal" :jump-target-name="jumpTargetLabel(terminal.jump_target_id)" :tunnel-name="tunnelLabel(terminal.tunnel_id)" :tunnel-online="tunnelOptionByID(terminal.tunnel_id)?.online" :user-key="me.id || me.username" :detached="detached" :selection="params.get('connection') || ''" :can-manage="me.is_admin" @close="terminal = null" @edit="editFromMachine" />
@@ -1077,4 +1220,5 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
     <div class="dialog-content">{{ t('text.3e9f77854cb0') }}</div>
     <div class="dialog-footer"><button @click="quitDialog?.close()">{{ t('text.2cd0f3be8738') }}</button><button class="danger" @click="native.ConfirmQuit()">{{ t('text.b0d269c8707c') }}</button></div>
   </dialog>
+  <ConfirmHost />
 </template>

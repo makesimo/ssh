@@ -170,6 +170,92 @@ func systemToolSpecs() []aiToolSpec {
 				"required": []string{"id"},
 			},
 		},
+		{
+			Name:        "sys_list_api_keys",
+			Label:       "List API Keys",
+			Description: "List all managed API keys (id, name, tag, base_url, remark, masked_key, has_secret). Never returns raw secrets.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string", "description": "Optional substring filter on name, tag, base_url, or remark"},
+					"tag":   map[string]any{"type": "string", "description": "Optional exact tag filter"},
+				},
+			},
+		},
+		{
+			Name:        "sys_save_api_key",
+			Label:       "Save API Key",
+			Description: "Create or update a managed API key entry. Omit id to create; pass id to update. Secrets are encrypted at rest and never echoed back.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":       map[string]any{"type": "string", "description": "Existing API key ID for update; omit to create"},
+					"name":     map[string]any{"type": "string", "description": "Display name (required when creating)"},
+					"tag":      map[string]any{"type": "string", "description": "Optional group/provider tag"},
+					"base_url": map[string]any{"type": "string", "description": "Optional API base URL"},
+					"remark":   map[string]any{"type": "string", "description": "Optional remark/usage hint"},
+					"key":      map[string]any{"type": "string", "description": "API key value (required when creating; omit to keep unchanged when updating)"},
+					"secret":   map[string]any{"type": "string", "description": "Optional API secret value (omit to keep unchanged when updating)"},
+					"purpose":  map[string]any{"type": "string", "description": "Short Chinese summary of this change"},
+				},
+			},
+		},
+		{
+			Name:        "sys_delete_api_key",
+			Label:       "Delete API Key",
+			Description: "Delete a managed API key entry by id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":      map[string]any{"type": "string", "description": "API key ID to delete"},
+					"purpose": map[string]any{"type": "string", "description": "Short Chinese explanation"},
+				},
+				"required": []string{"id"},
+			},
+		},
+		{
+			Name:        "remote_inspect",
+			Label:       "Run Read-Only SSH Inspection",
+			Description: "Connect directly to a configured remote SSH host and run a read-only diagnostic command (e.g. uname, df, free, ps, ss, systemctl status, journalctl, docker ps). Call sys_list_targets first to get the exact target_id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"target_id": map[string]any{"type": "string", "description": "Target SSH server ID from sys_list_targets"},
+					"command":   map[string]any{"type": "string", "description": "Read-only shell command to run on the remote host"},
+					"purpose":   map[string]any{"type": "string", "description": "Short Chinese summary of what this inspection checks"},
+				},
+				"required": []string{"target_id", "command"},
+			},
+		},
+		{
+			Name:        "remote_read_file",
+			Label:       "Read Remote File via SSH",
+			Description: "Read a text/config/log file from a configured remote SSH host (secrets are automatically redacted and sensitive paths are blocked). Call sys_list_targets first to get target_id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"target_id": map[string]any{"type": "string", "description": "Target SSH server ID from sys_list_targets"},
+					"path":      map[string]any{"type": "string", "description": "Absolute path on the remote host"},
+					"purpose":   map[string]any{"type": "string", "description": "Short Chinese reason for reading this file"},
+				},
+				"required": []string{"target_id", "path"},
+			},
+		},
+		{
+			Name:        "remote_exec",
+			Label:       "Execute Remote SSH Command",
+			Description: "Connect directly to a configured remote SSH host and run a shell command that may modify state (e.g. restart service, edit config, install package). Requires administrator inline approval unless in full mode. Call sys_list_targets first to get target_id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"target_id": map[string]any{"type": "string", "description": "Target SSH server ID from sys_list_targets"},
+					"command":   map[string]any{"type": "string", "description": "Shell command to execute on the remote host"},
+					"purpose":   map[string]any{"type": "string", "description": "Short Chinese summary of what this command does"},
+					"impact":    map[string]any{"type": "string", "description": "Short Chinese explanation of the expected impact"},
+				},
+				"required": []string{"target_id", "command"},
+			},
+		},
 	}
 }
 
@@ -264,23 +350,24 @@ func systemPiToolsJSON() string {
 func buildSystemAISystemPrompt(mode string, genui bool) string {
 	var b strings.Builder
 	b.WriteString("You are the SSH Gateway System Operations Assistant (系统操作 AI) for the administrator.\n")
-	b.WriteString("You manage SSH Gateway resources directly through structured tools: SSH target servers (sys_list_targets, sys_save_target, sys_delete_target), port mappings (sys_list_mappings, sys_save_mapping, sys_toggle_mapping, sys_delete_mapping), and web users/permissions (sys_list_users, sys_save_user, sys_delete_user).\n")
+	b.WriteString("You manage SSH Gateway resources AND can connect directly to remote SSH servers through structured tools: SSH target servers (sys_list_targets, sys_save_target, sys_delete_target), port mappings (sys_list_mappings, sys_save_mapping, sys_toggle_mapping, sys_delete_mapping), API keys (sys_list_api_keys, sys_save_api_key, sys_delete_api_key), web users/permissions (sys_list_users, sys_save_user, sys_delete_user), and remote SSH execution (remote_inspect, remote_read_file, remote_exec).\n")
 	b.WriteString(fmt.Sprintf("Current execution mode: %s.\n", mode))
 	switch mode {
 	case "chat":
 		b.WriteString("Chat-only mode: tools are disabled. Give concise advice only.\n")
 	case "full":
-		b.WriteString("Full mode: read and write system tools execute immediately. Double-check target/mapping/user IDs via list tools before modifying or deleting.\n")
+		b.WriteString("Full mode: read, write, and remote SSH tools execute immediately. Double-check target/mapping/user IDs via list tools before modifying, deleting, or running remote commands.\n")
 	default:
-		b.WriteString("Protected mode: read tools (sys_list_*) run immediately; write tools (sys_save_*, sys_delete_*, sys_toggle_*) generate an administrator approval card before taking effect.\n")
+		b.WriteString("Protected mode: read tools (sys_list_*, remote_inspect, remote_read_file in readonly mode) run immediately; write tools (sys_save_*, sys_delete_*, sys_toggle_*, remote_exec) generate an inline administrator approval card in the chat before taking effect.\n")
 	}
 	b.WriteString("Rules:\n")
-	b.WriteString("1. Always inspect existing resources with sys_list_* first when updating or deleting by name, so you pass the exact id.\n")
+	b.WriteString("1. Always inspect existing resources with sys_list_* first when updating, deleting, or connecting to a remote host by name, so you pass the exact id / target_id.\n")
 	b.WriteString("2. Always fill `purpose` with a concise Chinese explanation of what the change does.\n")
 	b.WriteString("3. Never output or repeat raw passwords, private keys, or secrets in your reply.\n")
 	b.WriteString("4. Reply concisely in Chinese (unless the user writes in English).\n")
 	if genui {
 		b.WriteString("5. When listing multiple servers, mappings, or users, prefer a compact ```ui block (Card + Table/KeyValue) strictly following the DSL specification below.\n")
+		b.WriteString("6. When the user asks to connect to or open an SSH terminal for a host, first find the target id via sys_list_targets, then render a ```ui Card with a primary Button(\"打开终端\", OpenTerminal(\"<target_id>\"), variant: \"primary\") so the user can open the WebSSH terminal window with one click.\n")
 		b.WriteString(aiGenUISystemPrompt)
 		b.WriteString("\n")
 	}
@@ -292,6 +379,7 @@ type gatewaySystemExecutor struct {
 	req       *http.Request
 	sessionID string
 	mode      string
+	denyList  []string
 }
 
 var systemSecretKeys = map[string]bool{
@@ -300,6 +388,10 @@ var systemSecretKeys = map[string]bool{
 	"target_key_passphrase": true,
 	"relay_password":        true,
 	"password":              true,
+	"key":                   true,
+	"secret":                true,
+	"api_key":               true,
+	"secret_key":            true,
 }
 
 func redactSystemArgs(args map[string]any) map[string]any {
@@ -333,7 +425,7 @@ func (e *gatewaySystemExecutor) Execute(ctx context.Context, toolName string, ar
 	}
 
 	switch toolName {
-	case "sys_list_targets", "sys_list_mappings", "sys_list_users":
+	case "sys_list_targets", "sys_list_mappings", "sys_list_users", "sys_list_api_keys":
 		start := time.Now()
 		out, err := e.runSystemTool(ctx, toolName, args)
 		cmdLabel := formatSystemCommandSummary(toolName, args)
@@ -345,7 +437,8 @@ func (e *gatewaySystemExecutor) Execute(ctx context.Context, toolName string, ar
 
 	case "sys_save_target", "sys_delete_target",
 		"sys_save_mapping", "sys_toggle_mapping", "sys_delete_mapping",
-		"sys_save_user", "sys_delete_user":
+		"sys_save_user", "sys_delete_user",
+		"sys_save_api_key", "sys_delete_api_key":
 		cmdSummary := formatSystemCommandSummary(toolName, args)
 		purpose := strings.TrimSpace(strMapArg(args, "purpose"))
 		if purpose == "" {
@@ -378,6 +471,34 @@ func (e *gatewaySystemExecutor) Execute(ctx context.Context, toolName string, ar
 		}
 		status := fmt.Sprintf("executed · %dms", time.Since(start).Milliseconds())
 		return out, AIToolTrace{Name: toolName, Command: cmdSummary, Status: status, Output: out, Write: true}, nil, nil
+
+	case "remote_inspect", "remote_read_file", "remote_exec":
+		if strMapArg(args, "target_id") == "" {
+			return "", AIToolTrace{}, nil, fail(400, "缺少目标主机 target_id，请先调用 sys_list_targets 获取")
+		}
+		remoteExec := &gatewayRemoteExecutor{
+			web:      e.web,
+			req:      e.req,
+			targetID: "",
+			mode:     e.mode,
+			denyList: e.denyList,
+		}
+		out, trace, ap, err := remoteExec.Execute(ctx, toolName, args)
+		if err != nil {
+			return out, trace, ap, err
+		}
+		if ap != nil {
+			rawPayload, err := json.Marshal(args)
+			if err != nil {
+				return "", AIToolTrace{}, nil, err
+			}
+			encPayload, err := e.web.store.encryptAIKey("approval:"+e.sessionID, string(rawPayload))
+			if err != nil {
+				return "", AIToolTrace{}, nil, err
+			}
+			ap.PayloadEnc = encPayload
+		}
+		return out, trace, ap, nil
 
 	default:
 		return "", AIToolTrace{}, nil, fmt.Errorf("unknown system tool: %s", toolName)
@@ -412,6 +533,13 @@ func defaultSystemToolPurpose(toolName string, args map[string]any) string {
 		return "新增用户账号"
 	case "sys_delete_user":
 		return "删除用户账号"
+	case "sys_save_api_key":
+		if strMapArg(args, "id") != "" {
+			return "修改 API Key"
+		}
+		return "新增 API Key"
+	case "sys_delete_api_key":
+		return "删除 API Key"
 	default:
 		return "执行系统操作"
 	}
@@ -504,6 +632,25 @@ func (e *gatewaySystemExecutor) runSystemTool(ctx context.Context, toolName stri
 		return e.toolSaveUser(ctx, args)
 	case "sys_delete_user":
 		return e.toolDeleteUser(ctx, args)
+	case "sys_list_api_keys":
+		return e.toolListAPIKeys(ctx, args)
+	case "sys_save_api_key":
+		return e.toolSaveAPIKey(ctx, args)
+	case "sys_delete_api_key":
+		return e.toolDeleteAPIKey(ctx, args)
+	case "remote_inspect", "remote_read_file", "remote_exec":
+		if strMapArg(args, "target_id") == "" {
+			return "", fail(400, "缺少目标主机 target_id")
+		}
+		remoteExec := &gatewayRemoteExecutor{
+			web:      e.web,
+			req:      e.req,
+			targetID: "",
+			mode:     "full",
+			denyList: e.denyList,
+		}
+		out, _, _, err := remoteExec.Execute(ctx, toolName, args)
+		return out, err
 	default:
 		return "", fmt.Errorf("unknown system tool: %s", toolName)
 	}
@@ -895,6 +1042,95 @@ func (e *gatewaySystemExecutor) toolDeleteUser(ctx context.Context, args map[str
 		return "", fail(404, "用户不存在")
 	}
 	e.web.store.logEvent("", sourceIP(e.req), "系统 AI 删除帐号："+id)
+	raw, _ := json.MarshalIndent(map[string]any{"ok": true, "deleted_id": id}, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolListAPIKeys(ctx context.Context, args map[string]any) (string, error) {
+	items, err := e.web.store.listAPIKeys(ctx)
+	if err != nil {
+		return "", err
+	}
+	q := strings.ToLower(strMapArg(args, "query"))
+	tagFilter := strMapArg(args, "tag")
+	out := make([]APIKeyItem, 0, len(items))
+	for _, item := range items {
+		if tagFilter != "" && !strings.EqualFold(item.Tag, tagFilter) {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(item.Name + " " + item.Tag + " " + item.BaseURL + " " + item.Remark + " " + item.ID)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, item)
+	}
+	raw, _ := json.MarshalIndent(out, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolSaveAPIKey(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	var in apiKeyInput
+	if id != "" {
+		existing, err := e.web.store.getAPIKeyItem(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		in.Name = existing.Name
+		in.Tag = existing.Tag
+		in.BaseURL = existing.BaseURL
+		in.Remark = existing.Remark
+	}
+	if v := strMapArg(args, "name"); v != "" {
+		in.Name = v
+	}
+	if _, exists := args["tag"]; exists {
+		in.Tag = strMapArg(args, "tag")
+	}
+	if _, exists := args["base_url"]; exists {
+		in.BaseURL = strMapArg(args, "base_url")
+	}
+	if _, exists := args["remark"]; exists {
+		in.Remark = strMapArg(args, "remark")
+	}
+	if v, ok := args["key"].(string); ok && strings.TrimSpace(v) != "" {
+		in.Key = strings.TrimSpace(v)
+	} else if v, ok := args["api_key"].(string); ok && strings.TrimSpace(v) != "" {
+		in.Key = strings.TrimSpace(v)
+	}
+	if v, ok := args["secret"].(string); ok && strings.TrimSpace(v) != "" {
+		in.Secret = strings.TrimSpace(v)
+	} else if v, ok := args["secret_key"].(string); ok && strings.TrimSpace(v) != "" {
+		in.Secret = strings.TrimSpace(v)
+	}
+	saved, err := e.web.store.saveAPIKey(ctx, id, in)
+	if err != nil {
+		return "", err
+	}
+	e.web.store.logEvent("", sourceIP(e.req), "系统 AI 保存 API Key："+saved.Name)
+	raw, _ := json.MarshalIndent(map[string]any{
+		"ok":         true,
+		"id":         saved.ID,
+		"name":       saved.Name,
+		"tag":        saved.Tag,
+		"base_url":   saved.BaseURL,
+		"masked_key": saved.MaskedKey,
+		"has_secret": saved.HasSecret,
+	}, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolDeleteAPIKey(ctx context.Context, args map[string]any) (string, error) {
+	id := strMapArg(args, "id")
+	if id == "" {
+		return "", fail(400, "缺少 API Key ID")
+	}
+	if err := e.web.store.deleteAPIKey(ctx, id); err != nil {
+		return "", err
+	}
+	e.web.store.logEvent("", sourceIP(e.req), "系统 AI 删除 API Key："+id)
 	raw, _ := json.MarshalIndent(map[string]any{"ok": true, "deleted_id": id}, "", "  ")
 	return string(raw), nil
 }

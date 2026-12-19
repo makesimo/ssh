@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { msg, t, display, formatDate } from './i18n'
+import { confirmAction } from './confirm'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { api, type Target } from './api'
-import { theme } from './theme'
 import { copyText, fetchRelayAccess, relayCommand, relayInstructions, relayLabel, relayOptions, relayActive, type RelayAccess, loginOptions, type ServerAccess, serverCommand, serverInstructions } from './relay-access'
 
 const props = withDefaults(defineProps<{ target?: Target; card?: boolean; canEdit?: boolean }>(), { canEdit: true })
@@ -65,7 +65,7 @@ async function changeSelection() {
   if (dialog.value?.open) await load()
 }
 async function copySelected(direct = false) {
-  if (!direct && isServer.value && !window.confirm(display(msg('text.69ef337cc454')))) return
+  if (!direct && isServer.value && !(await confirmAction(display(msg('text.69ef337cc454')), { danger: true }))) return
   const pending = load()
   const token = generation
   const loaded = await pending
@@ -103,7 +103,7 @@ onBeforeUnmount(clear)
 defineExpose({ show, close, copyTarget })
 </script>
 <template>
-  <section v-if="card && current" class="relay-access-card" :aria-label="t('text.bdbd8139d9f5')" :data-theme="theme">
+  <section v-if="card && current" class="relay-access-card" :aria-label="t('text.bdbd8139d9f5')">
     <strong>{{ display(isServer ? t('text.7a342366c31b') : t('text.0546ba31b12c')) }}</strong>
     <label>{{ display(isServer ? t('text.7977db408132') : t('text.925b2ee5ff2b')) }}<select v-model="selected" :disabled="loading" @change="changeSelection"><option v-for="relay in relays" :key="relay.id" :value="display(relay.id)" :disabled="!relayActive(relay)">{{ display(relayLabel(current, relay)) }}</option><option v-if="isServer" :value="display(selected)">{{ t('text.939fd941988b') }} {{ display(logins.find(login => 'server:' + login.id === selected)?.user) }}</option></select></label>
     <button class="primary relay-copy-button" :disabled="loading || (!isServer && (!current.enabled || (!selectedRelay || !relayActive(selectedRelay))))" @click="copySelected()">{{ display(loading ? t('text.86b6d0d63062') : isServer ? t('text.872fdffc7054') : t('text.c4a5b222e09d')) }}</button>
@@ -111,7 +111,7 @@ defineExpose({ show, close, copyTarget })
     <p v-if="note" role="status">{{ display(note) }}</p><p v-if="error && !dialog?.open" role="alert">{{ display(error) }}</p>
     <button class="relay-detail-button" @click="show(current, undefined, selected)">{{ t('text.6cb4138e9170') }}</button>
   </section>
-  <dialog ref="dialog" class="relay-access-dialog" :aria-label="t('text.95bf1d8cc6e3')" :data-theme="theme" @close="clear">
+  <dialog ref="dialog" class="relay-access-dialog" :aria-label="t('text.95bf1d8cc6e3')" @close="clear">
     <div class="dialog-heading"><h2>{{ display(isServer ? t('text.ab1bb3274bec') : t('text.95bf1d8cc6e3')) }}</h2><button class="close-button" :aria-label="t('text.b07e75b8a70f')" @click="close">×</button></div>
     <div v-if="current" class="dialog-content">
       <p>{{ display(current.name) }} · {{ display(isServer ? t('text.0fd9864d097c') : t('text.f7b202315af6')) }}</p>
@@ -144,24 +144,14 @@ defineExpose({ show, close, copyTarget })
 <style>
 .relay-access-card,
 .relay-access-dialog {
-  --relay-bg: var(--bg-surface, #ffffff);
-  --relay-subtle: var(--bg-subtle, #f7faf9);
-  --relay-text: var(--text-primary, #162422);
-  --relay-border: var(--border-default, #d5e0dc);
-  --relay-muted: var(--text-muted, #6c807b);
+  /* Local aliases of the global tokens; light and dark values come from tokens.css. */
+  --relay-bg: var(--bg-surface);
+  --relay-subtle: var(--bg-subtle);
+  --relay-text: var(--text-primary);
+  --relay-border: var(--border-default);
+  --relay-muted: var(--text-muted);
   color: var(--relay-text);
   background: var(--relay-bg);
-  color-scheme: light;
-}
-
-.relay-access-card[data-theme='dark'],
-.relay-access-dialog[data-theme='dark'] {
-  --relay-bg: #111520;
-  --relay-subtle: #151a27;
-  --relay-text: #f1f5f9;
-  --relay-border: #293247;
-  --relay-muted: #76859f;
-  color-scheme: dark;
 }
 
 .relay-access-card {
