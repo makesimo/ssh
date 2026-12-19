@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { display, msg, t } from './i18n'
 import { confirmAction } from './confirm'
-import { renderMarkdown } from './markdown'
+import GenUIBlock from './genui/GenUIBlock.vue'
+import './genui/genui.css'
 import MachineAIPanel from './MachineAIPanel.vue'
 import './machine.css'
 import {
@@ -51,9 +52,95 @@ const formKey = ref('')
 const formSecret = ref('')
 const formClearSecret = ref(false)
 
+// Resizable AI column state (persisted)
+const AI_WIDTH_STORAGE_KEY = 'ssh-gateway:apikey-ai-width'
+const AI_MIN_WIDTH = 480
+const AI_DEFAULT_WIDTH = 500
+const NOTE_MIN_WIDTH = 240
+const workspaceEl = ref<HTMLElement>()
+const isResizingAI = ref(false)
+
+function computeAIMaxWidth(): number {
+  const totalWidth = workspaceEl.value?.clientWidth || Math.max(960, window.innerWidth - 220)
+  const listWidth = window.innerWidth <= 1080 ? 210 : 230
+  return Math.max(AI_MIN_WIDTH, Math.floor(totalWidth - listWidth - NOTE_MIN_WIDTH))
+}
+
+function loadSavedAIWidth(): number {
+  const maxWidth = computeAIMaxWidth()
+  try {
+    const raw = localStorage.getItem(AI_WIDTH_STORAGE_KEY)
+    const n = Number(raw)
+    if (Number.isFinite(n) && n >= AI_MIN_WIDTH) {
+      return Math.min(maxWidth, Math.round(n))
+    }
+  } catch {}
+  return Math.max(AI_MIN_WIDTH, Math.min(maxWidth, AI_DEFAULT_WIDTH))
+}
+
+const aiMaxWidth = ref(computeAIMaxWidth())
+const aiPanelWidth = ref(loadSavedAIWidth())
+
+function setAIPanelWidth(value: number) {
+  const maxWidth = computeAIMaxWidth()
+  aiMaxWidth.value = maxWidth
+  const next = Math.max(AI_MIN_WIDTH, Math.min(maxWidth, Math.round(value)))
+  aiPanelWidth.value = next
+  try {
+    localStorage.setItem(AI_WIDTH_STORAGE_KEY, String(next))
+  } catch {}
+}
+
+let stopAIDrag: (() => void) | undefined
+function dragAIWidth(event: PointerEvent) {
+  if (event.button !== 0) return
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  isResizingAI.value = true
+  const startX = event.clientX
+  const startWidth = aiPanelWidth.value
+  const move = (next: PointerEvent) => setAIPanelWidth(startWidth + (startX - next.clientX))
+  stopAIDrag?.()
+  stopAIDrag = () => {
+    isResizingAI.value = false
+    handle.removeEventListener('pointermove', move)
+    handle.removeEventListener('pointerup', stopAIDrag!)
+    handle.removeEventListener('pointercancel', stopAIDrag!)
+  }
+  handle.addEventListener('pointermove', move)
+  handle.addEventListener('pointerup', stopAIDrag, { once: true })
+  handle.addEventListener('pointercancel', stopAIDrag, { once: true })
+}
+
+function handleWindowResize() {
+  const maxWidth = computeAIMaxWidth()
+  aiMaxWidth.value = maxWidth
+  if (aiPanelWidth.value > maxWidth) {
+    aiPanelWidth.value = Math.max(AI_MIN_WIDTH, maxWidth)
+  }
+}
+
+const workspaceStyle = computed(() => ({
+  '--apikey-ai-width': `${aiPanelWidth.value}px`,
+}))
+
 const activeKey = computed(() => items.value.find(k => k.id === activeKeyId.value) || null)
 const noteDirty = computed(() => noteContent.value !== noteSavedContent.value)
-const renderedNote = computed(() => renderMarkdown(noteContent.value))
+const aiPanelRef = ref<InstanceType<typeof MachineAIPanel>>()
+
+function extractGenUICode(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const fenced = trimmed.match(/^```(?:ui)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i)
+  return fenced ? fenced[1].trim() : trimmed
+}
+
+const noteGenUICode = computed(() => extractGenUICode(noteContent.value))
+
+function handleNoteAISend(prompt: string) {
+  if (!prompt.trim()) return
+  void aiPanelRef.value?.submitPrompt(prompt)
+}
 
 const filteredKeys = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -243,9 +330,16 @@ watch(() => props.active, isActive => {
 })
 
 onMounted(() => {
+  window.addEventListener('resize', handleWindowResize)
+  handleWindowResize()
   if (props.active) {
     void loadKeys(true)
   }
+})
+
+onBeforeUnmount(() => {
+  stopAIDrag?.()
+  window.removeEventListener('resize', handleWindowResize)
 })
 
 defineExpose({
@@ -254,7 +348,13 @@ defineExpose({
 </script>
 
 <template>
-  <section class="apikey-workspace" :aria-label="display(t('apiKeys.nav'))">
+  <section
+    ref="workspaceEl"
+    class="apikey-workspace"
+    :class="{ 'is-resizing': isResizingAI }"
+    :style="workspaceStyle"
+    :aria-label="display(t('apiKeys.nav'))"
+  >
     <!-- Left column: Key list -->
     <aside class="apikey-list-col" :aria-label="display(t('apiKeys.listTitle'))">
       <div class="apikey-col-head">
@@ -382,9 +482,24 @@ defineExpose({
           <div v-if="noteLoading" class="apikey-empty-hint">{{ display(t('apiKeys.loading')) }}</div>
           <div
             v-else-if="noteMode === 'preview'"
-            class="apikey-markdown-preview"
-            v-html="renderedNote || `<p class='apikey-muted'>${display(t('apiKeys.emptyNote'))}</p>`"
-          />
+            class="apikey-genui-preview"
+          >
+            <GenUIBlock
+              v-if="noteGenUICode"
+              :code="noteGenUICode"
+              :complete="true"
+              :state-key="`apikey-note:${activeKey.id}`"
+              @send="handleNoteAISend"
+            />
+            <div v-else class="apikey-empty-stage">
+              <p>{{ display(t('apiKeys.emptyNote')) }}</p>
+              <button
+                type="button"
+                class="primary-button apikey-small-btn"
+                @click="handleNoteAISend(t('apiKeys.aiPromptStatusNoteCmd'))"
+              >✦ {{ display(t('apiKeys.aiPromptStatusNote')) }}</button>
+            </div>
+          </div>
           <textarea
             v-else
             v-model="noteContent"
@@ -404,8 +519,23 @@ defineExpose({
 
     <!-- Right column: Reused AI Assistant -->
     <div class="apikey-ai-col">
+      <div
+        class="apikey-ai-resize-handle"
+        :class="{ 'is-dragging': isResizingAI }"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        :aria-label="display(t('ai.resizePanel'))"
+        :aria-valuenow="aiPanelWidth"
+        :aria-valuemin="AI_MIN_WIDTH"
+        :aria-valuemax="aiMaxWidth"
+        @pointerdown.prevent="dragAIWidth"
+        @keydown.left.prevent="setAIPanelWidth(aiPanelWidth + 20)"
+        @keydown.right.prevent="setAIPanelWidth(aiPanelWidth - 20)"
+      />
       <MachineAIPanel
         v-if="activeKey"
+        ref="aiPanelRef"
         scope="apikey"
         :api-key-id="activeKey.id"
         :api-key-name="activeKey.name"
@@ -482,13 +612,18 @@ defineExpose({
 <style scoped>
 .apikey-workspace {
   display: grid;
-  grid-template-columns: 250px minmax(300px, 1fr) 440px;
+  grid-template-columns: 230px minmax(240px, 1fr) var(--apikey-ai-width, 500px);
   height: 100%;
   min-height: 0;
   border: 1px solid var(--line, var(--border));
   border-radius: var(--radius-md, 10px);
   background: var(--panel, var(--surface));
   overflow: hidden;
+}
+
+.apikey-workspace.is-resizing {
+  user-select: none;
+  cursor: col-resize;
 }
 
 .apikey-list-col,
@@ -502,7 +637,81 @@ defineExpose({
 }
 
 .apikey-ai-col {
+  position: relative;
   border-right: none;
+}
+
+.apikey-ai-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 15;
+  touch-action: none;
+}
+
+.apikey-ai-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.apikey-ai-resize-handle:hover::after,
+.apikey-ai-resize-handle:focus-visible::after,
+.apikey-ai-resize-handle.is-dragging::after {
+  background: var(--accent, #2563eb);
+}
+
+.apikey-ai-col :deep(.ai-composer-top) {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.apikey-ai-col :deep(.ai-composer-top::-webkit-scrollbar) {
+  display: none;
+}
+
+.apikey-ai-col :deep(.ai-composer-top > .ai-pill),
+.apikey-ai-col :deep(.ai-quick-prompts),
+.apikey-ai-col :deep(.ai-quick-chip) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.apikey-ai-col :deep(.ai-quick-prompts) {
+  flex-wrap: nowrap;
+}
+
+.apikey-ai-col :deep(.ai-composer-foot) {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.apikey-ai-col :deep(.ai-composer-controls) {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.apikey-ai-col :deep(.ai-composer-controls .ai-ghost-select),
+.apikey-ai-col :deep(.ai-genui-toggle),
+.apikey-ai-col :deep(.ai-composer-foot .ai-attach-btn),
+.apikey-ai-col :deep(.ai-context-tokens-btn) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.apikey-ai-col :deep(.ai-model-select) {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .apikey-col-head {
@@ -716,38 +925,17 @@ defineExpose({
   flex-direction: column;
 }
 
-.apikey-markdown-preview {
-  padding: 14px 18px;
-  font-size: 13.5px;
-  line-height: 1.65;
-  word-break: break-word;
+.apikey-genui-preview {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.apikey-markdown-preview :deep(h1),
-.apikey-markdown-preview :deep(h2),
-.apikey-markdown-preview :deep(h3) {
-  margin: 14px 0 8px;
-}
-
-.apikey-markdown-preview :deep(table) {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 10px 0;
-  font-size: 12.5px;
-}
-
-.apikey-markdown-preview :deep(th),
-.apikey-markdown-preview :deep(td) {
-  border: 1px solid var(--line, var(--border));
-  padding: 6px 8px;
-  text-align: left;
-}
-
-.apikey-markdown-preview :deep(pre) {
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--surface-subtle, rgba(128, 128, 128, 0.08));
-  overflow-x: auto;
+.apikey-genui-preview :deep(.genui-root) {
+  margin: 0;
 }
 
 .apikey-note-editor {
@@ -875,7 +1063,7 @@ defineExpose({
 
 @media (max-width: 1080px) {
   .apikey-workspace {
-    grid-template-columns: 220px minmax(240px, 1fr) 330px;
+    grid-template-columns: 210px minmax(220px, 1fr) var(--apikey-ai-width, 480px);
   }
 }
 
@@ -884,6 +1072,9 @@ defineExpose({
     grid-template-columns: 1fr;
     height: auto;
     overflow: visible;
+  }
+  .apikey-ai-resize-handle {
+    display: none;
   }
   .apikey-list-col,
   .apikey-note-col,

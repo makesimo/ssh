@@ -1,1 +1,0 @@
-import{Q as e,Z as t}from"./desktop-DkNB_omA.js";var n=e(null),r,i=t(n);function a(e,t={}){return r?.(!1),n.value={...t,message:e},new Promise(e=>{r=e})}function o(e){let t=r;r=void 0,n.value=null,t?.(e)}export{i as n,o as r,a as t};

@@ -45,9 +45,9 @@ function startMockKeyLLM() {
                 function: {
                   name: 'key_write_note',
                   arguments: JSON.stringify({
-                    mode: 'append',
-                    content: '\n## AI 巡检状态\n- 余额: $99.50\n- 连通性: 正常\n',
-                    purpose: '写入最新余额与连通性',
+                    mode: 'replace',
+                    content: 'Card("AI 巡检状态", [\n  Row([\n    Metric("当前余额", "$99.50", tone: "good"),\n    Metric("连通性", "正常", tone: "good")\n  ])\n])\n',
+                    purpose: '更新交互视图余额与连通性',
                   }),
                 },
               }],
@@ -59,7 +59,7 @@ function startMockKeyLLM() {
       if (last.role === 'tool' && step === 2) {
         step = 3
         res.end(JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: '已完成检测并更新中间的 Markdown 笔记（余额 $99.50）。' } }],
+          choices: [{ message: { role: 'assistant', content: '已完成检测并更新中间的交互视图笔记（余额 $99.50）。' } }],
         }))
         return
       }
@@ -138,9 +138,13 @@ test('API Keys three-column workspace: encrypted key CRUD, Markdown note, and re
     expect(saveRes.ok()).toBeTruthy()
 
     // Open API Keys from sidebar
+    await expect(page.locator('.ai-floating-fab')).toBeVisible()
     await page.getByRole('button', { name: 'API Keys', exact: true }).click()
     const ws = page.locator('.apikey-workspace')
     await expect(ws).toBeVisible()
+    // Floating AI button and floating window must not appear on the API Keys page
+    await expect(page.locator('.ai-floating-fab')).toHaveCount(0)
+    await expect(page.locator('.ai-workspace-shell.is-floating')).toHaveCount(0)
 
     // Create a new encrypted API Key
     await ws.locator('.apikey-add-btn').click()
@@ -158,25 +162,83 @@ test('API Keys three-column workspace: encrypted key CRUD, Markdown note, and re
     await expect(ws.locator('.apikey-list-item')).toContainText('Demo OpenAI Key')
     await expect(ws.locator('.apikey-list-item')).toContainText('sk-f****8877')
 
-    // Edit note manually in middle column and save
+    // Switch AI mode to full and verify top bar (banner + quick prompts) stays on a single row
+    const aiCol = ws.locator('.apikey-ai-col')
+    await expect(aiCol).toBeVisible()
+    await aiCol.locator('select[aria-label="执行权限模式"]').selectOption('full')
+    const fullBanner = aiCol.locator('.ai-composer-top > .ai-pill.danger')
+    await expect(fullBanner).toBeVisible()
+    const bannerBox = await fullBanner.boundingBox()
+    const chips = aiCol.locator('.ai-quick-prompts .ai-quick-chip')
+    await expect(chips).toHaveCount(3)
+    for (let i = 0; i < 3; i++) {
+      const chipBox = await chips.nth(i).boundingBox()
+      expect(bannerBox).toBeTruthy()
+      expect(chipBox).toBeTruthy()
+      expect(Math.abs((chipBox!.y + chipBox!.height / 2) - (bannerBox!.y + bannerBox!.height / 2))).toBeLessThanOrEqual(4)
+    }
+
+    // Drag divider right to test minimum width clamp and verify bottom composer toolbar never wraps
+    const handle = ws.locator('.apikey-ai-resize-handle')
+    await expect(handle).toBeVisible()
+    const handleBox0 = await handle.boundingBox()
+    expect(handleBox0).toBeTruthy()
+    await page.mouse.move(handleBox0!.x + handleBox0!.width / 2, handleBox0!.y + handleBox0!.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(handleBox0!.x + handleBox0!.width / 2 + 260, handleBox0!.y + handleBox0!.height / 2, { steps: 5 })
+    await page.mouse.up()
+    const minBox = await aiCol.boundingBox()
+    expect(minBox!.width).toBeGreaterThanOrEqual(478)
+    const composerBox = await aiCol.locator('.ai-composer-box').boundingBox()
+    const footItems = aiCol.locator('.ai-composer-foot select, .ai-composer-foot button')
+    const footCount = await footItems.count()
+    expect(footCount).toBeGreaterThanOrEqual(5)
+    const firstFootBox = await footItems.first().boundingBox()
+    for (let i = 0; i < footCount; i++) {
+      const box = await footItems.nth(i).boundingBox()
+      expect(box).toBeTruthy()
+      expect(Math.abs((box!.y + box!.height / 2) - (firstFootBox!.y + firstFootBox!.height / 2))).toBeLessThanOrEqual(4)
+      expect(box!.x + box!.width).toBeLessThanOrEqual(composerBox!.x + composerBox!.width + 1)
+    }
+
+    // Drag divider left to widen AI column, verify width changes and persists after reload
+    const beforeBox = await aiCol.boundingBox()
+    const handleBox = await handle.boundingBox()
+    expect(beforeBox).toBeTruthy()
+    expect(handleBox).toBeTruthy()
+    await page.mouse.move(handleBox!.x + handleBox!.width / 2, handleBox!.y + handleBox!.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(handleBox!.x + handleBox!.width / 2 - 60, handleBox!.y + handleBox!.height / 2, { steps: 5 })
+    await page.mouse.up()
+    const afterBox = await aiCol.boundingBox()
+    expect(afterBox!.width).toBeGreaterThan(beforeBox!.width + 30)
+    const savedWidth = await page.evaluate(() => Number(localStorage.getItem('ssh-gateway:apikey-ai-width')))
+    expect(savedWidth).toBeGreaterThan(480)
+
+    await page.reload()
+    await page.getByRole('button', { name: 'API Keys', exact: true }).click()
+    await expect(ws).toBeVisible()
+    const reloadedBox = await aiCol.boundingBox()
+    expect(Math.abs(reloadedBox!.width - afterBox!.width)).toBeLessThanOrEqual(4)
+
+    // Edit interactive view note manually in middle column and save
+    await expect(ws.locator('.apikey-genui-preview')).toContainText('Demo OpenAI Key')
     await ws.getByRole('tab', { name: '编辑', exact: true }).click()
-    await ws.locator('.apikey-note-editor').fill('# Demo OpenAI Key\n\n初始备注内容')
+    await ws.locator('.apikey-note-editor').fill('Card("Demo OpenAI Key", [\n  Callout("初始交互视图内容", tone: "info"),\n  Button("一键触发巡检", Send("CHECK_AND_WRITE_NOTE"), variant: "primary")\n])')
     await ws.getByRole('button', { name: '保存笔记', exact: true }).click()
     await expect(ws.locator('.apikey-note-status')).toContainText('笔记已保存')
     await ws.getByRole('tab', { name: '预览', exact: true }).click()
-    await expect(ws.locator('.apikey-markdown-preview')).toContainText('初始备注内容')
+    await expect(ws.locator('.apikey-genui-preview')).toContainText('初始交互视图内容')
 
-    // Use right-hand reused AI assistant to query upstream & update Markdown note
-    const aiCol = ws.locator('.apikey-ai-col')
-    await expect(aiCol).toBeVisible()
-    await aiCol.locator('textarea').fill('CHECK_AND_WRITE_NOTE')
-    await aiCol.getByRole('button', { name: '发送', exact: true }).click()
+    // Click interactive button inside the middle view to trigger right-hand AI assistant directly
+    await ws.locator('.apikey-genui-preview').getByRole('button', { name: '一键触发巡检', exact: true }).click()
 
-    await expect(aiCol).toContainText('已完成检测并更新中间的 Markdown 笔记', { timeout: 15000 })
+    await expect(aiCol).toContainText('已完成检测并更新中间的交互视图笔记', { timeout: 15000 })
     // Verify upstream received real injected key from gateway host
     expect(upstream.getAuth()).toBe(`Bearer ${rawSecret}`)
-    // Verify middle Markdown note auto-synced with AI's update
-    await expect(ws.locator('.apikey-markdown-preview')).toContainText('余额: $99.50')
+    // Verify middle interactive view auto-synced with AI's GenUI Metric card
+    await expect(ws.locator('.apikey-genui-preview')).toContainText('$99.50')
+    await expect(ws.locator('.apikey-genui-preview')).toContainText('AI 巡检状态')
     // Verify raw secret never leaked to DOM
     const bodyText = await page.locator('body').innerText()
     expect(bodyText).not.toContain(rawSecret)

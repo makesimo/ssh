@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -333,7 +334,7 @@ func (s *Store) saveAPIKey(ctx context.Context, id string, in apiKeyInput) (APIK
 			}
 			notes = *in.Notes
 		} else {
-			notes = fmt.Sprintf("# %s\n\n", name)
+			notes = defaultAPIKeyNote(name)
 		}
 		sec.Key = strings.TrimSpace(in.Key)
 		sec.Secret = strings.TrimSpace(in.Secret)
@@ -417,6 +418,17 @@ func (s *Store) deleteAPIKey(ctx context.Context, id string) error {
 		return fail(404, "Key 不存在")
 	}
 	return nil
+}
+
+func defaultAPIKeyNote(name string) string {
+	return fmt.Sprintf(`Card(%s, [
+  Callout("暂无巡检记录。点击下方按钮让右侧 AI 助手检测状态并生成交互视图笔记。", tone: "info"),
+  Row([
+    Button("查状态并写笔记", Send("请先读取当前 Key 信息和笔记，然后通过本系统 IP 检测其服务状态或可用额度，并将最新结果以交互视图更新到笔记中。"), variant: "primary"),
+    Button("测接口连通性", Send("请使用当前 Key 发起一次只读连通性测试，确认本系统出口 IP 是否已放行，并将结果更新到交互视图笔记中。"), variant: "secondary")
+  ])
+])
+`, strconv.Quote(name))
 }
 
 func (s *Store) recordAPIKeyNote(ctx context.Context, id, op, content, expected string, overwrite bool) (map[string]string, error) {

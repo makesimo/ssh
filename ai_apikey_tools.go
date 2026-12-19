@@ -36,7 +36,7 @@ func apiKeyToolSpecs() []aiToolSpec {
 		{
 			Name:        "key_read_note",
 			Label:       "Read Key Note",
-			Description: "Read the Markdown note bound to the current API Key.",
+			Description: "Read the Interactive View (GenUI DSL) note bound to the current API Key.",
 			Parameters: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -45,12 +45,12 @@ func apiKeyToolSpecs() []aiToolSpec {
 		{
 			Name:        "key_write_note",
 			Label:       "Write Key Note",
-			Description: "Update or append to the Markdown note bound to the current API Key. Use this to record service status, balances, quotas, endpoints, or troubleshooting findings.",
+			Description: "Update the Interactive View (GenUI DSL) note bound to the current API Key. NEVER write Markdown; write valid GenUI DSL statements (e.g. Card(...), Row([Metric(...)]), Table(...), Timeline(...), Button(..., Send(...))) without ```ui fences. Prefer mode=\"replace\" so the interactive view remains a complete, valid layout.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"content": map[string]any{"type": "string", "description": "Markdown text to write or append"},
-					"mode":    map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace (default) overwrites the full note; append adds to the end"},
+					"content": map[string]any{"type": "string", "description": "Pure GenUI interactive view DSL code (no Markdown, no ```ui fences)"},
+					"mode":    map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace (default, recommended) overwrites the full interactive view; append adds statements to the end"},
 					"purpose": map[string]any{"type": "string", "description": "Short Chinese summary of this note update"},
 				},
 				"required": []string{"content"},
@@ -174,14 +174,16 @@ func buildAPIKeySystemPrompt(item APIKeyItem, mode string, genui bool, isAdmin b
 	}
 	b.WriteString("Rules:\n")
 	b.WriteString("1. Never ask the user to paste the raw secret key if has_key is already true; use {{key}} / {{secret}} / {{base_url}} placeholders in key_http_request, or $API_KEY / $API_SECRET / $API_BASE_URL in key_run_script.\n")
-	b.WriteString("2. Read the existing Markdown note with key_read_note before replacing it so you don't accidentally discard user notes; keep the note clean, structured, and up-to-date using key_write_note.\n")
+	b.WriteString("2. The bound note is rendered strictly as a PURE Interactive View (GenUI DSL) — Markdown is DISABLED. Read the existing note with key_read_note before replacing it so you don't discard useful recorded facts; always save valid GenUI DSL via key_write_note (mode=\"replace\", raw DSL without ```ui fences, NEVER Markdown headings/lists). Structure the note as an interactive dashboard using Card, Row, Metric, Badge, Progress, Table, KeyValue, Timeline, Callout, and actionable Button(..., Send(...)) controls (such as refreshing balance or testing connectivity).\n")
 	b.WriteString("3. Never attempt to print, echo, or exfiltrate raw credentials.\n")
 	b.WriteString("4. Reply concisely in Chinese (unless the user writes in English).\n")
 	if genui {
-		b.WriteString("5. When presenting structured status or comparison results in chat, you may use a compact ```ui block following the DSL specification below.\n")
-		b.WriteString(aiGenUISystemPrompt)
-		b.WriteString("\n")
+		b.WriteString("5. Both key_write_note (raw DSL, no fences) and structured chat replies (wrapped in ```ui fences) use the GenUI DSL specification below.\n")
+	} else {
+		b.WriteString("5. Keep chat replies in plain text, and use the GenUI DSL specification below strictly for key_write_note (raw DSL, no fences).\n")
 	}
+	b.WriteString(aiGenUISystemPrompt)
+	b.WriteString("\n")
 	return b.String()
 }
 
@@ -406,7 +408,7 @@ func (e *gatewayAPIKeyExecutor) runAPIKeyTool(ctx context.Context, toolName stri
 		return string(b), nil
 
 	case "key_write_note":
-		content := strMapArg(args, "content")
+		content := stripGenUIFence(strMapArg(args, "content"))
 		mode := strings.TrimSpace(strMapArg(args, "mode"))
 		if mode == "" {
 			mode = "replace"
@@ -629,4 +631,27 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	return l.w.Write(p)
+}
+
+func stripGenUIFence(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "```") {
+		return raw
+	}
+	nl := strings.IndexByte(trimmed, '\n')
+	if nl < 0 {
+		return raw
+	}
+	firstLine := strings.TrimSpace(trimmed[3:nl])
+	if firstLine != "" && !strings.EqualFold(firstLine, "ui") {
+		return raw
+	}
+	rest := trimmed[nl+1:]
+	if strings.HasSuffix(rest, "\n```") {
+		return strings.TrimSpace(rest[:len(rest)-4]) + "\n"
+	}
+	if strings.HasSuffix(rest, "```") {
+		return strings.TrimSpace(rest[:len(rest)-3]) + "\n"
+	}
+	return raw
 }

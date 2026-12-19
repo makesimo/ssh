@@ -1091,7 +1091,7 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
         <AIWorkspace
           v-if="me.is_admin && aiWorkspaceMounted"
           ref="aiWorkspace"
-          :active="tab === 'ai' || (!isMobileDevice && aiFloatingOpen && !terminal)"
+          :active="tab === 'ai' || (!isMobileDevice && aiFloatingOpen && !terminal && tab !== 'apikeys')"
           :floating="tab !== 'ai'"
           :mobile="mobileAIMode"
           :can-manage="me.is_admin"
@@ -1120,7 +1120,7 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
     </div>
 
     <button
-      v-if="me.is_admin && tab !== 'ai' && !terminal && (isMobileDevice || !aiFloatingOpen)"
+      v-if="me.is_admin && tab !== 'ai' && tab !== 'apikeys' && !terminal && (isMobileDevice || !aiFloatingOpen)"
       type="button"
       class="ai-floating-fab"
       :aria-label="t(isMobileDevice ? 'ai.mobilePromptAction' : 'ai.floatingOpen')"
