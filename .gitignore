@@ -29,3 +29,11 @@ __pycache__/
 /.test-fixture/
 /test-results/
 /playwright-report/
+
+# Local Docker deployment secrets and runtime configs.
+/packaging/docker/.env
+/packaging/docker/authelia/configuration.yml
+/packaging/docker/authelia/users_database.yml
+/packaging/docker/authelia/db.sqlite3*
+/packaging/docker/authelia/notification.txt
+/packaging/docker/certs/

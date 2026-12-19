@@ -35,6 +35,6 @@ Open `http://127.0.0.1:8080` and use the initial administrator password printed 
 
 Windows desktop requires Microsoft WebView2. If it is already installed, no runtime installation is needed. If missing, run the included `MicrosoftEdgeWebview2Setup.exe` separately. App setup does not download or install WebView2 automatically.
 
-The Linux server listens for SSH on `0.0.0.0:2222` and serves web administration on `127.0.0.1:8080` by default, with data in `./data`. Keep the gateway, its data, and backups separate from systems that should only receive relay access.
+The Linux server listens for SSH on `0.0.0.0:2222` and serves web administration on `127.0.0.1:8080` by default, with data in `./data`. Keep the gateway, its data, and backups separate from systems that should only receive relay access. For systemd setup, Docker Compose templates, and recommended internet-facing zero-trust architectures (Caddy + Authelia, Cloudflare Tunnel, VPN, or mTLS), see `SERVER.md` and `packaging/docker/README.md`.
 
 [Website](https://davidkeith2018.github.io/ssh-gateway/) · [Quick start](https://davidkeith2018.github.io/ssh-gateway/#start) · [Platforms](https://davidkeith2018.github.io/ssh-gateway/#platforms)

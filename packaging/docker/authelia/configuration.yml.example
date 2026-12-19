@@ -1,0 +1,62 @@
+# Copy to configuration.yml, replace all example.com domains and CHANGE_ME secrets.
+# Generate strong 64-character random secrets with:
+#   docker run --rm authelia/authelia:4.39 authelia crypto rand --length 64 --charset alphanumeric
+
+theme: auto
+
+server:
+  address: tcp://0.0.0.0:9091
+
+log:
+  level: info
+
+totp:
+  issuer: SSH Gateway
+
+webauthn:
+  display_name: SSH Gateway
+  attestation_conveyance_preference: indirect
+  selection_criteria:
+    user_verification: preferred
+
+identity_validation:
+  reset_password:
+    jwt_secret: CHANGE_ME_GENERATE_A_RANDOM_64_CHAR_JWT_SECRET
+
+authentication_backend:
+  file:
+    path: /config/users_database.yml
+    password:
+      algorithm: argon2
+
+access_control:
+  default_policy: deny
+  rules:
+    - domain: ssh.example.com
+      policy: two_factor
+      subject:
+        - "group:ssh-users"
+
+session:
+  secret: CHANGE_ME_GENERATE_A_RANDOM_64_CHAR_SESSION_SECRET
+  cookies:
+    - domain: example.com
+      authelia_url: https://auth.example.com
+      default_redirection_url: https://ssh.example.com
+      inactivity: 1h
+      expiration: 12h
+      remember_me: 7d
+
+regulation:
+  max_retries: 5
+  find_time: 2m
+  ban_time: 10m
+
+storage:
+  encryption_key: CHANGE_ME_GENERATE_A_RANDOM_64_CHAR_STORAGE_ENCRYPTION_KEY
+  local:
+    path: /config/db.sqlite3
+
+notifier:
+  filesystem:
+    filename: /config/notification.txt

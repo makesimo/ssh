@@ -1,0 +1,24 @@
+services:
+  ssh-gateway:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ssh-gateway:local
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TZ: ${TZ:-UTC}
+      GATEWAY_SSH_LISTEN: 0.0.0.0:2222
+      GATEWAY_WEB_LISTEN: 0.0.0.0:8080
+      GATEWAY_WEB_ORIGIN: ${GATEWAY_WEB_ORIGIN:-}
+    ports:
+      # Web administration stays bound to host loopback by default.
+      - "127.0.0.1:${GATEWAY_WEB_PORT:-8080}:8080"
+      # SSH relay port; restrict with host/cloud firewall and per-target source rules.
+      - "${GATEWAY_SSH_BIND:-0.0.0.0}:${GATEWAY_SSH_PORT:-2222}:2222"
+    volumes:
+      - ssh_gateway_data:/data
+
+volumes:
+  ssh_gateway_data:

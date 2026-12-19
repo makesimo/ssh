@@ -1,0 +1,74 @@
+# Recommended internet-facing deployment:
+# Browser -> Caddy (HTTPS 443 + Forward Auth) -> Authelia (Passkey / TOTP) -> SSH Gateway (internal network only)
+#
+# Prerequisites:
+#   1. Copy .env.example to .env and set GATEWAY_DOMAIN and AUTHELIA_DOMAIN.
+#   2. Copy authelia/configuration.yml.example -> authelia/configuration.yml and replace all CHANGE_ME secrets.
+#   3. Copy authelia/users_database.yml.example -> authelia/users_database.yml and set Argon2id password hashes.
+#   4. Start: docker compose -f docker-compose.zerotrust.yml up -d --build
+
+services:
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TZ: ${TZ:-UTC}
+      GATEWAY_DOMAIN: ${GATEWAY_DOMAIN:?Set GATEWAY_DOMAIN in .env}
+      AUTHELIA_DOMAIN: ${AUTHELIA_DOMAIN:?Set AUTHELIA_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      # Optional: mount a client CA directory when enabling mTLS in Caddyfile.
+      # - ./certs:/etc/caddy/certs:ro
+    depends_on:
+      - authelia
+      - ssh-gateway
+    networks:
+      - internal
+
+  authelia:
+    image: authelia/authelia:4.39
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./authelia:/config
+    networks:
+      - internal
+
+  ssh-gateway:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: ssh-gateway:local
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TZ: ${TZ:-UTC}
+      # Loopback-only SSH disables direct public SSH access (WebSSH-only mode).
+      # To allow external SSH relay clients, change to 0.0.0.0:2222 and publish port 2222 with firewall rules.
+      GATEWAY_SSH_LISTEN: 127.0.0.1:2222
+      GATEWAY_WEB_LISTEN: 0.0.0.0:8080
+      GATEWAY_WEB_ORIGIN: https://${GATEWAY_DOMAIN:?Set GATEWAY_DOMAIN in .env}
+    volumes:
+      - ssh_gateway_data:/data
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  ssh_gateway_data:
