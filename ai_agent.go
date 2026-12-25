@@ -10,14 +10,15 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -40,6 +41,9 @@ type AISession struct {
 	TotalTokens    int64  `json:"total_tokens"`
 	ContextTokens  int64  `json:"context_tokens"`
 	ContextSummary string `json:"-"`
+	RunStatus      string `json:"run_status"`
+	ActiveRunID    string `json:"active_run_id,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
 	CreatedAt      string `json:"created_at"`
 	UpdatedAt      string `json:"updated_at"`
 }
@@ -107,11 +111,15 @@ func normalizeAIThinking(level string) (string, bool) {
 func (web *Web) aiRoutes(mux *http.ServeMux) {
 	web.aiSettingsRoutes(mux)
 	mux.HandleFunc("GET /api/ai/sessions", web.protected(web.listAllAISessions))
+	mux.HandleFunc("GET /api/ai/sessions/status-stream", web.protected(web.streamAISessionStatuses))
 	mux.HandleFunc("POST /api/ai/sessions", web.protected(web.createUnifiedAISession))
 	mux.HandleFunc("PATCH /api/ai/sessions/{sessionId}", web.protected(web.updateUnifiedAISession))
 	mux.HandleFunc("DELETE /api/ai/sessions/{sessionId}", web.protected(web.deleteUnifiedAISession))
 	mux.HandleFunc("GET /api/ai/sessions/{sessionId}/messages", web.protected(web.listUnifiedAIMessages))
 	mux.HandleFunc("POST /api/ai/sessions/{sessionId}/messages", web.protected(web.sendUnifiedAIMessage))
+	mux.HandleFunc("GET /api/ai/sessions/{sessionId}/events", web.protected(web.streamUnifiedAIRunEvents))
+	mux.HandleFunc("GET /api/ai/sessions/{sessionId}/run", web.protected(web.getUnifiedAIRun))
+	mux.HandleFunc("POST /api/ai/sessions/{sessionId}/stop", web.protected(web.stopUnifiedAIRun))
 	mux.HandleFunc("POST /api/ai/sessions/{sessionId}/approvals/{messageId}", web.protected(web.decideUnifiedAIApproval))
 
 	mux.HandleFunc("GET /api/targets/{id}/ai/sessions", web.machineProtected(web.listAISessions))
@@ -120,6 +128,9 @@ func (web *Web) aiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/targets/{id}/ai/sessions/{sessionId}", web.machineProtected(web.deleteAISession))
 	mux.HandleFunc("GET /api/targets/{id}/ai/sessions/{sessionId}/messages", web.machineProtected(web.listAIMessages))
 	mux.HandleFunc("POST /api/targets/{id}/ai/sessions/{sessionId}/messages", web.machineProtected(web.sendAIMessage))
+	mux.HandleFunc("GET /api/targets/{id}/ai/sessions/{sessionId}/events", web.machineProtected(web.streamAIRunEvents))
+	mux.HandleFunc("GET /api/targets/{id}/ai/sessions/{sessionId}/run", web.machineProtected(web.getAIRun))
+	mux.HandleFunc("POST /api/targets/{id}/ai/sessions/{sessionId}/stop", web.machineProtected(web.stopAIRun))
 	mux.HandleFunc("POST /api/targets/{id}/ai/sessions/{sessionId}/approvals/{messageId}", web.machineProtected(web.decideAIApproval))
 }
 
@@ -341,6 +352,7 @@ func (web *Web) listAllAISessions(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
+	web.hydrateAISessions(r.Context(), items, userID)
 	jsonResponse(w, 200, map[string]any{"items": items})
 }
 
@@ -375,6 +387,7 @@ func (web *Web) listAISessions(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, err)
 		return
 	}
+	web.hydrateAISessions(r.Context(), items, userID)
 	jsonResponse(w, 200, map[string]any{"items": items})
 }
 
@@ -499,6 +512,7 @@ func (web *Web) createAISessionWithInput(w http.ResponseWriter, r *http.Request,
 		Thinking:   thinking,
 		Mode:       mode,
 		GenUI:      genui,
+		RunStatus:  aiRunStatusIdle,
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
@@ -586,6 +600,7 @@ func (web *Web) updateAISessionCore(w http.ResponseWriter, r *http.Request, curr
 		machineFailure(w, err)
 		return
 	}
+	web.hydrateAISession(r.Context(), &current, userID)
 	jsonResponse(w, 200, current)
 }
 
@@ -614,6 +629,9 @@ func (web *Web) deleteUnifiedAISession(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "AI 会话不存在")
 		return
 	}
+	if web.aiRuns != nil {
+		web.aiRuns.deleteSession(sessionID)
+	}
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 
@@ -634,6 +652,9 @@ func (web *Web) deleteAISession(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 404, "AI 会话不存在")
 		return
 	}
+	if web.aiRuns != nil {
+		web.aiRuns.deleteSession(sessionID)
+	}
 	jsonResponse(w, 200, map[string]bool{"ok": true})
 }
 
@@ -653,13 +674,27 @@ func (web *Web) listUnifiedAIMessages(w http.ResponseWriter, r *http.Request) {
 		if rec, err := web.store.Get(r.Context(), session.TargetID); err == nil {
 			session.TargetName = rec.Name
 		}
+	} else if session.Scope == "apikey" && session.TargetID != "" {
+		if item, err := web.store.getAPIKeyItem(r.Context(), session.TargetID); err == nil {
+			session.TargetName = item.Name
+		}
 	}
+	web.hydrateAISession(r.Context(), &session, userID)
 	messages, err := web.store.listAIMessagesForSession(r.Context(), session.ID)
 	if err != nil {
 		machineFailure(w, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"session": session, "items": messages})
+	resp := map[string]any{"session": session, "items": messages}
+	if web.aiRuns != nil {
+		if run := web.aiRuns.getRun(session.ID, userID); run != nil {
+			snap := run.snapshot()
+			if snap.Status == aiRunStatusRunning {
+				resp["run"] = snap
+			}
+		}
+	}
+	jsonResponse(w, 200, resp)
 }
 
 func (web *Web) listAIMessages(w http.ResponseWriter, r *http.Request) {
@@ -671,12 +706,22 @@ func (web *Web) listAIMessages(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, err)
 		return
 	}
+	web.hydrateAISession(r.Context(), &session, userID)
 	messages, err := web.store.listAIMessagesForSession(r.Context(), session.ID)
 	if err != nil {
 		machineFailure(w, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"session": session, "items": messages})
+	resp := map[string]any{"session": session, "items": messages}
+	if web.aiRuns != nil {
+		if run := web.aiRuns.getRun(session.ID, userID); run != nil {
+			snap := run.snapshot()
+			if snap.Status == aiRunStatusRunning {
+				resp["run"] = snap
+			}
+		}
+	}
+	jsonResponse(w, 200, resp)
 }
 
 type aiSendMessageInput struct {
@@ -704,9 +749,18 @@ func decodeLargeAIJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 type gatewayRemoteExecutor struct {
 	web      *Web
 	req      *http.Request
+	auth     *aiAuthSnapshot
 	targetID string
 	mode     string
 	denyList []string
+}
+
+func (e *gatewayRemoteExecutor) connectTarget(ctx context.Context, targetID string, timeout time.Duration) (*ssh.Client, context.Context, func(), error) {
+	client, opCtx, done, err := e.web.machineClientForTarget(e.req.WithContext(ctx), targetID, timeout)
+	if err != nil && e.auth != nil && e.req != nil && e.req.URL != nil && e.req.URL.Query().Has("shared") && isHTTPStatusError(err, 409) {
+		return e.web.machineClientForTarget(e.auth.request(ctx, true), targetID, timeout)
+	}
+	return client, opCtx, done, err
 }
 
 func (e *gatewayRemoteExecutor) resolveTarget(ctx context.Context, rawTargetID string) (string, string, bool, error) {
@@ -795,7 +849,7 @@ func (e *gatewayRemoteExecutor) listAuthorizedTargets(ctx context.Context, query
 }
 
 func (e *gatewayRemoteExecutor) runCommand(ctx context.Context, targetID, cmd string) (string, bool, error) {
-	client, opCtx, done, err := e.web.machineClientForTarget(e.req.WithContext(ctx), targetID, 25*time.Second)
+	client, opCtx, done, err := e.connectTarget(ctx, targetID, 25*time.Second)
 	if err != nil {
 		return "", false, err
 	}
@@ -839,7 +893,7 @@ func (e *gatewayRemoteExecutor) readRemoteFile(ctx context.Context, targetID, ra
 	if isDeniedRemotePath(p, e.denyList) {
 		return "", false, fail(403, "该路径命中高敏拦截策略，禁止读取："+p)
 	}
-	client, opCtx, done, err := e.web.machineClientForTarget(e.req.WithContext(ctx), targetID, 20*time.Second)
+	client, opCtx, done, err := e.connectTarget(ctx, targetID, 20*time.Second)
 	if err != nil {
 		return "", false, err
 	}
@@ -1131,31 +1185,31 @@ func (e *gatewayRemoteExecutor) Execute(ctx context.Context, toolName string, ar
 	case "machine_note_read":
 		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
 		if err != nil {
-			return "", AIToolTrace{Name: toolName, Command: "read note", Status: "error", Output: err.Error()}, nil, err
+			return "", AIToolTrace{Name: toolName, Command: "read dashboard", Status: "error", Output: err.Error()}, nil, err
 		}
 		if !e.web.canAccess(e.req, execTargetID) {
-			return "", AIToolTrace{Name: toolName, Command: "read note", Status: "error", Output: "登录已失效或机器授权已撤销"}, nil, fmt.Errorf("登录已失效或机器授权已撤销")
+			return "", AIToolTrace{Name: toolName, Command: "read dashboard", Status: "error", Output: "登录已失效或机器授权已撤销"}, nil, fmt.Errorf("登录已失效或机器授权已撤销")
 		}
-		traceCmd := formatToolTargetCommand(targetName, isRemote, "read note")
+		traceCmd := formatToolTargetCommand(targetName, isRemote, "read dashboard")
 		res, err := e.web.store.recordNote(ctx, execTargetID, "read", "", "", false)
-		e.web.store.logEvent(execTargetID, sourceIP(e.req), "AI 读取机器笔记")
+		e.web.store.logEvent(execTargetID, sourceIP(e.req), "AI 读取机器看板")
 		if err != nil {
 			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error()}, nil, err
 		}
 		content := res["content"]
 		out := content
 		if strings.TrimSpace(out) == "" {
-			out = "(当前机器笔记为空)"
+			out = "(当前机器看板为空)"
 		}
 		return out, AIToolTrace{Name: toolName, Command: traceCmd, Status: fmt.Sprintf("readonly · %d chars", utf8.RuneCountInString(content)), Output: out}, nil, nil
 
 	case "machine_note_write":
 		execTargetID, targetName, isRemote, err := e.resolveTarget(ctx, strArg("target_id"))
 		if err != nil {
-			return "", AIToolTrace{Name: toolName, Command: "write note", Status: "error", Output: err.Error(), Write: true}, nil, err
+			return "", AIToolTrace{Name: toolName, Command: "write dashboard", Status: "error", Output: err.Error(), Write: true}, nil, err
 		}
 		if !e.web.canAccess(e.req, execTargetID) {
-			return "", AIToolTrace{Name: toolName, Command: "write note", Status: "error", Output: "登录已失效或机器授权已撤销", Write: true}, nil, fmt.Errorf("登录已失效或机器授权已撤销")
+			return "", AIToolTrace{Name: toolName, Command: "write dashboard", Status: "error", Output: "登录已失效或机器授权已撤销", Write: true}, nil, fmt.Errorf("登录已失效或机器授权已撤销")
 		}
 		rawContent, ok := args["content"].(string)
 		if !ok {
@@ -1168,7 +1222,7 @@ func (e *gatewayRemoteExecutor) Execute(ctx context.Context, toolName string, ar
 		if writeMode != "replace" && writeMode != "append" {
 			return "", AIToolTrace{}, nil, fmt.Errorf("mode must be replace or append")
 		}
-		traceCmd := formatToolTargetCommand(targetName, isRemote, writeMode+" note")
+		traceCmd := formatToolTargetCommand(targetName, isRemote, writeMode+" dashboard")
 		nextContent := rawContent
 		if writeMode == "append" {
 			existing, err := e.web.store.recordNote(ctx, execTargetID, "read", "", "", false)
@@ -1187,14 +1241,14 @@ func (e *gatewayRemoteExecutor) Execute(ctx context.Context, toolName string, ar
 			}
 		}
 		if len(nextContent) > noteLimit || !utf8.ValidString(nextContent) {
-			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: "笔记必须是 2 MiB 以内的 UTF-8 文本", Write: true}, nil, fmt.Errorf("笔记必须是 2 MiB 以内的 UTF-8 文本")
+			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: "看板内容必须是 2 MiB 以内的 UTF-8 文本", Write: true}, nil, fmt.Errorf("看板内容必须是 2 MiB 以内的 UTF-8 文本")
 		}
 		res, err := e.web.store.recordNote(ctx, execTargetID, "write", nextContent, "", true)
-		e.web.store.logEvent(execTargetID, sourceIP(e.req), "AI 更新机器笔记（"+writeMode+"）")
+		e.web.store.logEvent(execTargetID, sourceIP(e.req), "AI 更新机器看板（"+writeMode+"）")
 		if err != nil {
 			return "", AIToolTrace{Name: toolName, Command: traceCmd, Status: "error", Output: err.Error(), Write: true}, nil, err
 		}
-		summary := fmt.Sprintf("已更新机器笔记（%s，共 %d 字符，version=%s）", writeMode, utf8.RuneCountInString(nextContent), res["version"])
+		summary := fmt.Sprintf("已更新机器看板（%s，共 %d 字符，version=%s）", writeMode, utf8.RuneCountInString(nextContent), res["version"])
 		return summary, AIToolTrace{Name: toolName, Command: traceCmd, Status: fmt.Sprintf("saved · %d chars", utf8.RuneCountInString(nextContent)), Output: summary, Write: true}, nil, nil
 
 	case "remote_screenshot":
@@ -1393,6 +1447,74 @@ Card("SSH Hosts (2)", [
 ])
 ` + "```" + ``
 
+const machineDashboardSystemPrompt = `
+[Machine State Dashboard Specification — strictly for machine_note_write, separate from chat replies]
+The bound machine dashboard panel is a persistent System State Dashboard rendered strictly as raw GenUI DSL (Markdown is DISABLED; NEVER wrap machine_note_write content in ` + "```ui" + ` fences).
+STRICT TRIGGER RULE: ONLY call machine_note_write when the user explicitly asks to record, organize, or update the dashboard (or triggers a dashboard refresh prompt). NEVER create, modify, or overwrite the dashboard unprompted during normal Q&A, inspection, troubleshooting, or after executing server changes — simply reply in chat.
+
+Content rules (Record System State ONLY, NEVER Process):
+- Record ONLY the current, verified state of the server: OS/kernel/arch/uptime, CPU/load/memory/swap & disk mount utilization, active services & listening ports, containers/runtimes (Docker, systemd units, databases, language runtimes), verified service directories & config paths, SSH/firewall/security posture, active unresolved alerts, and the latest sync timestamp.
+- NEVER record troubleshooting steps, executed command history, trial-and-error attempts, raw log dumps, or chronological activity timelines.
+- Do NOT use process/chat components (Timeline, Steps, Logs, Plan, FollowUps) in the machine dashboard.
+- Always call machine_note_read first, merge new findings into existing verified facts (preserving valid paths/conventions while updating stale metrics in place and removing resolved alerts), and save the complete dashboard via machine_note_write(mode="replace"). Avoid mode="append" so historical snapshots never stack up.
+
+Structure & Tabs rules (Use Tabs extensively to separate categories and counts):
+- Wrap the entire dashboard in one top-level Card("<Host Name or Role>", [...]).
+- Place a compact top summary Row([Metric(...), ...]) with 2-4 key KPIs (e.g. OS/uptime, CPU/load, memory/disk, last sync), plus a single Callout(..., tone: "warn"|"bad") only when active alerts exist.
+- Use Tabs(labels, children) as the primary body to separate distinct system dimensions and item counts instead of a long flat page. Put item counts directly in tab labels when applicable, e.g. ["系统概览", "服务与端口 (5)", "存储挂载 (3)", "容器与环境 (4)", "路径与安全", "异常 (1)"].
+- When a single category has multiple subsets or large counts (e.g. running vs stopped services/containers, or multiple project groups), use nested Tabs or local Choice($filter, [...]) filtering inside that tab.
+- Tabs syntax rule: labels and children MUST have the exact same length (1-to-1 match), and each entry in children MUST be a single container node (prefer Stack([...])).
+- Keep actionable buttons concise in a single footer Row: use Button(..., Send(...)) to let the user re-sync full state or re-check specific items via AI (and optionally FillTerminal(command) for safe read-only terminal commands).
+
+Machine Dashboard GenUI DSL syntax (function-call expressions only; NEVER YAML/indented blocks or Markdown):
+- One statement per line; double-quote all strings; wrap children/rows in [...]; named arguments go last.
+- Optional local reactive state: $filter = "all" · bindings: name = expr · helpers: f = (a) => expr · JS expressions (?: ?? ?. ...spread, array/string methods, Math.*, round(x, d), fmt(x, d), sum(list)); no if/for/reassignment.
+- Allowed components (tone: neutral|good|warn|bad|info):
+  * Layout: Card(title, children) · Tabs(labels, children) · Stack(children) · Row(children) · Grid(children, columns?) · Details(title, children, open?) · Divider()
+  * State & Data: Metric(label, value, note?, tone?) · Badge(text, tone?) · KeyValue(pairs) · Table(columns, rows) · Progress(value, max?, label?, tone?) · Gauge(value, min?, max?, label?, tone?) · SegmentedBar(parts, unit?) · Chart(type: "bar"|"line"|"area"|"pie", labels, series, unit?, stacked?) · Callout(text, tone?, title?) · Text(text, tone?) · List(items) · Status(items) · Findings(items, title?)
+  * Controls & Actions: Choice($v, options, label?) · Select($v, options, label?) · Button(label, action?, variant: "primary"|"secondary"|"destructive"?) · Send(text) · FillTerminal(command) · Set($state, value) · Copy(text)
+
+Machine State Dashboard Example (pass raw DSL below to machine_note_write without fences):
+Card("prod-web-01", [
+  Row([
+    Metric("系统与运行", "Ubuntu 24.04", note: "运行 48 天 · 4C8G", tone: "good"),
+    Metric("CPU / 负载", "18%", note: "Load 0.42 / 0.38", tone: "good"),
+    Metric("内存 / 磁盘", "62% / 71%", note: "/data 占用最高", tone: "info"),
+    Metric("最近同步", "2026-12-20 15:00", note: "异常 1", tone: "warn")
+  ]),
+  Tabs(
+    ["系统概览", "服务与端口 (2)", "存储挂载 (2)", "路径与安全", "异常 (1)"],
+    [
+      Stack([
+        Progress(62, 100, label: "内存使用率", tone: "info"),
+        KeyValue({"内核架构": "6.8.0-generic (x86_64)", "主机地址": "10.0.1.12:22", "登录用户": "ubuntu"})
+      ]),
+      Stack([
+        Table(["服务", "监听端口", "状态", "备注"], [
+          ["nginx", "0.0.0.0:80, 443", Badge("active", tone: "good"), "反向代理"],
+          ["postgresql", "127.0.0.1:5432", Badge("active", tone: "good"), "主库"]
+        ])
+      ]),
+      Stack([
+        Table(["挂载点", "容量", "已用", "状态"], [
+          ["/", "80 GiB", "34%", Badge("正常", tone: "good")],
+          ["/data", "500 GiB", "71%", Badge("正常", tone: "info")]
+        ])
+      ]),
+      Stack([
+        KeyValue({"Nginx 配置": "/etc/nginx/conf.d", "应用目录": "/opt/app", "SSH 策略": "仅密钥登录"})
+      ]),
+      Stack([
+        Callout("/var/log/nginx 日志增长较快，请关注轮转配置", tone: "warn", title: "待关注项")
+      ])
+    ]
+  ),
+  Row([
+    Button("全量刷新状态", Send("请先读取当前机器看板，通过只读检查核对最新系统资源、服务端口、磁盘容器与安全状态，合并保留有效路径配置后用 Tabs 原地更新状态看板（只记当前状态，不记过程）。"), variant: "primary"),
+    Button("复查异常项", Send("请只读复查当前看板中的异常项最新状态，若已恢复则移除并更新各 Tab 计数。"), variant: "secondary")
+  ])
+])`
+
 func buildMachineSystemPrompt(target Target, mode string, genui bool) string {
 	var b strings.Builder
 	b.WriteString("You are the SSH Gateway per-machine security & operations assistant.\n")
@@ -1418,10 +1540,17 @@ func buildMachineSystemPrompt(target Target, mode string, genui bool) string {
 	if mode != "chat" {
 		b.WriteString("\nTool explanation rule: Whenever calling remote_inspect, remote_read_file, or remote_exec, always fill `purpose` (or `title` + `impact`) with a short, plain Chinese explanation of what the command does so the administrator immediately understands its purpose on any approval card.")
 		b.WriteString("\nMulti-server tools: You can call list_authorized_targets (with optional `query` or `tag`) to discover other SSH servers authorized for the current logged-in account, and pass their `target_id` to remote_inspect, remote_read_file, remote_exec, machine_note_read, or machine_note_write to inspect or coordinate across multiple servers simultaneously (strictly enforced by the current account's permissions and execution policy).")
-		b.WriteString("\nMachine notes tools: You can call machine_note_read to read saved operational notes. ONLY call machine_note_write when the user explicitly asks to record or update a note (never write notes proactively). When writing, keep notes concise and strictly fact-only: record verified facts (hosts/ports, service paths, versions, key configs, dependencies, known issues/conclusions). Do NOT record investigation steps, command history, trial-and-error logs, or process narration; merge and deduplicate facts when updating instead of appending verbose logs.")
+		b.WriteString("\nMachine state dashboard tools: You can call machine_note_read to read the persistent System State Dashboard (GenUI DSL) of a machine, but NEVER call machine_note_write unless the user explicitly asks to record, organize, or update the dashboard (or triggers a dashboard refresh prompt). Do NOT proactively or automatically update the dashboard during normal Q&A, inspections, troubleshooting, or after modifying the server — reply in chat only. When explicitly requested, updating the machine dashboard follows its own standalone specification below (raw GenUI DSL without fences, system state only without troubleshooting steps/timelines, organized with Tabs by category and count) and is separate from chat reply formatting.")
 		if target.VNCEnabled {
 			b.WriteString("\nRemote desktop (VNC) tools: VNC is enabled on this machine. You can call remote_screenshot (read-only) to inspect the live GUI desktop, remote_record_gif (read-only, 1-15s) to capture animated desktop progress, and propose GUI clicks/typing/key combos via remote_desktop_action (requires user approval outside full mode; always pass ref_width and ref_height matching the screenshot dimensions).")
 		}
+		if genui {
+			b.WriteString("\nChat reply format: interactive chat cards (wrapped in ```ui fences) are enabled per the Inline Interactive UI section below, strictly for chat messages — do NOT mix chat/process components (Timeline/Steps/Logs/Plan/FollowUps) into machine_note_write.")
+		} else {
+			b.WriteString("\nChat reply format: keep chat replies in concise plain text only (do NOT emit ```ui blocks in chat replies). Use GenUI DSL strictly for machine_note_write per the Machine State Dashboard Specification below.")
+		}
+		b.WriteString("\n")
+		b.WriteString(machineDashboardSystemPrompt)
 	}
 	if genui {
 		b.WriteString("\n")
@@ -1634,34 +1763,13 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 		}
 	}
 
-	userMsg, err := web.store.insertAIMessage(r.Context(), AIMessage{
-		SessionID: session.ID,
-		Role:      "user",
-		Content:   displayUserContent,
-		Images:    images,
-	})
-	if err != nil {
-		machineFailure(w, err)
-		return
-	}
-
 	var (
 		systemPrompt string
 		toolScope    string
-		executor     aiToolExecutor
 	)
 	if session.Scope == "system" {
 		toolScope = "system"
 		systemPrompt = buildSystemAISystemPrompt(session.Mode, session.GenUI)
-		if session.Mode != "chat" {
-			executor = &gatewaySystemExecutor{
-				web:       web,
-				req:       r,
-				sessionID: session.ID,
-				mode:      session.Mode,
-				denyList:  cfg.DenyList,
-			}
-		}
 	} else if session.Scope == "apikey" {
 		toolScope = "apikey"
 		keyItem, err := web.store.getAPIKeyItem(r.Context(), targetID)
@@ -1671,15 +1779,6 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 		}
 		session.TargetName = keyItem.Name
 		systemPrompt = buildAPIKeySystemPrompt(keyItem, session.Mode, session.GenUI, web.isAdmin(r))
-		if session.Mode != "chat" {
-			executor = &gatewayAPIKeyExecutor{
-				web:       web,
-				req:       r,
-				sessionID: session.ID,
-				keyID:     targetID,
-				mode:      session.Mode,
-			}
-		}
 	} else {
 		targetRecord, err := web.store.Get(r.Context(), targetID)
 		if err != nil {
@@ -1688,51 +1787,129 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 		}
 		session.TargetName = targetRecord.Name
 		systemPrompt = buildMachineSystemPrompt(targetRecord, session.Mode, session.GenUI)
-		if session.Mode != "chat" {
+	}
+
+	auth := captureAIAuthSnapshot(r)
+	run, err := web.runManager().startRun(session, userID, "message", resolvedModel.Name, effectiveThinking, nil, "", aiRunTimeout)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+
+	userMsg, err := web.store.insertAIMessage(r.Context(), AIMessage{
+		SessionID: session.ID,
+		Role:      "user",
+		Content:   displayUserContent,
+		Images:    images,
+	})
+	if err != nil {
+		run.finishError(session, err)
+		web.runManager().completeRun(run, aiRunStatusError, err.Error())
+		machineFailure(w, err)
+		return
+	}
+	run.setUserMessage(session, userMsg)
+
+	go web.executeAIMessageRun(run, session, userID, auth, cfg, resolvedModel, effectiveThinking, toolScope, systemPrompt, history, promptForModel, images)
+
+	wantsAsync := r.URL.Query().Get("async") == "1"
+	if wantsAsync {
+		snap := run.snapshot()
+		sessOut := session
+		if snap.Session != nil {
+			sessOut = *snap.Session
+		}
+		jsonResponse(w, 200, map[string]any{
+			"session":      sessOut,
+			"user_message": userMsg,
+			"run":          snap,
+		})
+		return
+	}
+
+	wantsStream := strings.Contains(r.Header.Get("Accept"), "text/event-stream") || r.URL.Query().Get("stream") == "1"
+	if wantsStream {
+		web.serveAIRunSSE(w, r, run, 0)
+		return
+	}
+
+	// Legacy synchronous JSON caller: wait for the server-side run to finish,
+	// while never canceling the run if the client disconnects mid-flight.
+	select {
+	case <-r.Context().Done():
+		return
+	case <-run.doneCh:
+	}
+
+	snap := run.snapshot()
+	if snap.Status == aiRunStatusError {
+		if rerr := run.resultError(); rerr != nil {
+			machineFailure(w, rerr)
+		} else {
+			machineFailure(w, fail(502, snap.Error))
+		}
+		return
+	}
+	sessOut := session
+	if snap.Session != nil {
+		sessOut = *snap.Session
+	}
+	donePayload := map[string]any{
+		"session":       sessOut,
+		"user_message":  userMsg,
+		"assistant_msg": snap.AssistantMsg,
+		"engine":        snap.Engine,
+	}
+	jsonResponse(w, 200, donePayload)
+}
+
+func (web *Web) executeAIMessageRun(
+	run *aiActiveRun,
+	session AISession,
+	userID string,
+	auth aiAuthSnapshot,
+	cfg storedAISettings,
+	resolvedModel resolvedAIModel,
+	effectiveThinking string,
+	toolScope string,
+	systemPrompt string,
+	history []aiTurnMessage,
+	promptForModel string,
+	images []AIImage,
+) {
+	detachedReq := auth.request(run.ctx, false)
+	var executor aiToolExecutor
+	if session.Mode != "chat" {
+		switch session.Scope {
+		case "system":
+			executor = &gatewaySystemExecutor{
+				web:       web,
+				req:       detachedReq,
+				sessionID: session.ID,
+				mode:      session.Mode,
+				denyList:  cfg.DenyList,
+			}
+		case "apikey":
+			executor = &gatewayAPIKeyExecutor{
+				web:       web,
+				req:       detachedReq,
+				sessionID: session.ID,
+				keyID:     session.TargetID,
+				mode:      session.Mode,
+			}
+		default:
+			authCopy := auth
 			executor = &gatewayRemoteExecutor{
 				web:      web,
-				req:      r,
-				targetID: targetID,
+				req:      detachedReq,
+				auth:     &authCopy,
+				targetID: session.TargetID,
 				mode:     session.Mode,
 				denyList: cfg.DenyList,
 			}
 		}
 	}
 
-	wantsStream := strings.Contains(r.Header.Get("Accept"), "text/event-stream") || r.URL.Query().Get("stream") == "1"
-	var (
-		sseMu   sync.Mutex
-		sseCtrl *http.ResponseController
-	)
-	writeSSE := func(event string, payload any) {
-		if !wantsStream {
-			return
-		}
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return
-		}
-		sseMu.Lock()
-		defer sseMu.Unlock()
-		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw)
-		if sseCtrl != nil {
-			_ = sseCtrl.Flush()
-		}
-	}
-	if wantsStream {
-		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("X-Accel-Buffering", "no")
-		w.WriteHeader(http.StatusOK)
-		sseCtrl = http.NewResponseController(w)
-		writeSSE("user", map[string]any{
-			"session":      session,
-			"user_message": userMsg,
-		})
-	}
-
-	runCtx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
-	defer cancel()
 	runReq := aiRunRequest{
 		EngineMode:   cfg.EngineMode,
 		PiPath:       cfg.PiPath,
@@ -1744,28 +1921,61 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 		UserPrompt:   promptForModel,
 		Images:       images,
 		Executor:     executor,
+		OnDelta:      run.appendDelta,
+		OnThinking:   run.appendThinking,
+		OnTool:       run.appendTool,
 	}
-	if wantsStream {
-		runReq.OnDelta = func(delta string) {
-			writeSSE("delta", map[string]string{"delta": delta})
+
+	result, runErr := runAIRuntime(run.ctx, runReq)
+
+	// Explicit user stop: preserve partial output into SQLite.
+	if run.isStopRequested() {
+		partialText, partialTools, partialBlocks := run.partialState()
+		trimmed := strings.TrimSpace(partialText)
+		var stoppedMsg *AIMessage
+		if trimmed != "" || len(partialTools) > 0 || len(partialBlocks) > 0 {
+			stoppedNote := "*已停止生成*"
+			contentOut := stoppedNote
+			if trimmed != "" {
+				contentOut = trimmed + "\n\n" + stoppedNote
+			}
+			appendTextBlock(&partialBlocks, stoppedNote)
+			dbCtx, dbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if saved, serr := web.store.insertAIMessage(dbCtx, AIMessage{
+				SessionID:  session.ID,
+				Role:       "assistant",
+				Content:    contentOut,
+				ModelLabel: resolvedModel.Name,
+				Thinking:   effectiveThinking,
+				Tools:      partialTools,
+				Blocks:     partialBlocks,
+			}); serr == nil {
+				stoppedMsg = &saved
+				session.UpdatedAt = saved.CreatedAt
+			}
+			dbCancel()
 		}
-		runReq.OnThinking = func(delta string) {
-			writeSSE("thinking", map[string]string{"delta": delta})
+		nextStatus := aiRunStatusIdle
+		dbCtx, dbCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if web.store.sessionHasPendingApproval(dbCtx, session.ID) {
+			nextStatus = aiRunStatusWaitingApproval
 		}
-		runReq.OnTool = func(trace AIToolTrace) {
-			writeSSE("tool", trace)
-		}
+		dbCancel()
+		session.RunStatus = nextStatus
+		session.ActiveRunID = ""
+		session.LastError = ""
+		run.finishStopped(session, stoppedMsg)
+		web.runManager().completeRun(run, nextStatus, "")
+		return
 	}
-	result, runErr := runAIRuntime(runCtx, runReq)
+
 	if runErr != nil {
-		if r.Context().Err() != nil {
-			return
-		}
-		if wantsStream {
-			writeSSE("error", map[string]string{"error": runErr.Error()})
-			return
-		}
-		machineFailure(w, fail(502, runErr.Error()))
+		errObj := fail(502, runErr.Error())
+		session.RunStatus = aiRunStatusError
+		session.ActiveRunID = ""
+		session.LastError = runErr.Error()
+		run.finishError(session, errObj)
+		web.runManager().completeRun(run, aiRunStatusError, runErr.Error())
 		return
 	}
 
@@ -1780,16 +1990,19 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 			appendTextBlock(&blocks, replyText)
 		} else {
 			errMsg := "模型未返回任何内容，请检查模型配置、API URL 或思考强度设置"
-			if wantsStream {
-				writeSSE("error", map[string]string{"error": errMsg})
-				return
-			}
-			machineFailure(w, fail(502, errMsg))
+			session.RunStatus = aiRunStatusError
+			session.ActiveRunID = ""
+			session.LastError = errMsg
+			run.finishError(session, fail(502, errMsg))
+			web.runManager().completeRun(run, aiRunStatusError, errMsg)
 			return
 		}
 	}
 
-	assistantMsg, err := web.store.insertAIMessage(r.Context(), AIMessage{
+	dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer dbCancel()
+
+	assistantMsg, err := web.store.insertAIMessage(dbCtx, AIMessage{
 		SessionID:  session.ID,
 		Role:       "assistant",
 		Content:    replyText,
@@ -1800,11 +2013,11 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 		Approval:   result.Approval,
 	})
 	if err != nil {
-		if wantsStream {
-			writeSSE("error", map[string]string{"error": err.Error()})
-			return
-		}
-		machineFailure(w, err)
+		session.RunStatus = aiRunStatusError
+		session.ActiveRunID = ""
+		session.LastError = err.Error()
+		run.finishError(session, err)
+		web.runManager().completeRun(run, aiRunStatusError, err.Error())
 		return
 	}
 	if assistantMsg.Approval != nil {
@@ -1818,7 +2031,7 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 		if ctxTokens <= 0 {
 			ctxTokens = result.Usage.TotalTokens
 		}
-		if _, uerr := web.store.db.ExecContext(r.Context(),
+		if _, uerr := web.store.db.ExecContext(dbCtx,
 			`UPDATE ai_sessions SET input_tokens=input_tokens+?, output_tokens=output_tokens+?, total_tokens=total_tokens+?, context_tokens=CASE WHEN ?>0 THEN ? ELSE context_tokens END, updated_at=? WHERE id=? AND user_id=?`,
 			result.Usage.InputTokens, result.Usage.OutputTokens, result.Usage.TotalTokens, ctxTokens, ctxTokens, now, session.ID, userID,
 		); uerr == nil {
@@ -1830,19 +2043,22 @@ func (web *Web) sendAIMessageCore(w http.ResponseWriter, r *http.Request, sessio
 			}
 			session.UpdatedAt = now
 		}
+	} else {
+		session.UpdatedAt = assistantMsg.CreatedAt
 	}
 
-	donePayload := map[string]any{
-		"session":       session,
-		"user_message":  userMsg,
-		"assistant_msg": assistantMsg,
-		"engine":        result.Engine,
+	nextStatus := aiRunStatusIdle
+	if assistantMsg.Approval != nil && assistantMsg.Approval.State == "pending" {
+		nextStatus = aiRunStatusWaitingApproval
+	} else if web.store.sessionHasPendingApproval(dbCtx, session.ID) {
+		nextStatus = aiRunStatusWaitingApproval
 	}
-	if wantsStream {
-		writeSSE("done", donePayload)
-		return
-	}
-	jsonResponse(w, 200, donePayload)
+	session.RunStatus = nextStatus
+	session.ActiveRunID = ""
+	session.LastError = ""
+
+	run.finishDone(session, &assistantMsg, nil, result.Engine)
+	web.runManager().completeRun(run, nextStatus, "")
 }
 
 type aiApprovalDecisionInput struct {
@@ -1914,6 +2130,7 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 
+	userID := web.sessionID(r)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if in.Decision == "reject" {
 		ap.State = "rejected"
@@ -1937,10 +2154,24 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 			machineFailure(w, err)
 			return
 		}
+		nextStatus := aiRunStatusIdle
+		if web.store.sessionHasPendingApproval(r.Context(), session.ID) {
+			nextStatus = aiRunStatusWaitingApproval
+		}
+		web.runManager().clearLastError(session.ID)
+		web.runManager().broadcastStatus(userID, aiSessionStatusEvent{
+			SessionID: session.ID,
+			Scope:     session.Scope,
+			TargetID:  session.TargetID,
+			RunStatus: nextStatus,
+			UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		})
 		jsonResponse(w, 200, map[string]any{"approval": ap, "followup": followMsg})
 		return
 	}
 
+	// Pre-validate synchronous authorization & payload integrity before spawning background approval run.
+	var systemArgs map[string]any
 	if session.Scope == "system" || session.Scope == "apikey" {
 		if session.Scope == "system" && !web.isAdmin(r) {
 			apiError(w, 403, "仅管理员可操作")
@@ -1959,26 +2190,98 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 			machineFailure(w, err)
 			return
 		}
-		var args map[string]any
-		if err := json.Unmarshal([]byte(plainPayload), &args); err != nil {
+		if err := json.Unmarshal([]byte(plainPayload), &systemArgs); err != nil {
 			apiError(w, 400, "审批参数解析失败")
 			return
 		}
+	} else {
+		if apTarget := strings.TrimSpace(ap.TargetID); apTarget != "" && apTarget != targetID {
+			if !identifier.MatchString(apTarget) || !web.canAccess(r, apTarget) {
+				apiError(w, 403, "当前账号无权访问该目标服务器或授权已撤销")
+				return
+			}
+		}
+		if ap.ToolName == "remote_desktop_action" {
+			var act VNCAction
+			if err := json.Unmarshal([]byte(ap.Command), &act); err != nil {
+				apiError(w, 400, "审批记录中的桌面操作参数无效")
+				return
+			}
+		}
+	}
+
+	auth := captureAIAuthSnapshot(r)
+	run, err := web.runManager().startRun(session, userID, "approval", "", "", nil, messageID, aiApprovalRunTimeout)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+
+	go web.executeAIApprovalRun(run, session, userID, messageID, ap, systemArgs, auth)
+
+	if r.URL.Query().Get("async") == "1" {
+		jsonResponse(w, 200, map[string]any{
+			"status": aiRunStatusRunning,
+			"run":    run.snapshot(),
+		})
+		return
+	}
+
+	select {
+	case <-r.Context().Done():
+		return
+	case <-run.doneCh:
+	}
+
+	snap := run.snapshot()
+	if snap.Status == aiRunStatusError {
+		if rerr := run.resultError(); rerr != nil {
+			machineFailure(w, rerr)
+		} else {
+			machineFailure(w, fail(500, snap.Error))
+		}
+		return
+	}
+	jsonResponse(w, 200, map[string]any{"approval": snap.Approval, "followup": snap.AssistantMsg})
+}
+
+func (web *Web) executeAIApprovalRun(
+	run *aiActiveRun,
+	session AISession,
+	userID string,
+	messageID string,
+	ap AIApproval,
+	systemArgs map[string]any,
+	auth aiAuthSnapshot,
+) {
+	detachedReq := auth.request(run.ctx, false)
+	now := time.Now().UTC().Format(time.RFC3339)
+	targetID := session.TargetID
+
+	failApproval := func(err error) {
+		session.RunStatus = aiRunStatusError
+		session.ActiveRunID = ""
+		session.LastError = err.Error()
+		run.finishError(session, err)
+		web.runManager().completeRun(run, aiRunStatusError, err.Error())
+	}
+
+	if session.Scope == "system" || session.Scope == "apikey" {
 		start := time.Now()
 		var (
 			out     string
 			execErr error
 		)
 		if session.Scope == "apikey" {
-			keyExec := &gatewayAPIKeyExecutor{web: web, req: r, sessionID: session.ID, keyID: session.TargetID, mode: "full"}
-			out, execErr = keyExec.runAPIKeyTool(r.Context(), ap.ToolName, args)
+			keyExec := &gatewayAPIKeyExecutor{web: web, req: detachedReq, sessionID: session.ID, keyID: session.TargetID, mode: "full"}
+			out, execErr = keyExec.runAPIKeyTool(run.ctx, ap.ToolName, systemArgs)
 		} else {
-			cfg, _ := web.store.loadStoredAISettings(r.Context())
-			sysExec := &gatewaySystemExecutor{web: web, req: r, sessionID: session.ID, mode: "full", denyList: cfg.DenyList}
-			out, execErr = sysExec.runSystemTool(r.Context(), ap.ToolName, args)
+			cfg, _ := web.store.loadStoredAISettings(run.ctx)
+			sysExec := &gatewaySystemExecutor{web: web, req: detachedReq, sessionID: session.ID, mode: "full", denyList: cfg.DenyList}
+			out, execErr = sysExec.runSystemTool(run.ctx, ap.ToolName, systemArgs)
 		}
 		if execErr != nil {
-			machineFailure(w, execErr)
+			failApproval(execErr)
 			return
 		}
 		ap.State = "approved"
@@ -1986,7 +2289,9 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 		ap.Output = out
 		ap.PayloadEnc = ""
 		updatedJSON, _ := json.Marshal(ap)
-		_, _ = web.store.db.ExecContext(r.Context(), `UPDATE ai_messages SET approval_json=? WHERE id=? AND session_id=?`, string(updatedJSON), messageID, session.ID)
+		dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer dbCancel()
+		_, _ = web.store.db.ExecContext(dbCtx, `UPDATE ai_messages SET approval_json=? WHERE id=? AND session_id=?`, string(updatedJSON), messageID, session.ID)
 		trace := AIToolTrace{
 			Name:    ap.ToolName,
 			Command: ap.Command,
@@ -1994,29 +2299,45 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 			Output:  out,
 			Write:   true,
 		}
-		followMsg, err := web.store.insertAIMessage(r.Context(), AIMessage{
+		run.appendTool(trace)
+		doneText := "已按你的批准完成系统配置操作，结果见上方工具详情。"
+		if session.Scope == "apikey" {
+			doneText = "已按你的批准完成 API Key 操作，结果见上方工具详情。"
+		}
+		followMsg, err := web.store.insertAIMessage(dbCtx, AIMessage{
 			SessionID: session.ID,
 			Role:      "assistant",
-			Content:   "已按你的批准完成系统配置操作，结果见上方工具详情。",
+			Content:   doneText,
 			Tools:     []AIToolTrace{trace},
 		})
 		if err != nil {
-			machineFailure(w, err)
+			failApproval(err)
 			return
 		}
-		jsonResponse(w, 200, map[string]any{"approval": ap, "followup": followMsg})
+		nextStatus := aiRunStatusIdle
+		if web.store.sessionHasPendingApproval(dbCtx, session.ID) {
+			nextStatus = aiRunStatusWaitingApproval
+		}
+		session.RunStatus = nextStatus
+		session.ActiveRunID = ""
+		session.LastError = ""
+		session.UpdatedAt = followMsg.CreatedAt
+		run.finishDone(session, &followMsg, &ap, "")
+		web.runManager().completeRun(run, nextStatus, "")
 		return
 	}
 
-	// approve: execute via controlled SSH client with live permission & host-key verification
-	cfg, err := web.store.loadStoredAISettings(r.Context())
+	// Machine scope approval: execute via controlled SSH/VNC client with live permission checks.
+	cfg, err := web.store.loadStoredAISettings(run.ctx)
 	if err != nil {
-		machineFailure(w, err)
+		failApproval(err)
 		return
 	}
+	authCopy := auth
 	executor := &gatewayRemoteExecutor{
 		web:      web,
-		req:      r,
+		req:      detachedReq,
+		auth:     &authCopy,
 		targetID: targetID,
 		mode:     "full",
 		denyList: cfg.DenyList,
@@ -2025,8 +2346,8 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 	execTargetID := targetID
 	isRemoteApproval := false
 	if apTarget := strings.TrimSpace(ap.TargetID); apTarget != "" && apTarget != targetID {
-		if !identifier.MatchString(apTarget) || !web.canAccess(r, apTarget) {
-			apiError(w, 403, "当前账号无权访问该目标服务器或授权已撤销")
+		if !identifier.MatchString(apTarget) || !web.canAccess(detachedReq, apTarget) {
+			failApproval(fail(403, "当前账号无权访问该目标服务器或授权已撤销"))
 			return
 		}
 		execTargetID = apTarget
@@ -2038,35 +2359,36 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 	var redacted bool
 	var traceImage *AIImage
 	var execErr error
+	srcIP := auth.sourceIP()
 	switch ap.ToolName {
 	case "remote_read_file":
-		out, redacted, execErr = executor.readRemoteFile(r.Context(), execTargetID, ap.Command)
-		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 读取文件："+truncateAudit(ap.Command))
+		out, redacted, execErr = executor.readRemoteFile(run.ctx, execTargetID, ap.Command)
+		web.store.logEvent(execTargetID, srcIP, "批准 AI 读取文件："+truncateAudit(ap.Command))
 	case "remote_screenshot":
-		out, traceImage, execErr = executor.captureDesktopScreenshot(r.Context(), execTargetID)
-		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 抓取远程桌面截图")
+		out, traceImage, execErr = executor.captureDesktopScreenshot(run.ctx, execTargetID)
+		web.store.logEvent(execTargetID, srcIP, "批准 AI 抓取远程桌面截图")
 	case "remote_record_gif":
 		var params struct {
 			DurationSec int `json:"duration_sec"`
 			FPS         int `json:"fps"`
 		}
 		_ = json.Unmarshal([]byte(ap.Command), &params)
-		out, traceImage, execErr = executor.recordDesktopGIF(r.Context(), execTargetID, params.DurationSec, params.FPS)
-		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 录制远程桌面 GIF")
+		out, traceImage, execErr = executor.recordDesktopGIF(run.ctx, execTargetID, params.DurationSec, params.FPS)
+		web.store.logEvent(execTargetID, srcIP, "批准 AI 录制远程桌面 GIF")
 	case "remote_desktop_action":
 		var act VNCAction
 		if err := json.Unmarshal([]byte(ap.Command), &act); err != nil {
-			apiError(w, 400, "审批记录中的桌面操作参数无效")
+			failApproval(fail(400, "审批记录中的桌面操作参数无效"))
 			return
 		}
-		out, execErr = executor.performDesktopAction(r.Context(), execTargetID, act)
-		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 操作远程桌面："+truncateAudit(summarizeVNCAction(act)))
+		out, execErr = executor.performDesktopAction(run.ctx, execTargetID, act)
+		web.store.logEvent(execTargetID, srcIP, "批准 AI 操作远程桌面："+truncateAudit(summarizeVNCAction(act)))
 	default:
-		out, redacted, execErr = executor.runCommand(r.Context(), execTargetID, ap.Command)
-		web.store.logEvent(execTargetID, sourceIP(r), "批准 AI 执行命令："+truncateAudit(ap.Command))
+		out, redacted, execErr = executor.runCommand(run.ctx, execTargetID, ap.Command)
+		web.store.logEvent(execTargetID, srcIP, "批准 AI 执行命令："+truncateAudit(ap.Command))
 	}
 	if execErr != nil {
-		machineFailure(w, execErr)
+		failApproval(execErr)
 		return
 	}
 
@@ -2074,7 +2396,9 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 	ap.DecidedAt = now
 	ap.Output = out
 	updatedJSON, _ := json.Marshal(ap)
-	_, _ = web.store.db.ExecContext(r.Context(), `UPDATE ai_messages SET approval_json=? WHERE id=? AND session_id=?`, string(updatedJSON), messageID, session.ID)
+	dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer dbCancel()
+	_, _ = web.store.db.ExecContext(dbCtx, `UPDATE ai_messages SET approval_json=? WHERE id=? AND session_id=?`, string(updatedJSON), messageID, session.ID)
 
 	status := fmt.Sprintf("approved · %dms", time.Since(start).Milliseconds())
 	if redacted {
@@ -2089,42 +2413,46 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 		Redacted: redacted,
 		Image:    traceImage,
 	}
+	run.appendTool(trace)
 
 	followText := "已按你的批准在目标机执行完成，执行输出见上方折叠详情。"
 	modelLabel := ""
 	thinking := ""
-	if resolvedModel, _, merr := web.store.resolveAIModel(r.Context(), session.ModelID); merr == nil {
-		modelLabel = resolvedModel.Name
-		thinking = session.Thinking
-		if !resolvedModel.SupportsThinking {
-			thinking = "off"
-		}
-		if targetRec, terr := web.store.Get(r.Context(), targetID); terr == nil {
-			followExecutor := &gatewayRemoteExecutor{
-				web:      web,
-				req:      r,
-				targetID: targetID,
-				mode:     "readonly",
-				denyList: cfg.DenyList,
+	if !run.isStopRequested() {
+		if resolvedModel, _, merr := web.store.resolveAIModel(run.ctx, session.ModelID); merr == nil {
+			modelLabel = resolvedModel.Name
+			thinking = session.Thinking
+			if !resolvedModel.SupportsThinking {
+				thinking = "off"
 			}
-			fCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-			defer cancel()
-			summaryPrompt := fmt.Sprintf("The user approved and executed `%s`. Output:\n```\n%s\n```\nBriefly summarize the execution result and whether any follow-up verification is needed.", ap.Command, out)
-			if res, rerr := runAIRuntime(fCtx, aiRunRequest{
-				EngineMode:   cfg.EngineMode,
-				PiPath:       cfg.PiPath,
-				Model:        resolvedModel,
-				Thinking:     thinking,
-				SystemPrompt: buildMachineSystemPrompt(targetRec, "readonly", false),
-				UserPrompt:   summaryPrompt,
-				Executor:     followExecutor,
-			}); rerr == nil && strings.TrimSpace(res.Text) != "" {
-				followText = strings.TrimSpace(res.Text)
+			if targetRec, terr := web.store.Get(run.ctx, targetID); terr == nil {
+				followExecutor := &gatewayRemoteExecutor{
+					web:      web,
+					req:      detachedReq,
+					auth:     &authCopy,
+					targetID: targetID,
+					mode:     "readonly",
+					denyList: cfg.DenyList,
+				}
+				fCtx, cancel := context.WithTimeout(run.ctx, 30*time.Second)
+				summaryPrompt := fmt.Sprintf("The user approved and executed `%s`. Output:\n```\n%s\n```\nBriefly summarize the execution result and whether any follow-up verification is needed.", ap.Command, out)
+				if res, rerr := runAIRuntime(fCtx, aiRunRequest{
+					EngineMode:   cfg.EngineMode,
+					PiPath:       cfg.PiPath,
+					Model:        resolvedModel,
+					Thinking:     thinking,
+					SystemPrompt: buildMachineSystemPrompt(targetRec, "readonly", false),
+					UserPrompt:   summaryPrompt,
+					Executor:     followExecutor,
+				}); rerr == nil && strings.TrimSpace(res.Text) != "" {
+					followText = strings.TrimSpace(res.Text)
+				}
+				cancel()
 			}
 		}
 	}
 
-	followMsg, err := web.store.insertAIMessage(r.Context(), AIMessage{
+	followMsg, err := web.store.insertAIMessage(dbCtx, AIMessage{
 		SessionID:  session.ID,
 		Role:       "assistant",
 		Content:    followText,
@@ -2133,8 +2461,315 @@ func (web *Web) decideAIApprovalCore(w http.ResponseWriter, r *http.Request, ses
 		Tools:      []AIToolTrace{trace},
 	})
 	if err != nil {
+		failApproval(err)
+		return
+	}
+	nextStatus := aiRunStatusIdle
+	if web.store.sessionHasPendingApproval(dbCtx, session.ID) {
+		nextStatus = aiRunStatusWaitingApproval
+	}
+	session.RunStatus = nextStatus
+	session.ActiveRunID = ""
+	session.LastError = ""
+	session.UpdatedAt = followMsg.CreatedAt
+	run.finishDone(session, &followMsg, &ap, "")
+	web.runManager().completeRun(run, nextStatus, "")
+}
+
+func parseAfterSeq(r *http.Request) int64 {
+	raw := strings.TrimSpace(r.URL.Query().Get("after_seq"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	}
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func (web *Web) serveAIRunSSE(w http.ResponseWriter, r *http.Request, run *aiActiveRun, afterSeq int64) {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	ctrl := http.NewResponseController(w)
+
+	writeEvent := func(seq int64, event string, payload any) bool {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return true
+		}
+		var errW error
+		if seq > 0 {
+			_, errW = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", seq, event, raw)
+		} else {
+			_, errW = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw)
+		}
+		if errW != nil {
+			return false
+		}
+		_ = ctrl.Flush()
+		return true
+	}
+
+	snap, replay, needSnapshot, sub, unsub := run.subscribe(afterSeq)
+	defer unsub()
+
+	if needSnapshot {
+		if !writeEvent(snap.Seq, "snapshot", snap) {
+			return
+		}
+		if snap.Status != aiRunStatusRunning {
+			// Also emit terminal event for unified client handling.
+			switch snap.Status {
+			case aiRunStatusDone:
+				writeEvent(snap.Seq, "done", map[string]any{
+					"run_id":        snap.RunID,
+					"session":       snap.Session,
+					"user_message":  snap.UserMessage,
+					"assistant_msg": snap.AssistantMsg,
+					"approval":      snap.Approval,
+					"approval_id":   snap.ApprovalMsgID,
+					"engine":        snap.Engine,
+				})
+			case aiRunStatusStopped:
+				writeEvent(snap.Seq, "stopped", map[string]any{
+					"run_id":        snap.RunID,
+					"session":       snap.Session,
+					"user_message":  snap.UserMessage,
+					"assistant_msg": snap.AssistantMsg,
+				})
+			case aiRunStatusError:
+				writeEvent(snap.Seq, "error", map[string]any{
+					"run_id":  snap.RunID,
+					"session": snap.Session,
+					"error":   snap.Error,
+				})
+			}
+			return
+		}
+	} else {
+		for _, ev := range replay {
+			if !writeEvent(ev.Seq, ev.Type, ev.Data) {
+				return
+			}
+			if ev.Type == "done" || ev.Type == "stopped" || ev.Type == "error" {
+				return
+			}
+		}
+	}
+	if sub == nil {
+		return
+	}
+
+	lastSent := snap.Seq
+	if !needSnapshot && len(replay) > 0 {
+		lastSent = replay[len(replay)-1].Seq
+	} else if !needSnapshot {
+		lastSent = afterSeq
+	}
+
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			// Client disconnected: NEVER cancel the server-side run.
+			return
+		case <-web.ctx.Done():
+			return
+		case ev := <-sub.ch:
+			if ev.Seq <= lastSent {
+				continue
+			}
+			lastSent = ev.Seq
+			if !writeEvent(ev.Seq, ev.Type, ev.Data) {
+				return
+			}
+			if ev.Type == "done" || ev.Type == "stopped" || ev.Type == "error" {
+				return
+			}
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			_ = ctrl.Flush()
+		}
+	}
+}
+
+func (web *Web) streamAIRunEventsCore(w http.ResponseWriter, r *http.Request, session AISession, userID string) {
+	run := web.runManager().getRun(session.ID, userID)
+	if run == nil {
+		web.hydrateAISession(r.Context(), &session, userID)
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		raw, _ := json.Marshal(map[string]any{
+			"session_id": session.ID,
+			"run_status": session.RunStatus,
+			"last_error": session.LastError,
+		})
+		_, _ = fmt.Fprintf(w, "event: idle\ndata: %s\n\n", raw)
+		_ = http.NewResponseController(w).Flush()
+		return
+	}
+	web.serveAIRunSSE(w, r, run, parseAfterSeq(r))
+}
+
+func (web *Web) streamUnifiedAIRunEvents(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISessionByID(r.Context(), sessionID, userID)
+	if err != nil {
 		machineFailure(w, err)
 		return
 	}
-	jsonResponse(w, 200, map[string]any{"approval": ap, "followup": followMsg})
+	if err := web.authorizeAISession(r, session); err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.streamAIRunEventsCore(w, r, session, userID)
+}
+
+func (web *Web) streamAIRunEvents(w http.ResponseWriter, r *http.Request) {
+	targetID := r.PathValue("id")
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISession(r.Context(), sessionID, targetID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.streamAIRunEventsCore(w, r, session, userID)
+}
+
+func (web *Web) getAIRunCore(w http.ResponseWriter, r *http.Request, session AISession, userID string) {
+	web.hydrateAISession(r.Context(), &session, userID)
+	resp := map[string]any{"session": session}
+	if run := web.runManager().getRun(session.ID, userID); run != nil {
+		resp["run"] = run.snapshot()
+	}
+	jsonResponse(w, 200, resp)
+}
+
+func (web *Web) getUnifiedAIRun(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISessionByID(r.Context(), sessionID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	if err := web.authorizeAISession(r, session); err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.getAIRunCore(w, r, session, userID)
+}
+
+func (web *Web) getAIRun(w http.ResponseWriter, r *http.Request) {
+	targetID := r.PathValue("id")
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISession(r.Context(), sessionID, targetID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.getAIRunCore(w, r, session, userID)
+}
+
+func (web *Web) stopAIRunCore(w http.ResponseWriter, r *http.Request, session AISession, userID string) {
+	run, ok := web.runManager().stopSession(session.ID, userID)
+	if !ok {
+		web.hydrateAISession(r.Context(), &session, userID)
+		jsonResponse(w, 200, map[string]any{"ok": true, "stopped": false, "session": session})
+		return
+	}
+	select {
+	case <-run.doneCh:
+	case <-time.After(3 * time.Second):
+	case <-r.Context().Done():
+	}
+	snap := run.snapshot()
+	jsonResponse(w, 200, map[string]any{
+		"ok":            true,
+		"stopped":       true,
+		"run":           snap,
+		"session":       snap.Session,
+		"assistant_msg": snap.AssistantMsg,
+	})
+}
+
+func (web *Web) stopUnifiedAIRun(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISessionByID(r.Context(), sessionID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	if err := web.authorizeAISession(r, session); err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.stopAIRunCore(w, r, session, userID)
+}
+
+func (web *Web) stopAIRun(w http.ResponseWriter, r *http.Request) {
+	targetID := r.PathValue("id")
+	sessionID := r.PathValue("sessionId")
+	userID := web.sessionID(r)
+	session, err := web.store.getAISession(r.Context(), sessionID, targetID, userID)
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	web.stopAIRunCore(w, r, session, userID)
+}
+
+func (web *Web) streamAISessionStatuses(w http.ResponseWriter, r *http.Request) {
+	userID := web.sessionID(r)
+	sub, unsub := web.runManager().subscribeStatus(userID)
+	defer unsub()
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	ctrl := http.NewResponseController(w)
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	_ = ctrl.Flush()
+
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-web.ctx.Done():
+			return
+		case ev := <-sub.ch:
+			raw, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "event: status\ndata: %s\n\n", raw); err != nil {
+				return
+			}
+			_ = ctrl.Flush()
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+				return
+			}
+			_ = ctrl.Flush()
+		}
+	}
 }

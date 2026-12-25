@@ -355,3 +355,75 @@ func TestAPIKeyAIToolsSecurityAndNoteSync(t *testing.T) {
 		t.Fatalf("key_run_script did not redact raw key: %s", scriptOut)
 	}
 }
+
+func TestAPIKeySystemPromptSeparatesStateNoteFromChatGenUI(t *testing.T) {
+	item := APIKeyItem{
+		ID:        "key_prompt_test",
+		Name:      "Cloud Prod Key",
+		Tag:       "Cloud",
+		BaseURL:   "https://api.example.com",
+		MaskedKey: "sk-1****9999",
+		HasKey:    true,
+	}
+
+	plainChatPrompt := buildAPIKeySystemPrompt(item, "readonly", false, true)
+	if !strings.Contains(plainChatPrompt, "[API Key State Dashboard Specification") {
+		t.Fatalf("expected standalone API Key state dashboard specification when genui=false")
+	}
+	if !strings.Contains(plainChatPrompt, "Tabs(labels, children)") {
+		t.Fatalf("expected Tabs guidance in API Key state dashboard specification")
+	}
+	if !strings.Contains(plainChatPrompt, "Record System State ONLY, NEVER Process") {
+		t.Fatalf("expected state-only rule in API Key state dashboard specification")
+	}
+	if !strings.Contains(plainChatPrompt, "STRICT TRIGGER RULE: ONLY call key_write_note when the user explicitly asks") {
+		t.Fatalf("expected strict explicit-request guard in API Key system prompt")
+	}
+	if !strings.Contains(plainChatPrompt, "NEVER call key_write_note unless the user explicitly asks") {
+		t.Fatalf("expected explicit-request rule in API Key top-level rules")
+	}
+	if strings.Contains(plainChatPrompt, "[Inline Interactive UI enabled for this session]") {
+		t.Fatalf("chat GenUI prompt must not be injected when genui=false")
+	}
+
+	genuiChatPrompt := buildAPIKeySystemPrompt(item, "readonly", true, true)
+	if !strings.Contains(genuiChatPrompt, "[API Key State Dashboard Specification") {
+		t.Fatalf("expected standalone API Key state dashboard specification when genui=true")
+	}
+	if !strings.Contains(genuiChatPrompt, "[Inline Interactive UI enabled for this session]") {
+		t.Fatalf("expected chat GenUI prompt when genui=true")
+	}
+
+	noteDefault := defaultAPIKeyNote(item.Name)
+	if !strings.Contains(noteDefault, "Tabs(") || strings.Contains(noteDefault, "Timeline(") {
+		t.Fatalf("defaultAPIKeyNote should use Tabs state layout without Timeline: %s", noteDefault)
+	}
+
+	for _, spec := range apiKeyToolSpecs() {
+		if spec.Name != "key_write_note" {
+			continue
+		}
+		if !strings.Contains(spec.Description, "ONLY call when the user explicitly asks") || !strings.Contains(spec.Description, "NEVER call it unprompted") {
+			t.Fatalf("key_write_note description must forbid unprompted dashboard updates: %s", spec.Description)
+		}
+		if !strings.Contains(spec.Description, "Tabs(labels, children)") {
+			t.Fatalf("key_write_note description should require Tabs: %s", spec.Description)
+		}
+		if strings.Contains(spec.Description, "Timeline(") {
+			t.Fatalf("key_write_note description must not suggest Timeline: %s", spec.Description)
+		}
+	}
+
+	sysPrompt := buildSystemAISystemPrompt("readonly", true)
+	if !strings.Contains(sysPrompt, "NEVER call key_write_note unless the user explicitly asks") {
+		t.Fatalf("expected explicit-request guard for key_write_note in System AI prompt")
+	}
+	for _, spec := range systemToolSpecs() {
+		if spec.Name != "key_write_note" {
+			continue
+		}
+		if !strings.Contains(spec.Description, "ONLY call when the user explicitly asks") {
+			t.Fatalf("system key_write_note description must forbid unprompted updates: %s", spec.Description)
+		}
+	}
+}

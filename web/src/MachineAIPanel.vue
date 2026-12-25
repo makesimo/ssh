@@ -18,8 +18,11 @@ import {
   listAIModels,
   listAISessions,
   listUnifiedAIMessages,
-  sendAIMessageStream,
-  sendUnifiedAIMessageStream,
+  startAIMessageRun,
+  startUnifiedAIMessageRun,
+  stopAIRun,
+  stopUnifiedAIRun,
+  subscribeAIRunEvents,
   updateAISession,
   updateUnifiedAISession,
   type AIBlock,
@@ -27,6 +30,7 @@ import {
   type AIMessage,
   type AIMode,
   type AIModelOption,
+  type AIRunSnapshot,
   type AIScope,
   type AISession,
   type AIThinking,
@@ -48,6 +52,7 @@ const emit = defineEmits<{
   fillTerminal: [command: string]
   sessionUpdated: [session: AISession]
   systemChanged: []
+  noteChanged: []
 }>()
 
 const isExternal = computed(() => !!props.externalSessionId)
@@ -78,10 +83,12 @@ const imageInputEl = ref<HTMLInputElement>()
 const morePromptsOpen = ref(false)
 const loading = ref(false)
 const sending = ref(false)
+const stopping = ref(false)
 const streamingMsg = ref<AIMessage | null>(null)
 const streamingBlocks = computed(() => (streamingMsg.value ? displayBlocks(streamingMsg.value) : []))
 const decidingId = ref('')
-let activeAbort: AbortController | null = null
+let activeSubAbort: AbortController | null = null
+let activeSubSessionId = ''
 const error = ref('')
 const streamEl = ref<HTMLElement>()
 const stickToBottom = ref(true)
@@ -195,6 +202,7 @@ const systemQuickShortcuts = computed<QuickShortcutItem[]>(() => [
   { id: 'sys-targets', name: t('ai.sysPromptTargets'), command: t('ai.sysPromptTargetsCmd'), category: t('ai.sysPromptCatQuery') },
   { id: 'sys-mappings', name: t('ai.sysPromptMappings'), command: t('ai.sysPromptMappingsCmd'), category: t('ai.sysPromptCatQuery') },
   { id: 'sys-api-keys', name: t('ai.sysPromptApiKeys'), command: t('ai.sysPromptApiKeysCmd'), category: t('ai.sysPromptCatQuery') },
+  { id: 'sys-security-findings', name: t('ai.sysPromptSecurityFindings'), command: t('ai.sysPromptSecurityFindingsCmd'), category: t('ai.sysPromptCatQuery') },
   { id: 'sys-users', name: t('ai.sysPromptUsers'), command: t('ai.sysPromptUsersCmd'), category: t('ai.sysPromptCatQuery') },
   { id: 'sys-connect-terminal', name: t('ai.sysPromptConnectTerminal'), command: t('ai.sysPromptConnectTerminalCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
   { id: 'sys-add-target', name: t('ai.sysPromptAddTarget'), command: t('ai.sysPromptAddTargetCmd'), category: t('ai.sysPromptCatWrite'), fillOnly: true },
@@ -217,7 +225,12 @@ const orderedAIShortcuts = computed<QuickShortcutItem[]>(() => {
     base = apiKeyQuickShortcuts.value
   } else {
     const isNoteShortcut = (item: { name: string; category?: string }) =>
-      item.name === '写笔记' || item.name === '记笔记' || item.category === '笔记'
+      item.name === '更新看板' ||
+      item.name === '写看板' ||
+      item.category === '看板' ||
+      item.name === '写笔记' ||
+      item.name === '记笔记' ||
+      item.category === '笔记'
     base = [...aiShortcuts.value].sort((a, b) => Number(isNoteShortcut(b)) - Number(isNoteShortcut(a)))
   }
   const usage = promptUsage.value
@@ -360,8 +373,233 @@ function toggleToolGroup(key: string) {
   openToolGroups.value = { ...openToolGroups.value, [key]: !openToolGroups.value[key] }
 }
 
-function stopGeneration() {
-  activeAbort?.abort()
+function detachSubscription() {
+  activeSubAbort?.abort()
+  activeSubAbort = null
+  activeSubSessionId = ''
+}
+
+function mergeSessionUpdate(updated?: AISession | null) {
+  if (!updated) return
+  sessions.value = [updated, ...sessions.value.filter(s => s.id !== updated.id)]
+  emit('sessionUpdated', updated)
+}
+
+function upsertMessage(msgItem?: AIMessage | null, replaceIds?: string[]) {
+  if (!msgItem) return
+  const drop = new Set(replaceIds || [])
+  drop.add(msgItem.id)
+  const existingIdx = messages.value.findIndex(m => m.id === msgItem.id)
+  if (existingIdx >= 0) {
+    messages.value = messages.value.map(m => (m.id === msgItem.id ? msgItem : m))
+    return
+  }
+  messages.value = [...messages.value.filter(m => !drop.has(m.id)), msgItem]
+}
+
+function applyRunSnapshot(snap: AIRunSnapshot) {
+  if (snap.session) mergeSessionUpdate(snap.session)
+  if (snap.user_message) upsertMessage(snap.user_message)
+  if (snap.kind === 'approval') {
+    decidingId.value = snap.approval_message_id || decidingId.value
+    sending.value = snap.status === 'running'
+    streamingMsg.value = null
+    return
+  }
+  if (snap.status === 'running') {
+    sending.value = true
+    streamingMsg.value = {
+      id: `streaming-${snap.run_id}`,
+      session_id: snap.session_id,
+      role: 'assistant',
+      content: snap.content || '',
+      model_label: snap.model_label || activeModel.value?.name || 'AI',
+      thinking: snap.thinking || (thinkingSupported.value ? thinking.value : 'off'),
+      tools: snap.tools ? [...snap.tools] : [],
+      blocks: snap.blocks ? [...snap.blocks] : [],
+      created_at: snap.started_at || new Date().toISOString(),
+    }
+    void scrollToBottom()
+  }
+}
+
+function attachToRun(sessionId: string, initialSnap?: AIRunSnapshot | null) {
+  if (!sessionId) return
+  detachSubscription()
+  const controller = new AbortController()
+  activeSubAbort = controller
+  activeSubSessionId = sessionId
+
+  if (initialSnap) {
+    applyRunSnapshot(initialSnap)
+  } else {
+    sending.value = true
+  }
+
+  void subscribeAIRunEvents(
+    {
+      unified: useUnifiedApi.value,
+      targetId: props.target?.id,
+      sessionId,
+      afterSeq: initialSnap?.seq || 0,
+      signal: controller.signal,
+    },
+    {
+      onSnapshot(snap) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId) return
+        applyRunSnapshot(snap)
+      },
+      onUser(data) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId) return
+        mergeSessionUpdate(data.session)
+        upsertMessage(data.user_message)
+        void scrollToBottom()
+      },
+      onTool(trace) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId) return
+        if (streamingMsg.value) {
+          streamingMsg.value = {
+            ...streamingMsg.value,
+            tools: [...(streamingMsg.value.tools || []), trace],
+            blocks: [...(streamingMsg.value.blocks || []), { type: 'tool', tool: trace }],
+          }
+        }
+        if ((effectiveScope.value === 'system' || effectiveScope.value === 'apikey') && trace.write) {
+          emit('systemChanged')
+        }
+        if (effectiveScope.value === 'machine' && trace.name === 'machine_note_write' && trace.status !== 'error') {
+          emit('noteChanged')
+        }
+        void scrollToBottom()
+      },
+      onThinking(delta) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId || !streamingMsg.value) return
+        const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
+        const last = prevBlocks[prevBlocks.length - 1]
+        if (last && last.type === 'thinking') {
+          prevBlocks[prevBlocks.length - 1] = { type: 'thinking', text: (last.text || '') + delta }
+        } else {
+          prevBlocks.push({ type: 'thinking', text: delta })
+        }
+        streamingMsg.value = { ...streamingMsg.value, blocks: prevBlocks }
+        void scrollToBottom()
+      },
+      onDelta(delta) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId || !streamingMsg.value) return
+        const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
+        const last = prevBlocks[prevBlocks.length - 1]
+        if (last && last.type === 'text') {
+          prevBlocks[prevBlocks.length - 1] = { type: 'text', text: (last.text || '') + delta }
+        } else {
+          prevBlocks.push({ type: 'text', text: delta })
+        }
+        streamingMsg.value = {
+          ...streamingMsg.value,
+          content: streamingMsg.value.content + delta,
+          blocks: prevBlocks,
+        }
+        void scrollToBottom()
+      },
+      onDone(data) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId) return
+        if (activeSubAbort === controller) {
+          activeSubAbort = null
+          activeSubSessionId = ''
+        }
+        if (data.session) mergeSessionUpdate(data.session)
+        if (data.approval && data.approval_id) {
+          messages.value = messages.value.map(m => (m.id === data.approval_id ? { ...m, approval: data.approval! } : m))
+        }
+        if (data.user_message) upsertMessage(data.user_message)
+        if (data.assistant_msg) upsertMessage(data.assistant_msg)
+        streamingMsg.value = null
+        sending.value = false
+        stopping.value = false
+        decidingId.value = ''
+        if (
+          (effectiveScope.value === 'system' || effectiveScope.value === 'apikey')
+          && (data.approval?.state === 'approved' || data.assistant_msg?.tools?.some(item => item.write))
+        ) {
+          emit('systemChanged')
+        }
+        if (
+          effectiveScope.value === 'machine'
+          && data.assistant_msg?.tools?.some(item => item.name === 'machine_note_write' && item.status !== 'error')
+        ) {
+          emit('noteChanged')
+        }
+        void scrollToBottom()
+      },
+      onStopped(data) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId) return
+        if (activeSubAbort === controller) {
+          activeSubAbort = null
+          activeSubSessionId = ''
+        }
+        if (data.session) mergeSessionUpdate(data.session)
+        if (data.user_message) upsertMessage(data.user_message)
+        if (data.assistant_msg) upsertMessage(data.assistant_msg)
+        streamingMsg.value = null
+        sending.value = false
+        stopping.value = false
+        decidingId.value = ''
+        void scrollToBottom()
+      },
+      onError(errText, sess) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId) return
+        if (activeSubAbort === controller) {
+          activeSubAbort = null
+          activeSubSessionId = ''
+        }
+        if (sess) mergeSessionUpdate(sess)
+        streamingMsg.value = null
+        sending.value = false
+        stopping.value = false
+        decidingId.value = ''
+        error.value = errText || msg('ai.sendFailed')
+      },
+      onIdle(data) {
+        if (controller.signal.aborted || activeSessionId.value !== sessionId) return
+        if (activeSubAbort === controller) {
+          activeSubAbort = null
+          activeSubSessionId = ''
+        }
+        const wasRunning = sending.value || !!streamingMsg.value || !!decidingId.value
+        streamingMsg.value = null
+        sending.value = false
+        stopping.value = false
+        decidingId.value = ''
+        if (data.last_error) {
+          error.value = data.last_error
+        }
+        if (wasRunning) {
+          void loadMessages(sessionId, false)
+        }
+      },
+    },
+  )
+}
+
+async function stopGeneration() {
+  if (!activeSessionId.value || stopping.value) return
+  stopping.value = true
+  try {
+    const res = useUnifiedApi.value
+      ? await stopUnifiedAIRun(activeSessionId.value)
+      : await stopAIRun(props.target!.id, activeSessionId.value)
+    if (res.session) mergeSessionUpdate(res.session)
+    if (res.assistant_msg) upsertMessage(res.assistant_msg)
+    if (!res.stopped) {
+      detachSubscription()
+      streamingMsg.value = null
+      sending.value = false
+      decidingId.value = ''
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : msg('ai.sendFailed')
+  } finally {
+    stopping.value = false
+  }
 }
 
 function updateScrollState() {
@@ -426,9 +664,13 @@ async function refreshModels() {
   }
 }
 
-async function loadMessages(sessionId: string) {
+async function loadMessages(sessionId: string, scrollForce = true) {
   if (!sessionId) {
+    detachSubscription()
     messages.value = []
+    streamingMsg.value = null
+    sending.value = false
+    decidingId.value = ''
     stickToBottom.value = true
     showScrollBottomBtn.value = false
     return
@@ -439,9 +681,11 @@ async function loadMessages(sessionId: string) {
     const res = useUnifiedApi.value
       ? await listUnifiedAIMessages(sessionId)
       : await listAIMessages(props.target!.id, sessionId)
+    if (activeSessionId.value !== sessionId) return
     messages.value = res.items || []
     if (res.session) {
       sessions.value = [res.session, ...sessions.value.filter(s => s.id !== res.session.id)]
+      emit('sessionUpdated', res.session)
     }
     if (res.session.model_id && models.value.some(m => m.id === res.session.model_id)) {
       selectedModelId.value = res.session.model_id
@@ -449,7 +693,18 @@ async function loadMessages(sessionId: string) {
     thinking.value = (res.session.thinking as AIThinking) || 'medium'
     mode.value = (res.session.mode as AIMode) || 'readonly'
     genui.value = !!res.session.genui
-    await scrollToBottom(true)
+    if (res.run?.status === 'running' || res.session.run_status === 'running') {
+      attachToRun(sessionId, res.run || null)
+    } else {
+      detachSubscription()
+      streamingMsg.value = null
+      sending.value = false
+      decidingId.value = ''
+      if (res.session.run_status === 'error' && res.session.last_error) {
+        error.value = res.session.last_error
+      }
+    }
+    await scrollToBottom(scrollForce)
   } catch (e) {
     error.value = e instanceof Error ? e.message : msg('ai.loadFailed')
   } finally {
@@ -550,7 +805,11 @@ async function createSessionInternal() {
 }
 
 async function createNewSession() {
-  if (sending.value) return
+  detachSubscription()
+  streamingMsg.value = null
+  sending.value = false
+  stopping.value = false
+  decidingId.value = ''
   error.value = ''
   genui.value = true
   try {
@@ -705,24 +964,25 @@ async function send(overridePrompt?: string) {
   }
   error.value = ''
   sending.value = true
+  const tempUserId = `pending-user-${Date.now()}`
   try {
     if (!activeSessionId.value) {
       await createSessionInternal()
     }
-    if (!activeSessionId.value) return
+    if (!activeSessionId.value) {
+      sending.value = false
+      return
+    }
+    const targetSessionId = activeSessionId.value
     morePromptsOpen.value = false
     if (overridePrompt === undefined) {
       input.value = ''
       pendingImages.value = []
     }
 
-    const controller = new AbortController()
-    activeAbort = controller
-    const tempUserId = `pending-user-${Date.now()}`
-    let committedUserId = ''
     const tempUserMsg: AIMessage = {
       id: tempUserId,
-      session_id: activeSessionId.value,
+      session_id: targetSessionId,
       role: 'user',
       content: text,
       images: imagesToSend.length ? imagesToSend : undefined,
@@ -731,7 +991,7 @@ async function send(overridePrompt?: string) {
     messages.value = [...messages.value, tempUserMsg]
     streamingMsg.value = {
       id: `streaming-${Date.now()}`,
-      session_id: activeSessionId.value,
+      session_id: targetSessionId,
       role: 'assistant',
       content: '',
       model_label: activeModel.value?.name || 'AI',
@@ -742,67 +1002,6 @@ async function send(overridePrompt?: string) {
     }
     await scrollToBottom(true)
 
-    const streamHandlers = {
-      onUser(data: { session: AISession; user_message: AIMessage }) {
-        committedUserId = data.user_message.id
-        sessions.value = [data.session, ...sessions.value.filter(s => s.id !== data.session.id)]
-        messages.value = messages.value.map(m => (m.id === tempUserId ? data.user_message : m))
-        emit('sessionUpdated', data.session)
-        void scrollToBottom()
-      },
-      onTool(trace: AIToolTrace) {
-        if (!streamingMsg.value) return
-        streamingMsg.value = {
-          ...streamingMsg.value,
-          tools: [...(streamingMsg.value.tools || []), trace],
-          blocks: [...(streamingMsg.value.blocks || []), { type: 'tool', tool: trace }],
-        }
-        if ((effectiveScope.value === 'system' || effectiveScope.value === 'apikey') && trace.write) emit('systemChanged')
-        void scrollToBottom()
-      },
-      onThinking(delta: string) {
-        if (!streamingMsg.value) return
-        const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
-        const last = prevBlocks[prevBlocks.length - 1]
-        if (last && last.type === 'thinking') {
-          prevBlocks[prevBlocks.length - 1] = { type: 'thinking', text: (last.text || '') + delta }
-        } else {
-          prevBlocks.push({ type: 'thinking', text: delta })
-        }
-        streamingMsg.value = {
-          ...streamingMsg.value,
-          blocks: prevBlocks,
-        }
-        void scrollToBottom()
-      },
-      onDelta(delta: string) {
-        if (!streamingMsg.value) return
-        const prevBlocks = streamingMsg.value.blocks ? [...streamingMsg.value.blocks] : []
-        const last = prevBlocks[prevBlocks.length - 1]
-        if (last && last.type === 'text') {
-          prevBlocks[prevBlocks.length - 1] = { type: 'text', text: (last.text || '') + delta }
-        } else {
-          prevBlocks.push({ type: 'text', text: delta })
-        }
-        streamingMsg.value = {
-          ...streamingMsg.value,
-          content: streamingMsg.value.content + delta,
-          blocks: prevBlocks,
-        }
-        void scrollToBottom()
-      },
-      onDone(res: { session: AISession; user_message: AIMessage; assistant_msg: AIMessage; engine: string }) {
-        sessions.value = [res.session, ...sessions.value.filter(s => s.id !== res.session.id)]
-        const withoutTemp = messages.value.filter(m => m.id !== tempUserId && m.id !== committedUserId && m.id !== res.user_message.id)
-        messages.value = [...withoutTemp, res.user_message, res.assistant_msg]
-        streamingMsg.value = null
-        emit('sessionUpdated', res.session)
-        if ((effectiveScope.value === 'system' || effectiveScope.value === 'apikey') && res.assistant_msg.tools?.some(t => t.write)) {
-          emit('systemChanged')
-        }
-        void scrollToBottom()
-      },
-    }
     const payload = {
       content: text,
       images: imagesToSend.length ? imagesToSend : undefined,
@@ -811,60 +1010,50 @@ async function send(overridePrompt?: string) {
       mode: mode.value,
       genui: genui.value,
     }
-    if (useUnifiedApi.value) {
-      await sendUnifiedAIMessageStream(activeSessionId.value, payload, streamHandlers, controller.signal)
-    } else {
-      await sendAIMessageStream(props.target!.id, activeSessionId.value, payload, streamHandlers, buildQuery(), controller.signal)
-    }
+    const started = useUnifiedApi.value
+      ? await startUnifiedAIMessageRun(targetSessionId, payload)
+      : await startAIMessageRun(props.target!.id, targetSessionId, payload, buildQuery())
+
+    if (activeSessionId.value !== targetSessionId) return
+    mergeSessionUpdate(started.session)
+    upsertMessage(started.user_message, [tempUserId])
+    attachToRun(targetSessionId, started.run)
   } catch (e) {
-    const aborted = e instanceof DOMException ? e.name === 'AbortError' : (e instanceof Error && e.name === 'AbortError')
-    if (aborted) {
-      const partial = streamingMsg.value
-      if (partial && (partial.blocks?.length || partial.content.trim())) {
-        const stoppedNote = t('ai.stoppedNote')
-        const blocks = [...(partial.blocks || []), { type: 'text' as const, text: `*${stoppedNote}*` }]
-        messages.value = [
-          ...messages.value,
-          {
-            ...partial,
-            id: `stopped-${Date.now()}`,
-            content: partial.content ? `${partial.content}\n\n*${stoppedNote}*` : `*${stoppedNote}*`,
-            blocks,
-          },
-        ]
-      }
-      streamingMsg.value = null
-    } else {
-      streamingMsg.value = null
-      error.value = e instanceof Error ? e.message : msg('ai.sendFailed')
-    }
-  } finally {
-    activeAbort = null
+    messages.value = messages.value.filter(m => m.id !== tempUserId)
     streamingMsg.value = null
     sending.value = false
+    error.value = e instanceof Error ? e.message : msg('ai.sendFailed')
   }
 }
 
 async function handleApproval(messageId: string, decision: 'approve' | 'reject') {
   if (!activeSessionId.value || decidingId.value) return
+  const targetSessionId = activeSessionId.value
   decidingId.value = messageId
   error.value = ''
   try {
     const res = useUnifiedApi.value
-      ? await decideUnifiedAIApproval(activeSessionId.value, messageId, decision)
-      : await decideAIApproval(props.target!.id, activeSessionId.value, messageId, decision, buildQuery())
-    messages.value = messages.value.map(m => (m.id === messageId ? { ...m, approval: res.approval } : m))
+      ? await decideUnifiedAIApproval(targetSessionId, messageId, decision, decision === 'approve')
+      : await decideAIApproval(props.target!.id, targetSessionId, messageId, decision, buildQuery(), decision === 'approve')
+
+    if (decision === 'approve' && res.run) {
+      attachToRun(targetSessionId, res.run)
+      return
+    }
+    if (res.approval) {
+      messages.value = messages.value.map(m => (m.id === messageId ? { ...m, approval: res.approval! } : m))
+    }
     if (res.followup) {
-      messages.value = [...messages.value, res.followup]
+      upsertMessage(res.followup)
     }
     if ((effectiveScope.value === 'system' || effectiveScope.value === 'apikey') && decision === 'approve') {
       emit('systemChanged')
     }
+    decidingId.value = ''
     await scrollToBottom()
   } catch (e) {
-    error.value = e instanceof Error ? e.message : msg('ai.approvalFailed')
-  } finally {
     decidingId.value = ''
+    error.value = e instanceof Error ? e.message : msg('ai.approvalFailed')
   }
 }
 
@@ -942,8 +1131,19 @@ async function submitPrompt(prompt: string) {
   await send(prompt)
 }
 
+function onVisibilityChange() {
+  if (document.visibilityState !== 'visible' || !props.active || !activeSessionId.value) return
+  if (!activeSubAbort || activeSubSessionId !== activeSessionId.value) {
+    void loadMessages(activeSessionId.value, false)
+  }
+}
+
 watch(() => [props.target?.id, props.apiKeyId, props.externalSessionId, props.scope] as const, () => {
-  activeAbort?.abort()
+  detachSubscription()
+  streamingMsg.value = null
+  sending.value = false
+  stopping.value = false
+  decidingId.value = ''
   pendingImages.value = []
   morePromptsOpen.value = false
   tokensPopoverOpen.value = false
@@ -954,6 +1154,13 @@ watch(() => [props.target?.id, props.apiKeyId, props.externalSessionId, props.sc
 watch(() => props.active, (isActive) => {
   if (isActive) {
     void refreshModels()
+    if (
+      activeSessionId.value
+      && activeSession.value?.run_status === 'running'
+      && (!activeSubAbort || activeSubSessionId !== activeSessionId.value)
+    ) {
+      attachToRun(activeSessionId.value)
+    }
     void nextTick(() => {
       const el = streamEl.value
       if (!el) return
@@ -972,6 +1179,7 @@ onMounted(() => {
   composerHeight.value = readComposerHeight(composerStorageId.value)
   window.addEventListener('click', onGlobalTokensPopoverClick)
   window.addEventListener('keydown', onGlobalTokensPopoverKey)
+  document.addEventListener('visibilitychange', onVisibilityChange)
   void loadWorkspace()
 })
 
@@ -979,26 +1187,29 @@ onBeforeUnmount(() => {
   stopComposerDrag?.()
   window.removeEventListener('click', onGlobalTokensPopoverClick)
   window.removeEventListener('keydown', onGlobalTokensPopoverKey)
-  activeAbort?.abort()
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  // Detach client stream only; server-side run continues in background.
+  detachSubscription()
 })
 
-defineExpose({ submitPrompt, refreshModels })
+defineExpose({ submitPrompt, refreshModels, resync: () => (activeSessionId.value ? loadMessages(activeSessionId.value, false) : Promise.resolve()) })
 </script>
 
 <template>
   <section class="machine-ai-panel" :aria-label="t('ai.panelLabel')">
     <div v-if="!isExternal" class="ai-session-bar">
+      <span class="ai-session-title">{{ t('ai.nav') }}</span>
       <select
         v-model="activeSessionId"
         class="ai-select ai-session-select"
         :aria-label="t('ai.selectSession')"
-        :disabled="loading || sending || !sessions.length"
+        :disabled="loading || !sessions.length"
         @change="loadMessages(activeSessionId)"
       >
         <option v-if="!sessions.length" value="">{{ t('ai.emptySessionOption') }}</option>
-        <option v-for="s in sessions" :key="s.id" :value="s.id">{{ display(s.title) }}</option>
+        <option v-for="s in sessions" :key="s.id" :value="s.id">{{ display(s.run_status === 'running' ? `● ${s.title}` : s.title) }}</option>
       </select>
-      <button type="button" class="ai-icon-btn" :title="t('ai.newSession')" :disabled="sending" @click="createNewSession">＋</button>
+      <button type="button" class="ai-icon-btn" :title="t('ai.newSession')" @click="createNewSession">＋</button>
       <button
         v-if="activeSessionId"
         type="button"
@@ -1378,6 +1589,7 @@ defineExpose({ submitPrompt, refreshModels })
             v-if="sending"
             type="button"
             class="ai-send-btn ai-stop-btn"
+            :disabled="stopping"
             :title="t('ai.stopHint')"
             @click="stopGeneration"
           >■ {{ t('ai.stop') }}</button>

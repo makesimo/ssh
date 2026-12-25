@@ -9,10 +9,12 @@ function parseAllowedHosts(raw: string | undefined): true | string[] | undefined
   return hosts.length > 0 ? hosts : undefined
 }
 
+const nodeEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
+
 function parseHmrConfig() {
-  const host = process.env.VITE_HMR_HOST?.trim()
-  const protocol = process.env.VITE_HMR_PROTOCOL?.trim()
-  const clientPortRaw = process.env.VITE_HMR_CLIENT_PORT?.trim()
+  const host = nodeEnv.VITE_HMR_HOST?.trim()
+  const protocol = nodeEnv.VITE_HMR_PROTOCOL?.trim()
+  const clientPortRaw = nodeEnv.VITE_HMR_CLIENT_PORT?.trim()
   const clientPort = clientPortRaw ? Number(clientPortRaw) : undefined
   if (!host && !protocol && !clientPort) return undefined
   return {
@@ -23,8 +25,8 @@ function parseHmrConfig() {
 }
 
 export default defineConfig(({ mode }) => {
-  const apiTarget = process.env.VITE_API_TARGET?.trim() || 'http://127.0.0.1:8080'
-  const allowedHosts = parseAllowedHosts(process.env.VITE_ALLOWED_HOSTS)
+  const apiTarget = nodeEnv.VITE_API_TARGET?.trim() || 'http://127.0.0.1:8080'
+  const allowedHosts = parseAllowedHosts(nodeEnv.VITE_ALLOWED_HOSTS)
   const hmr = parseHmrConfig()
   return {
     build: { outDir: mode === 'desktop' ? '../desktop/frontend/dist' : 'dist', emptyOutDir: true },

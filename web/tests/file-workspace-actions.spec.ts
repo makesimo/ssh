@@ -183,7 +183,7 @@ test('Restoration respects user selection and isolates remembered tabs by login'
   })
   await page.goto(`/?window=1&machine=${fixture.target.id}&lang=en`)
   await expect.poll(() => reads).toEqual(['/remembered.txt'])
-  const notes = page.getByRole('tab', { name: /Notes/ })
+  const notes = page.getByRole('tab', { name: /Dashboard/ })
   await notes.click()
   release()
   const remembered = page.getByRole('tab', { name: /remembered.txt/ })

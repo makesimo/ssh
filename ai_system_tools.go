@@ -214,6 +214,89 @@ func systemToolSpecs() []aiToolSpec {
 			},
 		},
 		{
+			Name:        "key_get_info",
+			Label:       "Get API Key Metadata",
+			Description: "Get metadata and available secret placeholders for a specific managed API key (never returns raw secrets). Call sys_list_api_keys first to obtain key_id.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"key_id": map[string]any{"type": "string", "description": "API key ID from sys_list_api_keys"},
+				},
+				"required": []string{"key_id"},
+			},
+		},
+		{
+			Name:        "key_read_note",
+			Label:       "Read API Key State Board",
+			Description: "Read the Interactive View (GenUI DSL) note/dashboard bound to a specific managed API key.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"key_id": map[string]any{"type": "string", "description": "API key ID from sys_list_api_keys"},
+				},
+				"required": []string{"key_id"},
+			},
+		},
+		{
+			Name:        "key_write_note",
+			Label:       "Write API Key State Board",
+			Description: "ONLY call when the user explicitly asks to record, organize, or update an API key dashboard (never auto-write unprompted during normal queries or operations). Update the Interactive View (GenUI DSL) note/dashboard bound to a specific managed API key (pure GenUI DSL, no Markdown or ```ui fences).",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"key_id":  map[string]any{"type": "string", "description": "API key ID from sys_list_api_keys"},
+					"content": map[string]any{"type": "string", "description": "Pure GenUI DSL code (no Markdown, no ```ui fences)"},
+					"mode":    map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace (default) or append"},
+					"purpose": map[string]any{"type": "string", "description": "Short Chinese summary of this note update"},
+				},
+				"required": []string{"key_id", "content"},
+			},
+		},
+		{
+			Name:        "key_http_request",
+			Label:       "HTTP Request with Managed API Key",
+			Description: "Send an HTTP/HTTPS request from this SSH Gateway host's own IP using a specific managed API key via {{key}} / {{secret}} / {{base_url}} / {{extra.<name>}} placeholders. Responses are automatically redacted.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"key_id":      map[string]any{"type": "string", "description": "API key ID from sys_list_api_keys"},
+					"method":      map[string]any{"type": "string", "enum": []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}, "description": "HTTP method (default GET)"},
+					"url":         map[string]any{"type": "string", "description": "Absolute http(s) URL or relative path starting with '/'"},
+					"headers":     map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Optional HTTP headers with placeholders"},
+					"body":        map[string]any{"type": "string", "description": "Optional request body with placeholders"},
+					"timeout_sec": map[string]any{"type": "integer", "description": "Timeout in seconds (1-60, default 20)"},
+					"purpose":     map[string]any{"type": "string", "description": "Short Chinese summary of this request"},
+				},
+				"required": []string{"key_id", "url"},
+			},
+		},
+		{
+			Name:        "sys_get_security_overview",
+			Label:       "Get Security Center Overview",
+			Description: "Get Security Center summary metrics (open/critical/high/CISA KEV/fixed counts, last inspection run, enabled vulnerability feeds, and scheduled inspection policies).",
+			Parameters: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "sys_list_security_findings",
+			Label:       "List Security Center Findings",
+			Description: "Query vulnerability and baseline findings detected by Security Center across SSH target servers, reverse tunnels, and gateway baselines. Defaults to pending unfixed findings (open + failed) when status is omitted.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"status":     map[string]any{"type": "string", "enum": []string{"pending", "open", "failed", "fixed", "ignored", "all"}, "description": "Filter by remediation status (default 'pending' returns all unfixed open/failed items)"},
+					"severity":   map[string]any{"type": "string", "enum": []string{"critical", "high", "medium", "low", "all"}, "description": "Optional severity filter"},
+					"asset_type": map[string]any{"type": "string", "enum": []string{"target", "tunnel", "gateway", "all"}, "description": "Optional asset scope filter"},
+					"asset_id":   map[string]any{"type": "string", "description": "Optional specific target ID, tunnel ID, or 'gateway'"},
+					"kev_only":   map[string]any{"type": "boolean", "description": "Set true to only list CISA KEV known-exploited vulnerabilities"},
+					"query":      map[string]any{"type": "string", "description": "Optional keyword filter on CVE, vuln_id, package name, title, or host name"},
+					"limit":      map[string]any{"type": "integer", "description": "Maximum findings to return (default 50, max 200)"},
+				},
+			},
+		},
+		{
 			Name:        "remote_inspect",
 			Label:       "Run Read-Only SSH Inspection",
 			Description: "Connect directly to a configured remote SSH host and run a read-only diagnostic command (e.g. uname, df, free, ps, ss, systemctl status, journalctl, docker ps). Call sys_list_targets first to get the exact target_id.",
@@ -350,7 +433,7 @@ func systemPiToolsJSON() string {
 func buildSystemAISystemPrompt(mode string, genui bool) string {
 	var b strings.Builder
 	b.WriteString("You are the SSH Gateway System Operations Assistant (系统操作 AI) for the administrator.\n")
-	b.WriteString("You manage SSH Gateway resources AND can connect directly to remote SSH servers through structured tools: SSH target servers (sys_list_targets, sys_save_target, sys_delete_target), port mappings (sys_list_mappings, sys_save_mapping, sys_toggle_mapping, sys_delete_mapping), API keys (sys_list_api_keys, sys_save_api_key, sys_delete_api_key), web users/permissions (sys_list_users, sys_save_user, sys_delete_user), and remote SSH execution (remote_inspect, remote_read_file, remote_exec).\n")
+	b.WriteString("You manage SSH Gateway resources AND can connect directly to remote SSH servers or call managed API keys through structured tools: SSH target servers (sys_list_targets, sys_save_target, sys_delete_target), port mappings (sys_list_mappings, sys_save_mapping, sys_toggle_mapping, sys_delete_mapping), API keys (sys_list_api_keys, sys_save_api_key, sys_delete_api_key, key_get_info, key_read_note, key_write_note, key_http_request), web users/permissions (sys_list_users, sys_save_user, sys_delete_user), Security Center vulnerability queries (sys_get_security_overview, sys_list_security_findings), and remote SSH execution (remote_inspect, remote_read_file, remote_exec).\n")
 	b.WriteString(fmt.Sprintf("Current execution mode: %s.\n", mode))
 	switch mode {
 	case "chat":
@@ -358,16 +441,17 @@ func buildSystemAISystemPrompt(mode string, genui bool) string {
 	case "full":
 		b.WriteString("Full mode: read, write, and remote SSH tools execute immediately. Double-check target/mapping/user IDs via list tools before modifying, deleting, or running remote commands.\n")
 	default:
-		b.WriteString("Protected mode: read tools (sys_list_*, remote_inspect, remote_read_file in readonly mode) run immediately; write tools (sys_save_*, sys_delete_*, sys_toggle_*, remote_exec) generate an inline administrator approval card in the chat before taking effect.\n")
+		b.WriteString("Protected mode: read tools (sys_list_*, sys_get_security_overview, remote_inspect, remote_read_file in readonly mode) run immediately; write tools (sys_save_*, sys_delete_*, sys_toggle_*, remote_exec) generate an inline administrator approval card in the chat before taking effect.\n")
 	}
 	b.WriteString("Rules:\n")
 	b.WriteString("1. Always inspect existing resources with sys_list_* first when updating, deleting, or connecting to a remote host by name, so you pass the exact id / target_id.\n")
 	b.WriteString("2. Always fill `purpose` with a concise Chinese explanation of what the change does.\n")
 	b.WriteString("3. Never output or repeat raw passwords, private keys, or secrets in your reply.\n")
-	b.WriteString("4. Reply concisely in Chinese (unless the user writes in English).\n")
+	b.WriteString("4. NEVER call key_write_note unless the user explicitly asks to record, organize, or update an API key dashboard — do not auto-update dashboards during normal queries or management actions.\n")
+	b.WriteString("5. Reply concisely in Chinese (unless the user writes in English).\n")
 	if genui {
-		b.WriteString("5. When listing multiple servers, mappings, or users, prefer a compact ```ui block (Card + Table/KeyValue) strictly following the DSL specification below.\n")
-		b.WriteString("6. When the user asks to connect to or open an SSH terminal for a host, first find the target id via sys_list_targets, then render a ```ui Card with a primary Button(\"打开终端\", OpenTerminal(\"<target_id>\"), variant: \"primary\") so the user can open the WebSSH terminal window with one click.\n")
+		b.WriteString("6. When listing multiple servers, mappings, or users, prefer a compact ```ui block (Card + Table/KeyValue) strictly following the DSL specification below.\n")
+		b.WriteString("7. When the user asks to connect to or open an SSH terminal for a host, first find the target id via sys_list_targets, then render a ```ui Card with a primary Button(\"打开终端\", OpenTerminal(\"<target_id>\"), variant: \"primary\") so the user can open the WebSSH terminal window with one click.\n")
 		b.WriteString(aiGenUISystemPrompt)
 		b.WriteString("\n")
 	}
@@ -425,7 +509,8 @@ func (e *gatewaySystemExecutor) Execute(ctx context.Context, toolName string, ar
 	}
 
 	switch toolName {
-	case "sys_list_targets", "sys_list_mappings", "sys_list_users", "sys_list_api_keys":
+	case "sys_list_targets", "sys_list_mappings", "sys_list_users", "sys_list_api_keys",
+		"sys_get_security_overview", "sys_list_security_findings":
 		start := time.Now()
 		out, err := e.runSystemTool(ctx, toolName, args)
 		cmdLabel := formatSystemCommandSummary(toolName, args)
@@ -497,6 +582,30 @@ func (e *gatewaySystemExecutor) Execute(ctx context.Context, toolName string, ar
 				return "", AIToolTrace{}, nil, err
 			}
 			ap.PayloadEnc = encPayload
+		}
+		return out, trace, ap, nil
+
+	case "key_get_info", "key_read_note", "key_write_note", "key_http_request":
+		keyID := strMapArg(args, "key_id")
+		if keyID == "" {
+			return "", AIToolTrace{}, nil, fail(400, "缺少 API Key 的 key_id，请先调用 sys_list_api_keys 获取")
+		}
+		keyExec := &gatewayAPIKeyExecutor{
+			web:       e.web,
+			req:       e.req,
+			sessionID: e.sessionID,
+			keyID:     keyID,
+			mode:      e.mode,
+		}
+		out, trace, ap, err := keyExec.Execute(ctx, toolName, args)
+		if err != nil {
+			return out, trace, ap, err
+		}
+		if ap != nil {
+			ap.TargetID = keyID
+			if item, ierr := e.web.store.getAPIKeyItem(ctx, keyID); ierr == nil {
+				ap.TargetName = item.Name
+			}
 		}
 		return out, trace, ap, nil
 
@@ -638,6 +747,10 @@ func (e *gatewaySystemExecutor) runSystemTool(ctx context.Context, toolName stri
 		return e.toolSaveAPIKey(ctx, args)
 	case "sys_delete_api_key":
 		return e.toolDeleteAPIKey(ctx, args)
+	case "sys_get_security_overview":
+		return e.toolGetSecurityOverview(ctx)
+	case "sys_list_security_findings":
+		return e.toolListSecurityFindings(ctx, args)
 	case "remote_inspect", "remote_read_file", "remote_exec":
 		if strMapArg(args, "target_id") == "" {
 			return "", fail(400, "缺少目标主机 target_id")
@@ -651,6 +764,19 @@ func (e *gatewaySystemExecutor) runSystemTool(ctx context.Context, toolName stri
 		}
 		out, _, _, err := remoteExec.Execute(ctx, toolName, args)
 		return out, err
+	case "key_get_info", "key_read_note", "key_write_note", "key_http_request":
+		keyID := strMapArg(args, "key_id")
+		if keyID == "" {
+			return "", fail(400, "缺少 API Key 的 key_id")
+		}
+		keyExec := &gatewayAPIKeyExecutor{
+			web:       e.web,
+			req:       e.req,
+			sessionID: e.sessionID,
+			keyID:     keyID,
+			mode:      "full",
+		}
+		return keyExec.runAPIKeyTool(ctx, toolName, args)
 	default:
 		return "", fmt.Errorf("unknown system tool: %s", toolName)
 	}
@@ -1132,5 +1258,124 @@ func (e *gatewaySystemExecutor) toolDeleteAPIKey(ctx context.Context, args map[s
 	}
 	e.web.store.logEvent("", sourceIP(e.req), "系统 AI 删除 API Key："+id)
 	raw, _ := json.MarshalIndent(map[string]any{"ok": true, "deleted_id": id}, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolGetSecurityOverview(ctx context.Context) (string, error) {
+	sc := e.web.store.securityCenter(e.web.ctx)
+	ov, err := e.web.store.GetSecurityOverview(ctx, sc.isRunning())
+	if err != nil {
+		return "", err
+	}
+	sources, _ := e.web.store.ListSecuritySources(ctx)
+	type sourceBrief struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		Kind       string `json:"kind"`
+		Enabled    bool   `json:"enabled"`
+		ItemCount  int    `json:"item_count"`
+		LastSyncAt string `json:"last_sync_at,omitempty"`
+		LastError  string `json:"last_error,omitempty"`
+	}
+	srcSummary := make([]sourceBrief, 0, len(sources))
+	for _, s := range sources {
+		srcSummary = append(srcSummary, sourceBrief{
+			ID:         s.ID,
+			Name:       s.Name,
+			Kind:       s.Kind,
+			Enabled:    s.Enabled,
+			ItemCount:  s.ItemCount,
+			LastSyncAt: s.LastSyncAt,
+			LastError:  s.LastError,
+		})
+	}
+	policies, _ := e.web.store.ListSecurityPolicies(ctx)
+	type policyBrief struct {
+		ID              string `json:"id"`
+		Name            string `json:"name"`
+		Enabled         bool   `json:"enabled"`
+		IntervalMinutes int    `json:"interval_minutes"`
+		LastRunAt       string `json:"last_run_at,omitempty"`
+		NextRunAt       string `json:"next_run_at,omitempty"`
+	}
+	polSummary := make([]policyBrief, 0, len(policies))
+	for _, p := range policies {
+		polSummary = append(polSummary, policyBrief{
+			ID:              p.ID,
+			Name:            p.Name,
+			Enabled:         p.Enabled,
+			IntervalMinutes: p.IntervalMinutes,
+			LastRunAt:       p.LastRunAt,
+			NextRunAt:       p.NextRunAt,
+		})
+	}
+	raw, _ := json.MarshalIndent(map[string]any{
+		"overview": ov,
+		"sources":  srcSummary,
+		"policies": polSummary,
+	}, "", "  ")
+	return string(raw), nil
+}
+
+func (e *gatewaySystemExecutor) toolListSecurityFindings(ctx context.Context, args map[string]any) (string, error) {
+	statusArg := strings.ToLower(strMapArg(args, "status"))
+	if statusArg == "" {
+		statusArg = "pending"
+	}
+	storeStatus := statusArg
+	if statusArg == "pending" {
+		storeStatus = "all"
+	}
+	kevOnly, _ := boolMapArg(args, "kev_only")
+	limit, ok := intMapArg(args, "limit")
+	if !ok || limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	items, err := e.web.store.ListSecurityFindings(ctx, SecurityFindingFilter{
+		Status:    storeStatus,
+		Severity:  strMapArg(args, "severity"),
+		AssetType: strMapArg(args, "asset_type"),
+		AssetID:   strMapArg(args, "asset_id"),
+		KEVOnly:   kevOnly,
+		Query:     strMapArg(args, "query"),
+	})
+	if err != nil {
+		return "", err
+	}
+	if statusArg == "pending" {
+		filtered := make([]SecurityFinding, 0, len(items))
+		for _, item := range items {
+			if item.Status == "open" || item.Status == "failed" || item.Status == "executing" {
+				filtered = append(filtered, item)
+			}
+		}
+		items = filtered
+	}
+
+	total := len(items)
+	if len(items) > limit {
+		items = items[:limit]
+	}
+
+	sc := e.web.store.securityCenter(e.web.ctx)
+	ov, _ := e.web.store.GetSecurityOverview(ctx, sc.isRunning())
+
+	raw, _ := json.MarshalIndent(map[string]any{
+		"total_matched": total,
+		"returned":      len(items),
+		"status_filter": statusArg,
+		"overview": map[string]any{
+			"open_total":    ov.OpenTotal,
+			"critical_open": ov.CriticalOpen,
+			"high_open":     ov.HighOpen,
+			"kev_open":      ov.KEVOpen,
+			"fixed_total":   ov.FixedTotal,
+		},
+		"findings": items,
+	}, "", "  ")
 	return string(raw), nil
 }

@@ -57,3 +57,28 @@ func TestDefaultShortcutsUpgradePreservesExistingCommands(t *testing.T) {
 		t.Fatalf("custom command lost: %s %v", name, err)
 	}
 }
+
+func TestDefaultShortcutsUpgradesLegacyNotePromptToDashboard(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(
+		"DELETE FROM settings WHERE name='default_ai_shortcuts_v3'; UPDATE shortcuts SET name='写笔记', command='把上面内容整理后与原笔记合并', category='笔记' WHERE name='更新看板' AND target_id='*' AND kind='ai_prompt'",
+	); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err = OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	var count int
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM shortcuts WHERE name='更新看板' AND category='看板' AND target_id='*' AND kind='ai_prompt'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected legacy note shortcut to upgrade to 更新看板, got count=%d err=%v", count, err)
+	}
+}

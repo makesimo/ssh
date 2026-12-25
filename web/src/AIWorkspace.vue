@@ -5,7 +5,10 @@ import {
   createUnifiedAISession,
   deleteUnifiedAISession,
   listAllAISessions,
+  subscribeAISessionStatuses,
+  type AIRunStatus,
   type AISession,
+  type AISessionStatusEvent,
 } from './ai-api'
 import MachineAIPanel from './MachineAIPanel.vue'
 import './machine.css'
@@ -76,6 +79,7 @@ const floatingSidebarOpen = ref(false)
 const mobileSidebarOpen = ref(false)
 const floatingSize = ref(loadFloatingSize())
 const resizing = ref(false)
+let statusStreamAbort: AbortController | null = null
 
 const sidebarOpen = computed({
   get: () => (props.floating ? floatingSidebarOpen.value : props.mobile ? mobileSidebarOpen.value : pageSidebarOpen.value),
@@ -217,11 +221,46 @@ async function removeSession(event: MouseEvent, id: string) {
   }
 }
 
+function statusBadgeLabel(status?: AIRunStatus): string {
+  switch (status) {
+    case 'running': return t('ai.statusRunning')
+    case 'waiting_approval': return t('ai.statusWaitingApproval')
+    case 'error': return t('ai.statusError')
+    default: return ''
+  }
+}
+
 function handleSessionUpdated(updated: AISession) {
   const existing = sessions.value.find(s => s.id === updated.id)
   const merged: AISession = existing ? { ...existing, ...updated } : updated
   const rest = sessions.value.filter(s => s.id !== merged.id)
   sessions.value = [merged, ...rest].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+}
+
+function handleStatusEvent(ev: AISessionStatusEvent) {
+  if (ev.scope !== 'system') return
+  const existing = sessions.value.find(s => s.id === ev.session_id)
+  if (!existing) {
+    if (props.active) void loadSessions(false)
+    return
+  }
+  sessions.value = sessions.value.map(s => (
+    s.id === ev.session_id
+      ? {
+          ...s,
+          run_status: ev.run_status,
+          active_run_id: ev.active_run_id || '',
+          last_error: ev.last_error || '',
+          updated_at: ev.updated_at || s.updated_at,
+        }
+      : s
+  ))
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible' && props.active) {
+    void loadSessions(false)
+  }
 }
 
 watch(() => props.active, (isActive) => {
@@ -230,12 +269,19 @@ watch(() => props.active, (isActive) => {
 
 onMounted(() => {
   window.addEventListener('resize', onViewportResize)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  const controller = new AbortController()
+  statusStreamAbort = controller
+  void subscribeAISessionStatuses(handleStatusEvent, controller.signal)
   if (props.active && !hasLoaded.value) void loadSessions(true)
 })
 
 onBeforeUnmount(() => {
   stopResizeDrag?.()
+  statusStreamAbort?.abort()
+  statusStreamAbort = null
   window.removeEventListener('resize', onViewportResize)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
 defineExpose({ refresh: () => loadSessions() })
@@ -278,11 +324,16 @@ defineExpose({ refresh: () => loadSessions() })
     <div
       v-if="sidebarOpen && isOverlaySidebar"
       class="ai-sidebar-backdrop"
+      :class="{ 'mobile-subdrawer-backdrop': mobile && !floating }"
       aria-hidden="true"
       @click="sidebarOpen = false"
     />
 
-    <aside v-if="sidebarOpen" class="ai-workspace-sidebar" :class="{ 'is-overlay': isOverlaySidebar }">
+    <aside
+      v-if="sidebarOpen"
+      class="ai-workspace-sidebar"
+      :class="{ 'is-overlay': isOverlaySidebar, 'mobile-subdrawer': mobile && !floating }"
+    >
       <div v-if="mobile && !floating" class="ai-mobile-drawer-head">
         <strong>{{ t('ai.nav') }}</strong>
         <button
@@ -319,7 +370,15 @@ defineExpose({ refresh: () => loadSessions() })
           @keydown.enter="selectSession(item.id)"
         >
           <div class="ai-session-card-head">
-            <span class="ai-session-card-title" :title="display(item.title)">{{ display(item.title) }}</span>
+            <span class="ai-session-card-title-wrap">
+              <span
+                v-if="item.run_status && item.run_status !== 'idle'"
+                class="ai-status-dot"
+                :class="item.run_status"
+                :title="statusBadgeLabel(item.run_status)"
+              />
+              <span class="ai-session-card-title" :title="display(item.title)">{{ display(item.title) }}</span>
+            </span>
             <button
               type="button"
               class="ai-session-delete-btn"
@@ -329,7 +388,14 @@ defineExpose({ refresh: () => loadSessions() })
             >×</button>
           </div>
           <div class="ai-session-card-meta">
-            <span class="ai-scope-badge system">{{ t('ai.scopeSystem') }}</span>
+            <span class="ai-session-card-badges">
+              <span class="ai-scope-badge system">{{ t('ai.scopeSystem') }}</span>
+              <span
+                v-if="item.run_status && item.run_status !== 'idle'"
+                class="ai-run-status-pill"
+                :class="item.run_status"
+              >{{ display(statusBadgeLabel(item.run_status)) }}</span>
+            </span>
             <span class="ai-session-time">{{ display(formatRelativeTime(item.updated_at)) }}</span>
           </div>
         </div>
@@ -349,6 +415,11 @@ defineExpose({ refresh: () => loadSessions() })
           <template v-if="activeSession">
             <strong class="ai-workspace-title">{{ display(activeSession.title) }}</strong>
             <span v-if="!mobile" class="ai-scope-badge system">{{ t('ai.scopeSystem') }}</span>
+            <span
+              v-if="activeSession.run_status && activeSession.run_status !== 'idle'"
+              class="ai-run-status-pill"
+              :class="activeSession.run_status"
+            >{{ display(statusBadgeLabel(activeSession.run_status)) }}</span>
           </template>
           <strong v-else class="ai-workspace-title">{{ t('ai.nav') }}</strong>
         </div>
@@ -382,21 +453,11 @@ defineExpose({ refresh: () => loadSessions() })
             :aria-label="t('ai.newSystemSession')"
             @click="createSystemSession"
           >＋</button>
-          <button
-            type="button"
-            class="ai-mobile-desktop-btn"
-            :title="t('ai.mobileBackDesktop')"
-            @click="emit('openDesktop')"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-            <span>{{ t('ai.mobileBackDesktop') }}</span>
-          </button>
         </div>
       </div>
 
       <div v-if="activeSession" class="ai-workspace-pane">
         <MachineAIPanel
-          :key="activeSession.id"
           scope="system"
           :external-session-id="activeSession.id"
           :active="active"
@@ -566,6 +627,60 @@ defineExpose({ refresh: () => loadSessions() })
   justify-content: space-between;
   gap: 6px;
 }
+.ai-session-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ai-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ai-status-dot.running {
+  background: var(--accent);
+  animation: ai-pulse 1.3s ease-in-out infinite;
+}
+.ai-status-dot.waiting_approval {
+  background: #d97706;
+}
+.ai-status-dot.error {
+  background: var(--danger-text);
+}
+@keyframes ai-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.82); }
+}
+.ai-session-card-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ai-run-status-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.ai-run-status-pill.running {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ai-run-status-pill.waiting_approval {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+}
+:global([data-theme='dark']) .ai-run-status-pill.waiting_approval {
+  color: #fbbf24;
+}
+.ai-run-status-pill.error {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
 .ai-session-card-title {
   font-size: 13px;
   font-weight: 600;
@@ -718,41 +833,26 @@ defineExpose({ refresh: () => loadSessions() })
 }
 .ai-workspace-shell.is-mobile .ai-workspace-head {
   height: auto;
-  min-height: calc(50px + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) 10px 0;
+  min-height: 44px;
+  padding: 0 10px;
   gap: 8px;
 }
 .ai-workspace-shell.is-mobile .ai-workspace-title {
-  font-size: 15px;
+  font-size: 14.5px;
 }
 .ai-workspace-shell.is-mobile .ai-toggle-list-btn,
 .ai-workspace-shell.is-mobile .ai-head-icon-btn {
-  width: 36px;
-  height: 36px;
-  font-size: 16px;
-}
-.ai-mobile-desktop-btn {
+  width: 34px;
   height: 34px;
-  padding: 0 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12.5px;
-  font-weight: 500;
-  border-radius: var(--radius-sm);
-  white-space: nowrap;
+  font-size: 16px;
 }
 .ai-mobile-drawer-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border-subtle);
   font-size: 15px;
-}
-.ai-workspace-shell.is-mobile .ai-workspace-sidebar.is-overlay {
-  width: min(300px, 84vw);
-  padding-bottom: env(safe-area-inset-bottom);
 }
 .ai-workspace-shell.is-mobile .ai-new-system-btn {
   height: 40px;

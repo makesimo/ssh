@@ -70,11 +70,14 @@ type Web struct {
 	tunnelAttempts  map[string]loginAttempts
 	terminals       chan struct{}
 	machineSlots    chan struct{}
+	aiRuns          *AIRunManager
 }
 
 // NewWeb 提供同源管理页面和 API；ctx 取消时终止全部网页终端。
 func NewWeb(ctx context.Context, store *Store, signer ssh.Signer, sshAddress string) *Web {
-	return &Web{updateClient: updater.New(updater.Repository, updater.Version), masterSlots: make(chan struct{}, 1), mappings: store.mappingManager(ctx), ctx: ctx, store: store, signer: signer, sshAddress: sshAddress, sessions: make(map[string]browserSession), attempts: make(map[string]loginAttempts), tunnelAttempts: make(map[string]loginAttempts), terminals: make(chan struct{}, 32), machineSlots: make(chan struct{}, 16)}
+	w := &Web{updateClient: updater.New(updater.Repository, updater.Version), masterSlots: make(chan struct{}, 1), mappings: store.mappingManager(ctx), ctx: ctx, store: store, signer: signer, sshAddress: sshAddress, sessions: make(map[string]browserSession), attempts: make(map[string]loginAttempts), tunnelAttempts: make(map[string]loginAttempts), terminals: make(chan struct{}, 32), machineSlots: make(chan struct{}, 16), aiRuns: newAIRunManager(ctx)}
+	store.securityCenter(ctx).startScheduler(w)
+	return w
 }
 
 // SetTunnelAgentsDir 指定预编译反连通道程序目录，供下载接口查找。
@@ -152,6 +155,7 @@ func (web *Web) Handler() http.Handler {
 	web.shortcutRoutes(mux)
 	web.apiKeyRoutes(mux)
 	web.aiRoutes(mux)
+	web.securityCenterRoutes(mux)
 	mux.HandleFunc("GET /api/targets", web.protected(web.targetPage))
 	mux.HandleFunc("POST /api/targets", web.administrator(web.put))
 	mux.HandleFunc("PUT /api/targets/{id}", web.administrator(web.put))

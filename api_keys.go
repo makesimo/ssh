@@ -330,7 +330,7 @@ func (s *Store) saveAPIKey(ctx context.Context, id string, in apiKeyInput) (APIK
 		createdAt = now
 		if in.Notes != nil {
 			if len(*in.Notes) > noteLimit || !utf8.ValidString(*in.Notes) {
-				return APIKeyItem{}, fail(413, "笔记必须是 2 MiB 以内的 UTF-8 文本")
+				return APIKeyItem{}, fail(413, "看板内容必须是 2 MiB 以内的 UTF-8 文本")
 			}
 			notes = *in.Notes
 		} else {
@@ -422,10 +422,27 @@ func (s *Store) deleteAPIKey(ctx context.Context, id string) error {
 
 func defaultAPIKeyNote(name string) string {
 	return fmt.Sprintf(`Card(%s, [
-  Callout("暂无巡检记录。点击下方按钮让右侧 AI 助手检测状态并生成交互视图笔记。", tone: "info"),
   Row([
-    Button("查状态并写笔记", Send("请先读取当前 Key 信息和笔记，然后通过本系统 IP 检测其服务状态或可用额度，并将最新结果以交互视图更新到笔记中。"), variant: "primary"),
-    Button("测接口连通性", Send("请使用当前 Key 发起一次只读连通性测试，确认本系统出口 IP 是否已放行，并将结果更新到交互视图笔记中。"), variant: "secondary")
+    Metric("连通状态", "待检测", note: "本机 IP 出网", tone: "neutral"),
+    Metric("资源统计", "0", note: "待同步")
+  ]),
+  Tabs(
+    ["概览", "资源 (0)", "接口与配置"],
+    [
+      Stack([
+        Callout("尚未同步系统状态。点击下方按钮让右侧 AI 助手查询当前状态，并以 Tabs 状态看板形式原地更新。", tone: "info")
+      ]),
+      Stack([
+        Callout("暂无资源明细。同步状态后将按类别与数量自动分栏展示。", tone: "neutral")
+      ]),
+      Stack([
+        KeyValue({"出网方式": "SSH Gateway 本机 IP", "凭证注入": "{{key}} / {{secret}} / {{base_url}}"})
+      ])
+    ]
+  ),
+  Row([
+    Button("同步当前状态", Send("请先读取当前 Key 信息和看板，通过本系统 IP 查询其当前服务状态、额度与资源情况，仅记录最新系统状态（不记排查过程），并用 Tabs 按分类与数量更新到看板中。"), variant: "primary"),
+    Button("测接口连通性", Send("请使用当前 Key 发起一次只读连通性测试，确认本系统出口 IP 是否已放行，并将最新连通状态原地更新到状态看板中。"), variant: "secondary")
   ])
 ])
 `, strconv.Quote(name))
@@ -446,7 +463,7 @@ func (s *Store) recordAPIKeyNote(ctx context.Context, id, op, content, expected 
 	}
 	if op == "write" {
 		if !overwrite && expected != version([]byte(current)) {
-			return nil, fail(409, "笔记已修改，请刷新或确认覆盖")
+			return nil, fail(409, "看板已修改，请刷新或确认覆盖")
 		}
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		if _, err = tx.ExecContext(ctx, `UPDATE api_keys SET notes=?, updated_at=? WHERE id=?`, content, now, id); err != nil {
@@ -556,15 +573,15 @@ func (web *Web) apiKeyNotes(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil || dec.Decode(new(any)) != io.EOF {
-		apiError(w, 400, "笔记请求无效")
+		apiError(w, 400, "看板请求无效")
 		return
 	}
 	if in.Op != "read" && in.Op != "write" {
-		apiError(w, 400, "未知笔记操作")
+		apiError(w, 400, "未知看板操作")
 		return
 	}
 	if len(in.Content) > noteLimit || !utf8.ValidString(in.Content) {
-		apiError(w, 413, "笔记必须是 2 MiB 以内的 UTF-8 文本")
+		apiError(w, 413, "看板内容必须是 2 MiB 以内的 UTF-8 文本")
 		return
 	}
 	if !web.canAccessAPIKey(r, id) {

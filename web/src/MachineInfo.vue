@@ -12,6 +12,7 @@ import {
   type HardwareInfo,
 } from './machine-api'
 const props = defineProps<{ target: Target }>()
+const emit = defineEmits<{ openTerminal: [] }>()
 const sharedConnection = inject(machineConnectionKey)
 const sharedID = () => sharedConnection?.value || ''
 const connectionErrors = inject(connectionErrorsKey)
@@ -219,7 +220,10 @@ onBeforeUnmount(() => {
         <div><dt>{{ t('text.ace212ad8fd3') }}</dt><dd>{{ display(error || stale || memory === null ? '—' : formatNumber(memory, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%') }}</dd></div>
         <div><dt :title="t('text.eab0148ab060')">{{ t('text.681378c55ba5') }}</dt><dd>{{ display(!error && !stale && current?.disk_ready ? formatNumber(current.disk_usage, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%' : '—') }}</dd></div>
       </dl>
-      <small v-if="!sharedID()">{{ t('text.01f6e4f38c77') }}</small>
+      <div v-if="!sharedID()" class="resource-disconnected">
+        <small>{{ t('text.01f6e4f38c77') }}</small>
+        <button v-if="target.enabled" type="button" class="resource-connect-btn" @click="emit('openTerminal')">＋ {{ t('text.14ee5380fc86') }}</button>
+      </div>
       <small v-else>{{ display((error ? (connectionErrors ? t('text.f36cac96220b') : error) : '') || (stale ? t('text.380088fe1757') : !current ? t('text.54a5daf5fbc2') : t('text.76162dd1852c'))) }}</small>
     </section>
   </aside>

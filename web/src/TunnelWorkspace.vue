@@ -33,11 +33,17 @@ import {
   buildWindowsTunnelManageCommands,
   buildWindowsTunnelUninstallCommand,
   defaultTunnelServerURL,
+  loadSavedTunnelOrigin,
+  loadSavedWindowsCommandShell,
+  saveTunnelOrigin,
+  saveWindowsCommandShell,
   tunnelServiceName,
+  windowsTunnelServiceName,
   type Tunnel,
   type TunnelCreateResult,
   type TunnelForward,
   type TunnelListResponse,
+  type WindowsCommandShell,
 } from './tunnels'
 
 const props = defineProps<{ active: boolean }>()
@@ -66,10 +72,17 @@ const installDialog = ref<HTMLDialogElement>()
 const selectedID = ref('')
 const revealedToken = ref('')
 const showToken = ref(false)
-const serverURL = ref(defaultTunnelServerURL())
+const serverURL = ref(loadSavedTunnelOrigin() || defaultTunnelServerURL())
 const installPlatform = ref<'linux' | 'windows'>('linux')
+const winShell = ref<WindowsCommandShell>(loadSavedWindowsCommandShell())
 const winEnableSSH = ref(true)
 const winEnableVNC = ref(true)
+const winUninstallVNC = ref(true)
+
+function setWinShell(shell: WindowsCommandShell) {
+  winShell.value = shell
+  saveWindowsCommandShell(shell)
+}
 const allowAll = ref(false)
 const insecureTLS = ref(false)
 const dialogError = ref('')
@@ -175,6 +188,7 @@ const installCommand = computed(() => {
       enableVNC: winEnableVNC.value,
       allowAll: allowAll.value,
       insecure: insecureTLS.value,
+      shell: winShell.value,
     })
   }
   return buildTunnelInstallCommand({
@@ -196,6 +210,7 @@ const foregroundCommand = computed(() => {
       enableVNC: winEnableVNC.value,
       allowAll: allowAll.value,
       insecure: insecureTLS.value,
+      shell: winShell.value,
     })
   }
   return buildTunnelForegroundCommand({
@@ -214,6 +229,8 @@ const uninstallCommand = computed(() => {
       token: revealedToken.value,
       tunnelID: selectedItem.value.id,
       insecure: insecureTLS.value,
+      shell: winShell.value,
+      uninstallVNC: winUninstallVNC.value,
     })
   }
   return buildTunnelUninstallCommand({
@@ -224,11 +241,17 @@ const uninstallCommand = computed(() => {
   })
 })
 
-const serviceName = computed(() => (selectedItem.value ? tunnelServiceName(selectedItem.value.id) : ''))
+const serviceName = computed(() =>
+  selectedItem.value
+    ? installPlatform.value === 'windows'
+      ? windowsTunnelServiceName()
+      : tunnelServiceName(selectedItem.value.id)
+    : '',
+)
 const manageCommands = computed(() =>
   selectedItem.value
     ? installPlatform.value === 'windows'
-      ? buildWindowsTunnelManageCommands(selectedItem.value.id)
+      ? buildWindowsTunnelManageCommands(selectedItem.value.id, winShell.value)
       : buildTunnelManageCommands(selectedItem.value.id)
     : [],
 )
@@ -298,7 +321,10 @@ async function refresh(silent = false) {
     availableVNCInstallers.value = result.available_vnc_installers || []
     serverOrigin.value = result.server_origin || ''
     suggestedOrigins.value = result.suggested_origins || []
-    if (
+    const savedOrigin = loadSavedTunnelOrigin()
+    if (savedOrigin) {
+      serverURL.value = savedOrigin
+    } else if (
       !serverURL.value.trim() ||
       /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(serverURL.value.trim())
     ) {
@@ -490,6 +516,7 @@ function closeForwardsDialog() {
 async function openInstallDialog(item: Tunnel, token: string, error = '') {
   selectedID.value = item.id
   installPlatform.value = item.os_type === 'windows' ? 'windows' : 'linux'
+  winShell.value = loadSavedWindowsCommandShell()
   revealedToken.value = token
   showToken.value = false
   dialogError.value = error
@@ -718,6 +745,10 @@ function closeVncInstallDialog() {
 }
 
 async function removeTunnel(item: Tunnel) {
+  if (item.online) {
+    pageError.value = msg('tunnel.deleteBlockedOnlineHint')
+    return
+  }
   if (!(await confirmDeleteTunnel(item))) return
   busy.value = `delete:${item.id}`
   pageError.value = ''
@@ -912,7 +943,7 @@ defineExpose({ close, refresh })
                 <div class="tunnel-row-actions">
                   <div class="tunnel-action-row">
                     <button
-                      v-if="item.os_type === 'windows' && item.online"
+                      v-if="item.os_type === 'windows' && item.online && item.vnc_installed !== false"
                       type="button"
                       class="vnc-window-button"
                       :disabled="!!busy || !item.enabled"
@@ -1027,7 +1058,7 @@ defineExpose({ close, refresh })
             </button>
           </span>
           <button
-            v-if="selectedItem.online && (selectedItem.os_type === 'windows' || installPlatform === 'windows')"
+            v-if="selectedItem.online && (selectedItem.os_type === 'windows' || installPlatform === 'windows') && selectedItem.vnc_installed !== false"
             type="button"
             class="tunnel-unbind-chip"
             :disabled="!!busy || !selectedItem.enabled"
@@ -1100,13 +1131,15 @@ defineExpose({ close, refresh })
             autocomplete="off"
             spellcheck="false"
             placeholder="https://ssh.example.com"
+            @input="saveTunnelOrigin(serverURL)"
+            @change="saveTunnelOrigin(serverURL)"
           />
           <label v-if="suggestedOrigins.length" class="tunnel-origin-select-row" data-suggested-origins>
             <span>{{ t('tunnel.connectAddressLabel') }}</span>
             <select
               class="tunnel-origin-select"
               :value="suggestedOrigins.includes(serverURL.trim().replace(/\/+$/, '')) ? serverURL.trim().replace(/\/+$/, '') : ''"
-              @change="const v = ($event.target as HTMLSelectElement).value; if (v) serverURL = v"
+              @change="const v = ($event.target as HTMLSelectElement).value; if (v) { serverURL = v; saveTunnelOrigin(v) }"
             >
               <option value="" disabled>{{ t('tunnel.connectAddressPick') }}</option>
               <option v-for="origin in suggestedOrigins" :key="origin" :value="origin">
@@ -1138,13 +1171,46 @@ defineExpose({ close, refresh })
 
         <div class="tunnel-command-block">
           <div class="tunnel-command-header">
-            <strong>{{ display(installPlatform === 'windows' ? t('tunnel.windowsInstallCommandTitle') : t('tunnel.installCommandTitle')) }}</strong>
-            <button type="button" class="primary" @click="copyValue(installCommand, 'tunnel.installCopied')">
-              {{ t('tunnel.copyCommand') }}
-            </button>
+            <strong>{{ display(installPlatform === 'windows' ? (winShell === 'cmd' ? t('tunnel.windowsCmdInstallCommandTitle') : t('tunnel.windowsInstallCommandTitle')) : t('tunnel.installCommandTitle')) }}</strong>
+            <div class="tunnel-command-actions">
+              <label
+                v-if="installPlatform === 'windows'"
+                class="tunnel-inline-opt"
+                data-win-install-vnc
+              >
+                <input v-model="winEnableVNC" type="checkbox" />
+                <span>{{ t('tunnel.cmdInstallVncOption') }}</span>
+              </label>
+              <div
+                v-if="installPlatform === 'windows'"
+                class="tunnel-shell-tabs"
+                role="tablist"
+                :aria-label="t('tunnel.windowsShellLabel')"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  :class="{ active: winShell === 'powershell' }"
+                  :aria-selected="winShell === 'powershell'"
+                  data-win-install-shell="powershell"
+                  @click="setWinShell('powershell')"
+                >PowerShell</button>
+                <button
+                  type="button"
+                  role="tab"
+                  :class="{ active: winShell === 'cmd' }"
+                  :aria-selected="winShell === 'cmd'"
+                  data-win-install-shell="cmd"
+                  @click="setWinShell('cmd')"
+                >CMD</button>
+              </div>
+              <button type="button" class="primary" @click="copyValue(installCommand, 'tunnel.installCopied')">
+                {{ t('tunnel.copyCommand') }}
+              </button>
+            </div>
           </div>
           <pre class="tunnel-command-code"><code>{{ display(installCommand) }}</code></pre>
-          <p class="hint">{{ display(installPlatform === 'windows' ? t('tunnel.windowsInstallHint') : t('tunnel.installCommandHint')) }}</p>
+          <p class="hint">{{ display(installPlatform === 'windows' ? (winShell === 'cmd' ? t('tunnel.windowsCmdInstallHint') : t('tunnel.windowsInstallHint')) : t('tunnel.installCommandHint')) }}</p>
         </div>
 
         <section class="tunnel-service-guide" :aria-label="t('tunnel.serviceGuideTitle')">
@@ -1152,7 +1218,7 @@ defineExpose({ close, refresh })
             <strong>{{ t('tunnel.serviceGuideTitle') }}</strong>
             <code class="tunnel-service-name">{{ display(serviceName) }}</code>
           </div>
-          <p class="hint">{{ display(installPlatform === 'windows' ? t('tunnel.windowsServiceGuideHint') : t('tunnel.serviceGuideHint')) }}</p>
+          <p class="hint">{{ display(installPlatform === 'windows' ? (winShell === 'cmd' ? t('tunnel.windowsCmdServiceGuideHint') : t('tunnel.windowsServiceGuideHint')) : t('tunnel.serviceGuideHint')) }}</p>
           <div class="tunnel-manage-list">
             <div v-for="entry in manageCommands" :key="entry.key" class="tunnel-manage-row">
               <span class="tunnel-manage-label">{{ display(manageCommandLabel(entry.key)) }}</span>
@@ -1200,11 +1266,44 @@ defineExpose({ close, refresh })
           <div class="tunnel-command-block">
             <div class="tunnel-command-header">
               <strong>{{ t('tunnel.uninstallCommandTitle') }}</strong>
-              <button type="button" @click="copyValue(uninstallCommand, 'tunnel.commandCopied')">
-                {{ t('tunnel.copyCommand') }}
-              </button>
+              <div class="tunnel-command-actions">
+                <label
+                  v-if="installPlatform === 'windows'"
+                  class="tunnel-inline-opt"
+                  data-win-uninstall-vnc
+                >
+                  <input v-model="winUninstallVNC" type="checkbox" />
+                  <span>{{ t('tunnel.cmdUninstallVncOption') }}</span>
+                </label>
+                <div
+                  v-if="installPlatform === 'windows'"
+                  class="tunnel-shell-tabs"
+                  role="tablist"
+                  :aria-label="t('tunnel.windowsShellLabel')"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    :class="{ active: winShell === 'powershell' }"
+                    :aria-selected="winShell === 'powershell'"
+                    data-win-uninstall-shell="powershell"
+                    @click="setWinShell('powershell')"
+                  >PowerShell</button>
+                  <button
+                    type="button"
+                    role="tab"
+                    :class="{ active: winShell === 'cmd' }"
+                    :aria-selected="winShell === 'cmd'"
+                    data-win-uninstall-shell="cmd"
+                    @click="setWinShell('cmd')"
+                  >CMD</button>
+                </div>
+                <button type="button" @click="copyValue(uninstallCommand, 'tunnel.commandCopied')">
+                  {{ t('tunnel.copyCommand') }}
+                </button>
+              </div>
             </div>
-            <pre class="tunnel-command-code"><code>{{ display(uninstallCommand) }}</code></pre>
+            <pre class="tunnel-command-code" data-uninstall-command-code><code>{{ display(uninstallCommand) }}</code></pre>
           </div>
         </details>
 
@@ -1844,7 +1943,69 @@ defineExpose({ close, refresh })
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
   font-size: 12.5px;
+}
+
+.tunnel-command-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tunnel-inline-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.tunnel-inline-opt input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  margin: 0;
+  accent-color: var(--accent, #2563eb);
+  cursor: pointer;
+}
+
+.tunnel-shell-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.tunnel-shell-tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.tunnel-shell-tabs button:hover {
+  color: var(--text);
+}
+
+.tunnel-shell-tabs button.active {
+  background: var(--panel, var(--bg-surface, #fff));
+  color: var(--accent, #2563eb);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 .tunnel-command-code {

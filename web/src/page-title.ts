@@ -49,6 +49,31 @@ function installedDocumentTitle(pageTitle: string, name: string): string {
   return shortTitle ? `${name} - ${shortTitle}` : name
 }
 
+function ensureTitlebarElement(): HTMLElement {
+  let header = document.getElementById('app-window-titlebar')
+  if (!header) {
+    header = document.createElement('header')
+    header.id = 'app-window-titlebar'
+    header.setAttribute('aria-label', defaultBrandName)
+    const content = document.createElement('div')
+    content.className = 'app-window-title-content'
+    const icon = document.createElement('img')
+    icon.src = '/icon.svg?v=2'
+    icon.alt = ''
+    icon.width = 16
+    icon.height = 16
+    const label = document.createElement('span')
+    label.id = 'app-window-title'
+    const initialTitle = lastPageTitle || defaultBrandName
+    label.textContent = initialTitle
+    label.title = initialTitle
+    content.append(icon, label)
+    header.append(content)
+    document.body.prepend(header)
+  }
+  return header
+}
+
 function updateTitlebarLabel(pageTitle: string) {
   const label = document.getElementById('app-window-title')
   if (!label) return
@@ -61,6 +86,14 @@ function updateOverlayGeometry() {
   const overlay = nav.windowControlsOverlay
   const media = matchMedia('(display-mode: window-controls-overlay)')
   const visible = !document.fullscreenElement && Boolean(overlay?.visible || media.matches)
+  if (visible) {
+    const titlebar = ensureTitlebarElement()
+    titlebar.hidden = false
+    updateTitlebarLabel(lastPageTitle || defaultBrandName)
+  } else {
+    const titlebar = document.getElementById('app-window-titlebar')
+    if (titlebar) titlebar.hidden = true
+  }
   document.documentElement.classList.toggle('window-controls-overlay', visible)
   const rect = visible ? overlay?.getTitlebarAreaRect?.() : undefined
   for (const [key, value] of Object.entries({ x: rect?.x, y: rect?.y, width: rect?.width, height: rect?.height })) {

@@ -69,6 +69,7 @@ func startBackend(t *testing.T, allowedKeys ...ssh.PublicKey) (net.Addr, ssh.Sig
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	secMock := newTestSecurityMockState()
 	go func() {
 		defer close(done)
 		var workers sync.WaitGroup
@@ -137,7 +138,7 @@ func startBackend(t *testing.T, allowedKeys ...ssh.PublicKey) (net.Addr, ssh.Sig
 						continue
 					}
 					sessions.Add(1)
-					go func() { defer sessions.Done(); backendSession(channel, reqs, remoteDir, demoFiles) }()
+					go func() { defer sessions.Done(); backendSession(channel, reqs, remoteDir, demoFiles, secMock) }()
 				}
 			}()
 		}
@@ -154,7 +155,55 @@ func startBackend(t *testing.T, allowedKeys ...ssh.PublicKey) (net.Addr, ssh.Sig
 	return listener.Addr(), signer, &authCount
 }
 
-func backendSession(ch ssh.Channel, requests <-chan *ssh.Request, remoteDir string, demoFiles *sftp.Handlers) {
+type testSecurityMockState struct {
+	mu         sync.Mutex
+	opensslVer string
+	opensshVer string
+	emptyPass  bool
+}
+
+func newTestSecurityMockState() *testSecurityMockState {
+	return &testSecurityMockState{
+		opensslVer: "3.0.2-0ubuntu1.10",
+		opensshVer: "1:8.9p1-3ubuntu0.6",
+		emptyPass:  true,
+	}
+}
+
+func (m *testSecurityMockState) renderProbe() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sshdEmpty := "PermitEmptyPasswords no"
+	if m.emptyPass {
+		sshdEmpty = "PermitEmptyPasswords yes"
+	}
+	var upgrades strings.Builder
+	if m.opensslVer == "3.0.2-0ubuntu1.10" {
+		upgrades.WriteString("Inst openssl [3.0.2-0ubuntu1.10] (3.0.2-0ubuntu1.18 Ubuntu:22.04/jammy-security [amd64])\n")
+	}
+	return fmt.Sprintf("Linux\n__SG_SEC_OS__\nID=ubuntu\nVERSION_ID=\"22.04\"\nPRETTY_NAME=\"Ubuntu 22.04.4 LTS\"\n__SG_SEC_KERNEL__\n6.8.0-45-generic\n__SG_SEC_PKG_MGR__\ndpkg\nopenssl\t%s\tii \nopenssh-server\t%s\tii \ncurl\t7.81.0-1ubuntu1.16\tii \n__SG_SEC_UPGRADES__\n%s__SG_SEC_SSHD__\n%s\nPubkeyAuthentication yes\n__SG_SEC_USERS__\n__SG_SEC_PORTS__\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n__SG_SEC_END__\n",
+		m.opensslVer, m.opensshVer, upgrades.String(), sshdEmpty)
+}
+
+func (m *testSecurityMockState) tryExecRemediation(cmd string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.Contains(cmd, "--only-upgrade -y openssl") {
+		m.opensslVer = "3.0.2-0ubuntu1.18"
+		return "Preparing to unpack openssl 3.0.2-0ubuntu1.18 ...\nSetting up openssl (3.0.2-0ubuntu1.18) ...\n", true
+	}
+	if strings.Contains(cmd, "--only-upgrade -y openssh-server") {
+		m.opensshVer = "1:9.8p1-1"
+		return "Preparing to unpack openssh-server 1:9.8p1-1 ...\nSetting up openssh-server (1:9.8p1-1) ...\n", true
+	}
+	if strings.Contains(cmd, "PermitEmptyPasswords no") {
+		m.emptyPass = false
+		return "Updated /etc/ssh/sshd_config: PermitEmptyPasswords no\nsshd -t OK, reloaded sshd.\n", true
+	}
+	return "", false
+}
+
+func backendSession(ch ssh.Channel, requests <-chan *ssh.Request, remoteDir string, demoFiles *sftp.Handlers, secMock *testSecurityMockState) {
 	defer ch.Close()
 	finish := func(code uint32) {
 		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
@@ -225,9 +274,22 @@ func backendSession(ch ssh.Channel, requests <-chan *ssh.Request, remoteDir stri
 				io.Copy(ch, ch)
 				finish(0)
 				return
+			case securityLinuxProbeCommand:
+				if secMock != nil {
+					io.WriteString(ch, secMock.renderProbe())
+				}
+				finish(0)
+				return
 			case "wait":
 				// 等待客户端关闭，验证撤销能切断正在运行的会话。
 			default:
+				if secMock != nil {
+					if out, ok := secMock.tryExecRemediation(payload.Command); ok {
+						io.WriteString(ch, out)
+						finish(0)
+						return
+					}
+				}
 				if text, ok := strings.CutPrefix(payload.Command, "echo "); ok {
 					io.WriteString(ch, text+"\n")
 					finish(0)

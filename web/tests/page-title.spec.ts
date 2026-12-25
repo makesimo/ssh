@@ -14,7 +14,11 @@ async function login(page: Page, lang: 'zh-CN' | 'en' = 'zh-CN') {
 }
 
 test('网页模式下标题随菜单与语言切换，且不以 SSH Gateway 开头', async ({ page }) => {
+  const initialHtml = await (await page.request.get('/')).text()
+  expect(initialHtml).not.toContain('app-window-titlebar')
+
   await page.goto('/?lang=zh-CN')
+  await expect(page.locator('#app-window-titlebar')).toHaveCount(0)
   await expect(page).toHaveTitle('登录中转台 · SSH网关')
   await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '登录中转台 · SSH网关')
 

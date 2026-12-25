@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -12,8 +14,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
+
+	"github.com/coder/websocket"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestWindowsTunnelAgentDistributionAndInstallScript(t *testing.T) {
@@ -165,7 +172,7 @@ func TestTunnelAgentVNCLoopbackRoutingAndSupervision(t *testing.T) {
 	f := newWebFixture(t)
 	f.login(t)
 
-	// A. 未启用 EnableVNC 时，拒绝访问 agent.internal:5900。
+	// A. 未启用 EnableVNC 时，拒绝访问 agent.internal:5900，且上报 VNCInstalled=false。
 	tunDisabled, tokDisabled := createTestTunnel(t, f, "未启用 VNC 通道")
 	startTestTunnelAgent(t, f, tunDisabled.ID, TunnelAgentConfig{
 		Token:     tokDisabled,
@@ -174,8 +181,15 @@ func TestTunnelAgentVNCLoopbackRoutingAndSupervision(t *testing.T) {
 	if _, err := f.store.dialTunnelTCP(context.Background(), tunDisabled.ID, "agent.internal:5900"); err == nil {
 		t.Fatal("未启用 EnableVNC 时应拒绝连接 agent.internal:5900")
 	}
+	gotDisabled, err := f.store.GetTunnel(context.Background(), tunDisabled.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDisabled.VNCInstalled == nil || *gotDisabled.VNCInstalled {
+		t.Fatalf("未安装/未启用 VNC 时应上报 VNCInstalled=false，实际=%v", gotDisabled.VNCInstalled)
+	}
 
-	// B. 启用 EnableVNC 后，agent.internal:5900 转发至本机回环自定义端口（模拟 RFB 握手）。
+	// B. 启用 EnableVNC 后，agent.internal:5900 转发至本机回环自定义端口（模拟 RFB 握手），且上报 VNCInstalled=true。
 	vncListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -185,15 +199,19 @@ func TestTunnelAgentVNCLoopbackRoutingAndSupervision(t *testing.T) {
 	vncPort, _ := strconv.Atoi(portText)
 
 	go func() {
-		conn, err := vncListener.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_, _ = io.WriteString(conn, "RFB 003.008\n")
-		buf := make([]byte, 12)
-		if _, err := io.ReadFull(conn, buf); err == nil {
-			_, _ = conn.Write(buf)
+		for {
+			conn, err := vncListener.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.WriteString(c, "RFB 003.008\n")
+				buf := make([]byte, 12)
+				if _, err := io.ReadFull(c, buf); err == nil {
+					_, _ = c.Write(buf)
+				}
+			}(conn)
 		}
 	}()
 
@@ -203,6 +221,29 @@ func TestTunnelAgentVNCLoopbackRoutingAndSupervision(t *testing.T) {
 		EnableVNC: true,
 		VNCPort:   vncPort,
 	})
+	gotVNC, err := f.store.GetTunnel(context.Background(), tunVNC.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotVNC.VNCInstalled == nil || !*gotVNC.VNCInstalled {
+		t.Fatalf("本机 VNC 已监听时应上报 VNCInstalled=true，实际=%v", gotVNC.VNCInstalled)
+	}
+	opts, err := f.store.ListTunnelOptions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDisabledOpt, foundEnabledOpt := false, false
+	for _, opt := range opts {
+		if opt.ID == tunDisabled.ID && opt.VNCInstalled != nil && !*opt.VNCInstalled {
+			foundDisabledOpt = true
+		}
+		if opt.ID == tunVNC.ID && opt.VNCInstalled != nil && *opt.VNCInstalled {
+			foundEnabledOpt = true
+		}
+	}
+	if !foundDisabledOpt || !foundEnabledOpt {
+		t.Fatalf("ListTunnelOptions 应正确携带 VNCInstalled 状态：%+v", opts)
+	}
 
 	conn, err := f.store.dialTunnelTCP(context.Background(), tunVNC.ID, "agent.internal:5900")
 	if err != nil {
@@ -428,5 +469,442 @@ func TestTunnelVNCInstallerWildcardAndRemoteInstallGuards(t *testing.T) {
 	}
 	if encoded := encodePowerShellUTF16LE("Write-Output 'ok'"); encoded == "" {
 		t.Fatal("encodePowerShellUTF16LE 不应为空")
+	}
+}
+
+func decodePowerShellUTF16LEForTest(t *testing.T, encoded string) string {
+	t.Helper()
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		t.Fatalf("base64 解码失败：%v", err)
+	}
+	if len(raw)%2 != 0 {
+		t.Fatalf("UTF-16LE 字节长度非偶数：%d", len(raw))
+	}
+	u16 := make([]uint16, len(raw)/2)
+	for i := 0; i < len(u16); i++ {
+		u16[i] = binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
+	}
+	return string(utf16.Decode(u16))
+}
+
+func TestWindowsTunnelUninstallScriptAndCleanupGeneration(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	_, tok := createTestTunnel(t, f, "Win 卸载脚本测试通道")
+	reqPS, _ := http.NewRequest("GET", f.http.URL+"/api/public/tunnels/install.ps1", nil)
+	reqPS.Header.Set("Authorization", "Bearer "+tok)
+	resPS, err := http.DefaultClient.Do(reqPS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	psBytes, _ := io.ReadAll(resPS.Body)
+	resPS.Body.Close()
+	psText := string(psBytes)
+
+	for _, mustHave := range []string{
+		"function Invoke-NativeTool",
+		`reset= 0 actions= ""`,
+		"ssh-gateway-tunnel",
+		"taskkill.exe",
+		"/F /IM ssh-ai-agent.exe",
+		"foreach ($f in @($BinPath, $HostKeyFile, $EnvFile",
+		"foreach ($f in @($binPath, $hostKeyFile, $envFile",
+		"$s.Dispose()",
+		"$script:ExitingForUninstall = $true",
+		"[System.Windows.Forms.Application]::Exit()",
+		"[switch]$UninstallVNC",
+		"[switch]$KeepVNC",
+		"param([switch]$KeepVNC)",
+		"if (-not $KeepVNC)",
+		"YesNoCancel",
+	} {
+		if !strings.Contains(psText, mustHave) {
+			t.Fatalf("install.ps1 缺少关键卸载清理逻辑 %q", mustHave)
+		}
+	}
+	if strings.Contains(psText, "/F /T /IM ssh-ai-agent.exe") {
+		t.Fatal("不应使用 /F /T /IM ssh-ai-agent.exe 以免在子进程卸载场景下误杀卸载器自身")
+	}
+
+	cleanupPS := BuildWindowsTunnelCleanupPowerShell("ssh-ai-agent", `C:\ProgramData\SSHGatewayTunnel`, `C:\ProgramData\SSHGatewayTunnel\ssh-ai-agent.exe`, 4321)
+	for _, mustHave := range []string{
+		"$waitPid = 4321",
+		`reset= 0 actions= ""`,
+		"Wait-Process -Id $waitPid",
+		"/F /IM ssh-ai-agent.exe",
+		"ssh-gateway-tunnel",
+		"SSHGatewayTunnel",
+		"$removeVnc = $true",
+		"if ($removeVnc)",
+		"tvnserver",
+	} {
+		if !strings.Contains(cleanupPS, mustHave) {
+			t.Fatalf("BuildWindowsTunnelCleanupPowerShell 缺少 %q", mustHave)
+		}
+	}
+	cleanupPSKeepVNC := BuildWindowsTunnelCleanupPowerShellWithOptions("ssh-ai-agent", `C:\ProgramData\SSHGatewayTunnel`, `C:\ProgramData\SSHGatewayTunnel\ssh-ai-agent.exe`, 4321, false)
+	if !strings.Contains(cleanupPSKeepVNC, "$removeVnc = $false") || !strings.Contains(cleanupPSKeepVNC, "if ($removeVnc)") {
+		t.Fatal("保留 VNC 模式下 BuildWindowsTunnelCleanupPowerShellWithOptions 应设置 $removeVnc = $false 并跳过 tvnserver 卸载块")
+	}
+
+	batch := BuildWindowsTunnelCleanupBatch("ssh-ai-agent", "", `C:\Users\demo\Downloads\ssh-ai-agent.exe`, 4321)
+	if !strings.Contains(batch, "\r\n") {
+		t.Fatal("Windows .cmd 批处理必须使用 CRLF 换行")
+	}
+	for _, mustHave := range []string{
+		`set "EXE=C:\Users\demo\Downloads\ssh-ai-agent.exe"`,
+		`set "WAIT_PID=4321"`,
+		`sc.exe failure "%%~S" reset= 0 actions= ""`,
+		`taskkill.exe /F /IM ssh-ai-agent.exe`,
+		`tvnserver`,
+		`PATHS_FILE`,
+		`del /f /q "%~f0"`,
+	} {
+		if !strings.Contains(batch, mustHave) {
+			t.Fatalf("BuildWindowsTunnelCleanupBatch 缺少 %q", mustHave)
+		}
+	}
+	batchKeepVNC := BuildWindowsTunnelCleanupBatchWithOptions("ssh-ai-agent", "", `C:\Users\demo\Downloads\ssh-ai-agent.exe`, 4321, false)
+	if strings.Contains(batchKeepVNC, "tvnserver") {
+		t.Fatal("保留 VNC 模式下 BuildWindowsTunnelCleanupBatchWithOptions 不应卸载 tvnserver")
+	}
+
+	extractCompactEncoded := func(cmd string) string {
+		_, after, ok := strings.Cut(cmd, "-EncodedCommand ")
+		if !ok {
+			t.Fatalf("未找到 -EncodedCommand：%q", cmd)
+		}
+		return strings.TrimSuffix(after, `'"`)
+	}
+	compactRemoveVNC := buildCompactInlineWindowsUninstallCmd(true)
+	if len(compactRemoveVNC) >= 4000 {
+		t.Fatalf("内联兜底命令长度过长（必须远低于 Windows cmd.exe 8191 上限）：len=%d", len(compactRemoveVNC))
+	}
+	if !strings.Contains(decodePowerShellUTF16LEForTest(t, extractCompactEncoded(compactRemoveVNC)), "tvnserver") {
+		t.Fatal("buildCompactInlineWindowsUninstallCmd(true) 解码后应包含 tvnserver 清理逻辑")
+	}
+	compactKeepVNC := buildCompactInlineWindowsUninstallCmd(false)
+	if len(compactKeepVNC) >= 4000 {
+		t.Fatalf("保留 VNC 内联兜底命令长度过长：len=%d", len(compactKeepVNC))
+	}
+	if strings.Contains(decodePowerShellUTF16LEForTest(t, extractCompactEncoded(compactKeepVNC)), "tvnserver") {
+		t.Fatal("buildCompactInlineWindowsUninstallCmd(false) 解码后不应包含 tvnserver 清理逻辑")
+	}
+}
+
+func TestUninstallTunnelAgentRequiredBeforeDeletingRecord(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	createRes := f.request(t, "POST", "/api/tunnels", map[string]any{
+		"name":    "Win 先删进程再删记录通道",
+		"os_type": "windows",
+	}, nil)
+	if createRes.StatusCode != 200 {
+		t.Fatalf("创建通道失败：%d", createRes.StatusCode)
+	}
+	var created struct {
+		Item  Tunnel `json:"item"`
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(createRes.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	createRes.Body.Close()
+
+	if err := f.store.SetTunnelVNCPassword(context.Background(), created.Item.ID, "VncKeep1"); err != nil {
+		t.Fatalf("预设托管 VNC 密码失败：%v", err)
+	}
+
+	var uninstallCount atomic.Int32
+	var gotUninstallVNC atomic.Bool
+	gotUninstallVNC.Store(true)
+	agentCtx, agentCancel := context.WithCancel(context.Background())
+	defer agentCancel()
+	agentDone := make(chan error, 1)
+	go func() {
+		agentDone <- RunTunnelAgent(agentCtx, TunnelAgentConfig{
+			ServerURL:    f.http.URL,
+			Token:        created.Token,
+			ReconnectMin: 50 * time.Millisecond,
+			ReconnectMax: 150 * time.Millisecond,
+			OnUninstallWithOptions: func(opts TunnelAgentUninstallOptions) {
+				gotUninstallVNC.Store(opts.UninstallVNC)
+				uninstallCount.Add(1)
+			},
+		})
+	}()
+
+	// 等待通道上线。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.store.tunnelHub().get(created.Item.ID) != nil {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if f.store.tunnelHub().get(created.Item.ID) == nil {
+		t.Fatal("通道未在预期时间内上线")
+	}
+
+	// 1. 客户端仍在线时（即使没有任何关联机器），直接 DELETE 整条通道记录必须返回 409 拒绝删除。
+	onlineDelRes := f.request(t, "DELETE", "/api/tunnels/"+created.Item.ID, nil, nil)
+	onlineDelBytes, _ := io.ReadAll(onlineDelRes.Body)
+	onlineDelRes.Body.Close()
+	if onlineDelRes.StatusCode != 409 || !strings.Contains(string(onlineDelBytes), "删除运行进程") {
+		t.Fatalf("客户端在线时直接删除通道期望 409 并提示先删除运行进程，实际 status=%d body=%s", onlineDelRes.StatusCode, string(onlineDelBytes))
+	}
+	if uninstallCount.Load() != 0 {
+		t.Fatalf("409 拦截时不应触发 OnUninstall，实际=%d", uninstallCount.Load())
+	}
+
+	// 2. 执行 POST /api/tunnels/{id}/uninstall-agent 并指定 uninstall_vnc=false（仅删除通道进程、保留 VNC）。
+	uninstRes := f.request(t, "POST", "/api/tunnels/"+created.Item.ID+"/uninstall-agent", map[string]any{
+		"uninstall_vnc": false,
+	}, nil)
+	if uninstRes.StatusCode != 200 {
+		raw, _ := io.ReadAll(uninstRes.Body)
+		uninstRes.Body.Close()
+		t.Fatalf("删除运行进程接口返回失败：%d %s", uninstRes.StatusCode, string(raw))
+	}
+	var uninstBody tunnelUninstallAgentResponse
+	if err := json.NewDecoder(uninstRes.Body).Decode(&uninstBody); err != nil {
+		t.Fatal(err)
+	}
+	uninstRes.Body.Close()
+	if !uninstBody.OK || !uninstBody.Offline || uninstBody.Method != "protocol" || uninstBody.Item.Online {
+		t.Fatalf("删除运行进程返回状态不符合预期：%+v", uninstBody)
+	}
+	if uninstBody.UninstallVNC {
+		t.Fatalf("指定 uninstall_vnc=false 时响应 UninstallVNC 应为 false：%+v", uninstBody)
+	}
+	if !uninstBody.Item.HasVNCPassword {
+		t.Fatalf("保留 VNC 时不应清空托管 VNC 密码记录：%+v", uninstBody.Item)
+	}
+
+	select {
+	case err := <-agentDone:
+		if err != nil {
+			t.Fatalf("RunTunnelAgent 自卸载退出应返回 nil，实际：%v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("执行删除运行进程后 RunTunnelAgent 未在预期时间内自动退出")
+	}
+	if uninstallCount.Load() != 1 {
+		t.Fatalf("期望 OnUninstallWithOptions 触发 1 次，实际=%d", uninstallCount.Load())
+	}
+	if gotUninstallVNC.Load() {
+		t.Fatal("期望客户端收到 UninstallVNC=false")
+	}
+
+	// 3. 已下线后再次调用 uninstall-agent 应返回 409 提示可直接删除通道记录。
+	if res := f.request(t, "POST", "/api/tunnels/"+created.Item.ID+"/uninstall-agent", map[string]any{}, nil); res.StatusCode != 409 {
+		t.Fatalf("离线通道调用 uninstall-agent 期望 409，实际 %d", res.StatusCode)
+	}
+
+	// 4. 客户端确认未连上后，DELETE 整条通道记录成功返回 200。
+	if res := f.request(t, "DELETE", "/api/tunnels/"+created.Item.ID, nil, nil); res.StatusCode != 200 {
+		t.Fatalf("客户端下线后删除整条通道记录期望 200，实际 %d", res.StatusCode)
+	}
+}
+
+func TestUninstallLegacyWindowsTunnelAgentSSHFallback(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	createRes := f.request(t, "POST", "/api/tunnels", map[string]any{
+		"name":    "旧版 Win 通道兼容删进程",
+		"os_type": "windows",
+	}, nil)
+	if createRes.StatusCode != 200 {
+		t.Fatalf("创建通道失败：%d", createRes.StatusCode)
+	}
+	var created struct {
+		Item  Tunnel `json:"item"`
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(createRes.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	createRes.Body.Close()
+
+	if err := f.store.SetTunnelVNCPassword(context.Background(), created.Item.ID, "VncDrop1"); err != nil {
+		t.Fatalf("预设托管 VNC 密码失败：%v", err)
+	}
+
+	cmdLogFile := filepath.Join(t.TempDir(), "legacy-exec.txt")
+	execSignal := make(chan struct{}, 1)
+	fakeShell := filepath.Join(t.TempDir(), "capture-shell.sh")
+	shellBody := "#!/bin/sh\nprintf '%s' \"$2\" > " + cmdLogFile + "\necho scheduled\n"
+	if err := os.WriteFile(fakeShell, []byte(shellBody), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	signer, err := generateEphemeralTunnelSigner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshRuntime, err := newAgentSSHRuntime(TunnelAgentConfig{
+		Token:     created.Token,
+		EnableSSH: true,
+		SSHShell:  fakeShell,
+	}, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	wsURL, err := normalizeTunnelWebSocketURL(f.http.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+created.Token)
+	headers.Set("X-Tunnel-Client-ID", "legacy-win-client-01")
+	headers.Set("X-Tunnel-OS", "windows")
+	headers.Set("X-Tunnel-Arch", "amd64")
+
+	ws, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: headers})
+	if err != nil {
+		t.Fatalf("模拟旧版客户端连接失败：%v", err)
+	}
+	defer ws.CloseNow()
+
+	rawConn := websocket.NetConn(ctx, ws, websocket.MessageBinary)
+	srvCfg := &ssh.ServerConfig{NoClientAuth: true}
+	srvCfg.AddHostKey(signer)
+	sshConn, chans, reqs, err := ssh.NewServerConn(rawConn, srvCfg)
+	if err != nil {
+		t.Fatalf("模拟旧版客户端握手失败：%v", err)
+	}
+	defer sshConn.Close()
+
+	// 模拟旧版 ssh-ai-agent.exe：仅认识 keepalive，对 uninstall-v3@ssh-gateway 返回 false。
+	go func() {
+		for req := range reqs {
+			if req.Type == tunnelKeepaliveRequest {
+				if req.WantReply {
+					_ = req.Reply(true, nil)
+				}
+				continue
+			}
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}()
+	go func() {
+		for incoming := range chans {
+			if incoming.ChannelType() != "direct-tcpip" {
+				_ = incoming.Reject(ssh.Prohibited, "unsupported")
+				continue
+			}
+			ch, chReqs, acceptErr := incoming.Accept()
+			if acceptErr != nil {
+				continue
+			}
+			go ssh.DiscardRequests(chReqs)
+			go func(c ssh.Channel) {
+				serveAgentSSHChannel(ctx, c, "gateway", sshRuntime)
+				select {
+				case execSignal <- struct{}{}:
+				default:
+				}
+			}(ch)
+		}
+	}()
+	// 模拟批处理脚本在 250ms 后结束旧版 ssh-ai-agent.exe 进程断开隧道连接。
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-execSignal:
+			time.Sleep(250 * time.Millisecond)
+			_ = sshConn.Close()
+			_ = ws.CloseNow()
+		}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if f.store.tunnelHub().get(created.Item.ID) != nil {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if f.store.tunnelHub().get(created.Item.ID) == nil {
+		t.Fatal("模拟旧版通道未上线")
+	}
+
+	// 在线时直接删除记录应被 409 拦截。
+	if res := f.request(t, "DELETE", "/api/tunnels/"+created.Item.ID, nil, nil); res.StatusCode != 409 {
+		t.Fatalf("旧版客户端在线时直接删除通道期望 409，实际 %d", res.StatusCode)
+	}
+
+	// 调用「删除运行进程」接口（默认同时卸载 VNC）：通过 SFTP 投递批处理并在客户端断开后返回 offline=true 且清空托管 VNC 密码。
+	uninstRes := f.request(t, "POST", "/api/tunnels/"+created.Item.ID+"/uninstall-agent", map[string]any{}, nil)
+	if uninstRes.StatusCode != 200 {
+		raw, _ := io.ReadAll(uninstRes.Body)
+		uninstRes.Body.Close()
+		t.Fatalf("旧版客户端删除运行进程失败：%d %s", uninstRes.StatusCode, string(raw))
+	}
+	var uninstBody tunnelUninstallAgentResponse
+	if err := json.NewDecoder(uninstRes.Body).Decode(&uninstBody); err != nil {
+		t.Fatal(err)
+	}
+	uninstRes.Body.Close()
+	if !uninstBody.OK || !uninstBody.Offline || uninstBody.Method != "ssh_batch" || !uninstBody.UninstallVNC {
+		t.Fatalf("旧版客户端删除运行进程响应异常：%+v", uninstBody)
+	}
+	if uninstBody.Item.HasVNCPassword {
+		t.Fatalf("同时卸载 VNC 时应清空托管 VNC 密码记录：%+v", uninstBody.Item)
+	}
+
+	loggedBytes, err := os.ReadFile(cmdLogFile)
+	if err != nil {
+		t.Fatalf("未捕获到内置 SSH 投递的卸载命令：%v", err)
+	}
+	loggedCmd := string(loggedBytes)
+	if len(loggedCmd) >= 2000 {
+		t.Fatalf("远程卸载启动命令过长（len=%d），可能触发 Windows cmd.exe 长度限制", len(loggedCmd))
+	}
+	const fallbackMarker = ` || start "" /min cmd.exe /d /c "`
+	markerIdx := strings.Index(loggedCmd, fallbackMarker)
+	if markerIdx < 0 || !strings.HasSuffix(loggedCmd, `"`) {
+		t.Fatalf("未检测到 SFTP 批处理启动回退片段：%q", loggedCmd)
+	}
+	uploadedBatchPath := loggedCmd[markerIdx+len(fallbackMarker) : len(loggedCmd)-1]
+	t.Cleanup(func() { _ = os.Remove(uploadedBatchPath) })
+
+	encodedPart := strings.TrimPrefix(loggedCmd[:markerIdx], "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand ")
+	launcherPS := decodePowerShellUTF16LEForTest(t, encodedPart)
+	if !strings.Contains(launcherPS, "Win32_Process") || !strings.Contains(launcherPS, "Start-Process -FilePath 'cmd.exe'") {
+		t.Fatalf("脱钩启动器脚本内容异常：%q", launcherPS)
+	}
+
+	batchBytes, err := os.ReadFile(uploadedBatchPath)
+	if err != nil {
+		t.Fatalf("未读取到通过 SFTP 上传的 .cmd 卸载脚本（%s）：%v", uploadedBatchPath, err)
+	}
+	batchText := string(batchBytes)
+	for _, want := range []string{
+		`sc.exe failure "%%~S" reset= 0 actions= ""`,
+		`taskkill.exe /F /IM ssh-ai-agent.exe`,
+		`tvnserver`,
+		`PATHS_FILE`,
+		`del /f /q "%~f0"`,
+	} {
+		if !strings.Contains(batchText, want) {
+			t.Fatalf("SFTP 上传的 .cmd 清理脚本缺少 %q", want)
+		}
+	}
+	_ = os.Remove(uploadedBatchPath)
+
+	// 客户端进程下线未连上后，现在允许删除整条通道记录。
+	if res := f.request(t, "DELETE", "/api/tunnels/"+created.Item.ID, nil, nil); res.StatusCode != 200 {
+		t.Fatalf("旧版客户端下线后删除整条记录失败：%d", res.StatusCode)
 	}
 }

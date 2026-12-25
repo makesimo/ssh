@@ -18,12 +18,12 @@ export function isMobilePhone(): boolean {
   }
 }
 
-export function applyMobileViewportMode(mobileDevice: boolean, mobileAIMode: boolean): void {
+export function applyMobileViewportMode(mobileDevice: boolean, mobileShell: boolean): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement
   root.classList.toggle('mobile-device', mobileDevice)
-  root.classList.toggle('mobile-ai-mode', mobileDevice && mobileAIMode)
-  root.classList.toggle('mobile-desktop-mode', mobileDevice && !mobileAIMode)
+  root.classList.toggle('mobile-shell', mobileDevice && mobileShell)
+  root.classList.toggle('mobile-desktop-mode', mobileDevice && !mobileShell)
 
   if (!mobileDevice) return
   let meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
@@ -32,7 +32,7 @@ export function applyMobileViewportMode(mobileDevice: boolean, mobileAIMode: boo
     meta.name = 'viewport'
     document.head.appendChild(meta)
   }
-  const desired = mobileAIMode ? MOBILE_VIEWPORT : DESKTOP_VIEWPORT
+  const desired = mobileShell ? MOBILE_VIEWPORT : DESKTOP_VIEWPORT
   if (meta.getAttribute('content') !== desired) {
     meta.setAttribute('content', desired)
   }

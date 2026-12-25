@@ -42,73 +42,71 @@ test('Editor opens on file double-click (not single-click), remembers height, su
   const machine = page.getByRole('main', { name: '终端机器页面' })
   await expect(machine).toBeVisible()
 
-  // 1. Default layout: left tree collapsed, right AI drawer open at ~50%, editor collapsed, Notes in preview mode by default.
+  // 1. Default layout: left tree collapsed, right AI drawer open at ~50%, unified full-height center pane opens on Dashboard preview with no terminal auto-opened.
   await expect(machine.locator('.machine-grid')).toHaveClass(/hide-tree/)
   await expect(machine.locator('.machine-ai-panel')).toBeVisible()
   const rightHandle = machine.locator('.right-width-handle')
   const viewportWidth = page.viewportSize()!.width
   expect(Number(await rightHandle.getAttribute('aria-valuenow'))).toBeCloseTo(viewportWidth / 2, -1)
 
-  const divider = machine.getByRole('separator', { name: '调整编辑器与终端高度' })
-  await expect(divider).toHaveAttribute('aria-valuenow', '0')
-  await expect(machine.locator('.machine-grid')).toHaveClass(/editor-collapsed/)
-  await expect(machine.locator('footer.editor-status')).toHaveCount(0)
-  await expect(machine.locator('.editor-tabbar .editor-status')).toContainText('已保存')
-  await expect(machine.locator('.preview-mode-btn')).toHaveAttribute('aria-pressed', 'true')
+  await expect(machine.locator('.machine-divider')).toHaveCount(0)
+  await expect(machine.locator('.terminal-tab')).toHaveCount(0)
+  await expect(machine.locator('.editor-status')).toHaveCount(0)
+  await expect(machine.locator('.preview-mode-btn')).toHaveCount(0)
+  await expect(machine.locator('.editor-actions')).toHaveCount(0)
+  const dashboardTab = machine.locator('.file-tabs .file-tab.is-dashboard')
+  await expect(dashboardTab.locator('svg.tab-icon')).toBeVisible()
+  await expect(dashboardTab.locator('.tab-dirty-dot')).toHaveCount(0)
 
-  // 2. Open the left file tree: single-click only selects the file without opening/previewing; double-click opens the editor.
+  // Right-clicking Dashboard exposes Refresh and Source/File preview mode toggle in context menu.
+  await dashboardTab.click({ button: 'right' })
+  const tabMenu = page.getByRole('menu', { name: '标签操作菜单', exact: true })
+  await expect(tabMenu).toBeVisible()
+  await expect(tabMenu.getByRole('menuitem', { name: '刷新', exact: true })).toBeVisible()
+  await tabMenu.getByRole('menuitem', { name: '刷新', exact: true }).click()
+  await expect(tabMenu).toBeHidden()
+  await dashboardTab.click({ button: 'right' })
+  await tabMenu.getByRole('menuitem', { name: '源码', exact: true }).click()
+  await expect(machine.locator('.monaco-editor textarea').first()).toBeVisible()
+  await dashboardTab.click({ button: 'right' })
+  await tabMenu.getByRole('menuitem', { name: '文件预览', exact: true }).click()
+  await expect(machine.locator('.machine-dashboard-stage')).toBeVisible()
+
+  // 2. Open the left file tree and connect a terminal on demand so SFTP file browsing works; single-click selects without opening, double-click opens in unified tab bar.
   await machine.locator('button.sidebar-toggle').first().click()
   await expect(machine.locator('.machine-grid')).not.toHaveClass(/hide-tree/)
+  await machine.locator('.tree-connect-btn').click()
+  await expect(machine.locator('.terminal-tab.active i.online')).toBeVisible()
+
   const tree = machine.getByRole('tree', { name: '远程文件树' })
   await tree.locator('.tree-row[title="/srv/readme.md"]').click()
   await expect(tree.locator('.tree-row.selected')).toHaveAttribute('title', '/srv/readme.md')
-  await expect(machine.locator('.machine-grid')).toHaveClass(/editor-collapsed/)
   await expect(machine.locator('.file-tabs .file-tab')).toHaveCount(1)
+  await expect(machine.locator('.terminal-tab.active')).toHaveCount(1)
 
   await tree.locator('.tree-row[title="/srv/readme.md"]').dblclick()
-  await expect(machine.locator('.machine-grid')).not.toHaveClass(/editor-collapsed/)
-  expect(Number(await divider.getAttribute('aria-valuenow'))).toBeGreaterThan(20)
+  await expect(machine.locator('.file-tabs .file-tab')).toHaveCount(2)
+  await expect(machine.locator('.md-preview h1')).toHaveText('Hello Security')
 
-  // Adjust height to ~38%, collapse to 0, then click another file and confirm it restores to ~38%.
-  const gridRect = (await machine.locator('.machine-grid').boundingBox())!
-  const handleBox = (await divider.boundingBox())!
-  await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(handleBox.x + handleBox.width / 2, gridRect.y + gridRect.height * 0.38)
-  await page.mouse.up()
-  const remembered = Number(await divider.getAttribute('aria-valuenow'))
-  expect(remembered).toBeCloseTo(38, 0)
-
-  // Collapse back to 0 by dragging to top.
-  const handleAfter = (await divider.boundingBox())!
-  await page.mouse.move(handleAfter.x + handleAfter.width / 2, handleAfter.y + handleAfter.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(handleAfter.x + handleAfter.width / 2, gridRect.y + 4)
-  await page.mouse.up()
-  await expect(divider).toHaveAttribute('aria-valuenow', '0')
-
-  // Double-clicking config.json restores the remembered height (~38%).
+  // 3. Built-in previews for JSON, Markdown, CSV, and sandboxed HTML open in preview mode by default, with VS Code-style unsaved dot and right-click Source/Preview toggle.
   await tree.locator('.tree-row[title="/srv/config.json"]').dblclick()
-  expect(Number(await divider.getAttribute('aria-valuenow'))).toBeCloseTo(remembered, 0)
-
-  // Shrink editor to a shallow non-zero height (~10%), then open another file from the left tree -> expands to at least minimum height (>= 25%).
-  const shallowHandle = (await divider.boundingBox())!
-  await page.mouse.move(shallowHandle.x + shallowHandle.width / 2, shallowHandle.y + shallowHandle.height / 2)
-  await page.mouse.down()
-  await page.mouse.move(shallowHandle.x + shallowHandle.width / 2, gridRect.y + gridRect.height * 0.1)
-  await page.mouse.up()
-  expect(Number(await divider.getAttribute('aria-valuenow'))).toBeLessThan(20)
-  await tree.locator('.tree-row[title="/srv/config.json"]').dblclick()
-  expect(Number(await divider.getAttribute('aria-valuenow'))).toBeGreaterThanOrEqual(25)
-
-  // 3. Built-in previews for JSON, Markdown, CSV, and sandboxed HTML open in preview mode by default.
-  const previewBtn = machine.locator('.preview-mode-btn')
-  await expect(previewBtn).toBeVisible()
+  const configTab = machine.locator('.file-tabs .file-tab').filter({ hasText: 'config.json' })
+  await expect(configTab.locator('svg.tab-icon')).toBeVisible()
+  await expect(configTab.locator('.tab-dirty-dot')).toHaveCount(0)
   await expect(machine.locator('.json-preview')).toContainText('"service": "gateway"')
-  // Toggle back to source and re-enter preview to verify mode switching still works.
-  await previewBtn.click()
+  // Toggle back to source via tab right-click menu and verify dirty dot appears ONLY when modified.
+  await configTab.click({ button: 'right' })
+  await tabMenu.getByRole('menuitem', { name: '源码', exact: true }).click()
   await expect(machine.locator('.json-preview')).toHaveCount(0)
-  await previewBtn.click()
+  const monacoInput = machine.locator('.monaco-editor textarea').first()
+  await expect(monacoInput).toBeVisible()
+  await monacoInput.focus()
+  await page.keyboard.type(' ')
+  await expect(configTab.locator('.tab-dirty-dot.is-dirty')).toBeVisible()
+  await page.keyboard.press('Backspace')
+  await expect(configTab.locator('.tab-dirty-dot')).toHaveCount(0)
+  await configTab.click({ button: 'right' })
+  await tabMenu.getByRole('menuitem', { name: '文件预览', exact: true }).click()
   await expect(machine.locator('.json-preview')).toContainText('"service": "gateway"')
 
   await tree.locator('.tree-row[title="/srv/metrics.csv"]').dblclick()
@@ -131,7 +129,6 @@ test('Editor opens on file double-click (not single-click), remembers height, su
 
   // Copy path from tab menu.
   await tabs.locator('.file-tab').filter({ hasText: 'config.json' }).click({ button: 'right' })
-  const tabMenu = page.getByRole('menu', { name: '标签操作菜单', exact: true })
   await expect(tabMenu).toBeVisible()
   const copyItem = tabMenu.getByRole('menuitem', { name: /复制路径/ })
   await expect(copyItem).toContainText('/srv/config.json')
@@ -147,20 +144,20 @@ test('Editor opens on file double-click (not single-click), remembers height, su
   await expect(machine.locator('.machine-grid')).not.toHaveClass(/hide-tree/)
   await expect(tree.locator('.tree-row.selected')).toHaveAttribute('title', '/srv/config.json')
 
-  // Close other tabs keeps active tab AND Notes.
+  // Close other tabs keeps active tab AND Dashboard.
   await tabs.locator('.file-tab').filter({ hasText: 'config.json' }).click({ button: 'right' })
   await expect(tabMenu).toBeVisible()
-  await tabMenu.getByRole('menuitem', { name: '关闭其他标签（保留笔记）', exact: true }).click()
+  await tabMenu.getByRole('menuitem', { name: '关闭其他标签（保留看板）', exact: true }).click()
 
   await expect(tabs.locator('.file-tab')).toHaveCount(2)
-  await expect(tabs.locator('.file-tab').filter({ hasText: '笔记' })).toHaveCount(1)
+  await expect(tabs.locator('.file-tab').filter({ hasText: '看板' })).toHaveCount(1)
   await expect(tabs.locator('.file-tab').filter({ hasText: 'config.json' })).toHaveCount(1)
 
-  // Right-click Notes -> Close all files (keeps Notes).
-  await tabs.locator('.file-tab').filter({ hasText: '笔记' }).click({ button: 'right' })
-  await tabMenu.getByRole('menuitem', { name: '关闭全部文件（保留笔记）', exact: true }).click()
+  // Right-click Dashboard -> Close all files (keeps Dashboard).
+  await tabs.locator('.file-tab').filter({ hasText: '看板' }).click({ button: 'right' })
+  await tabMenu.getByRole('menuitem', { name: '关闭全部文件（保留看板）', exact: true }).click()
   await expect(tabs.locator('.file-tab')).toHaveCount(1)
-  await expect(tabs.locator('.file-tab').filter({ hasText: '笔记' })).toHaveCount(1)
+  await expect(tabs.locator('.file-tab').filter({ hasText: '看板' })).toHaveCount(1)
 })
 
 test('Left file tree collapsed state persists per machine across reload', async ({ page }) => {

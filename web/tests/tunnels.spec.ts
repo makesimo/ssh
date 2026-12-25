@@ -119,7 +119,7 @@ for (const lang of ['zh-CN', 'en'] as const) {
         stdio: 'ignore',
       })
 
-      await expect(installDialog.locator('.tunnel-live-banner')).toContainText(lang === 'en' ? 'Online' : '在线', { timeout: 12000 })
+      await expect(installDialog.locator('.tunnel-status-pill')).toHaveText(lang === 'en' ? 'Online' : '在线', { timeout: 12000 })
       await installDialog.locator('.dialog-footer').getByRole('button', { name: lang === 'en' ? 'Close' : '关闭', exact: true }).click()
       await expect(installDialog).not.toBeVisible()
 
@@ -228,6 +228,157 @@ for (const lang of ['zh-CN', 'en'] as const) {
       }
       if (tunnelID) {
         await page.request.delete(`/api/tunnels/${encodeURIComponent(tunnelID)}`, { data: {} })
+      }
+    }
+  })
+
+  test(`removing running ssh-ai-agent process is required before deleting an online Windows tunnel record (${lang})`, async ({ page, baseURL }) => {
+    const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+    const unique = randomUUID().slice(0, 8)
+    const winTunnelName = `Win Tunnel ${unique}`
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
+    await page.goto(`/?lang=${lang}`)
+
+    let tunnelID = ''
+    let agentProc: ChildProcess | null = null
+
+    try {
+      await page.getByRole('button', { name: lang === 'en' ? 'Tunnel / Win' : '穿透/Win通道' }).click()
+      await page.locator('[data-open-create-tunnel]').click()
+      const createDialog = page.locator('.tunnel-create-dialog')
+      await expect(createDialog).toBeVisible()
+      await createDialog.locator('[data-create-tunnel-os]').selectOption('windows')
+      await createDialog.getByLabel(lang === 'en' ? 'Tunnel name' : '通道名称', { exact: true }).fill(winTunnelName)
+
+      const createResPromise = page.waitForResponse(res => res.request().method() === 'POST' && res.url().endsWith('/api/tunnels'))
+      await createDialog.getByRole('button', { name: lang === 'en' ? 'Create tunnel' : '创建通道并获取命令', exact: true }).click()
+      const createBody = await (await createResPromise).json()
+      tunnelID = createBody.item.id
+      const token: string = createBody.token
+
+      const installDialog = page.locator('.tunnel-install-dialog')
+      await expect(installDialog).toBeVisible()
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableVNC')
+      await installDialog.locator('[data-win-install-vnc] input[type="checkbox"]').uncheck()
+      await expect(installDialog.locator('.tunnel-command-code').first()).not.toContainText('-EnableVNC')
+      await installDialog.locator('[data-win-install-vnc] input[type="checkbox"]').check()
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableVNC')
+
+      await installDialog.locator('details.tunnel-advanced-commands > summary').click()
+      await expect(installDialog.locator('[data-uninstall-command-code]')).toContainText('taskkill.exe /F /IM ssh-ai-agent.exe')
+      await expect(installDialog.locator('[data-uninstall-command-code]')).toContainText('-Uninstall -UninstallVNC')
+      await installDialog.locator('[data-win-uninstall-vnc] input[type="checkbox"]').uncheck()
+      await expect(installDialog.locator('[data-uninstall-command-code]')).toContainText('-Uninstall -KeepVNC')
+      await expect(installDialog.locator('[data-uninstall-command-code]')).not.toContainText('tvnserver')
+
+      // Switch Windows command shell to CMD and verify install, service guide, and uninstall commands switch to pure CMD syntax and respect VNC toggles.
+      await installDialog.locator('[data-win-install-shell="cmd"]').click()
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('curl.exe -fsSL')
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('-EnableVNC')
+      await expect(installDialog.locator('.tunnel-service-guide')).toContainText('sc.exe query ssh-ai-agent')
+      await expect(installDialog.locator('[data-uninstall-command-code]')).toContainText('rmdir /s /q "%ProgramData%\\SSHGatewayTunnel"')
+      await expect(installDialog.locator('[data-uninstall-command-code]')).not.toContainText('tvnserver')
+      await expect(installDialog.locator('[data-uninstall-command-code]')).not.toContainText('$env:ProgramData')
+      await installDialog.locator('[data-win-uninstall-vnc] input[type="checkbox"]').check()
+      await expect(installDialog.locator('[data-uninstall-command-code]')).toContainText('tvnserver')
+      await installDialog.locator('[data-win-uninstall-shell="powershell"]').click()
+      await expect(installDialog.locator('.tunnel-command-code').first()).toContainText('irm -Headers')
+      await expect(installDialog.locator('[data-uninstall-command-code]')).toContainText('-Uninstall -UninstallVNC')
+
+      agentProc = spawn(agentBin, ['-server', baseURL || 'http://127.0.0.1:18080'], {
+        env: { ...process.env, SSH_GATEWAY_TUNNEL_TOKEN: token },
+        stdio: 'ignore',
+      })
+      const exitPromise = new Promise<number | null>((resolveExit, rejectExit) => {
+        agentProc!.once('exit', code => resolveExit(code))
+        setTimeout(() => rejectExit(new Error('ssh-ai-agent did not exit after uninstall-agent command')), 12000)
+      })
+
+      await expect(installDialog.locator('.tunnel-status-pill')).toHaveText(lang === 'en' ? 'Online' : '在线', { timeout: 12000 })
+      await installDialog.locator('.dialog-footer').getByRole('button', { name: lang === 'en' ? 'Close' : '关闭', exact: true }).click()
+      await expect(installDialog).not.toBeVisible()
+
+      // Backend rejects direct record deletion while client is still online.
+      const blockedDeleteRes = await page.request.delete(`/api/tunnels/${encodeURIComponent(tunnelID)}`, { data: {} })
+      expect(blockedDeleteRes.status()).toBe(409)
+
+      const tunnelRow = page.locator('.tunnel-workspace tbody tr').filter({ hasText: winTunnelName })
+      await expect(tunnelRow).toContainText(lang === 'en' ? 'Online' : '在线')
+      // Agent started without VNC installed: VNC button must not appear in the tunnel list row.
+      await expect(tunnelRow.locator('[data-open-tunnel-vnc]')).toHaveCount(0)
+      await tunnelRow.locator('[data-open-tunnel-manage]').click()
+
+      const manageDialog = page.locator('[data-tunnel-manage-dialog]')
+      await expect(manageDialog).toBeVisible()
+
+      // Verify PowerShell / CMD toggle and VNC install/uninstall toggles inside Quick Manage Dialog.
+      await manageDialog.locator('[data-tqm-toggle-commands]').click()
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).toContainText('irm -Headers')
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).toContainText('-EnableVNC')
+      await manageDialog.locator('[data-tqm-cmd-install-vnc] input[type="checkbox"]').uncheck()
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).not.toContainText('-EnableVNC')
+      await manageDialog.locator('[data-tqm-shell="cmd"]').click()
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).toContainText('curl.exe -fsSL')
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).not.toContainText('-EnableVNC')
+      await manageDialog.locator('[data-tqm-cmd-install-vnc] input[type="checkbox"]').check()
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).toContainText('-EnableVNC')
+
+      await manageDialog.locator('[data-tqm-cmd-tab="uninstall"]').click()
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).toContainText('rmdir /s /q "%ProgramData%\\SSHGatewayTunnel"')
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).toContainText('tvnserver')
+      await manageDialog.locator('[data-tqm-cmd-uninstall-vnc] input[type="checkbox"]').uncheck()
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).not.toContainText('tvnserver')
+      await manageDialog.locator('[data-tqm-shell="powershell"]').click()
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).toContainText('-Uninstall -KeepVNC')
+      await manageDialog.locator('[data-tqm-cmd-uninstall-vnc] input[type="checkbox"]').check()
+      await expect(manageDialog.locator('[data-tqm-cmd-code]')).toContainText('-Uninstall -UninstallVNC')
+
+      // Record delete button is disabled while client is online; "Remove running process" button is enabled.
+      await expect(manageDialog.locator('[data-tqm-delete]')).toBeDisabled()
+      await expect(manageDialog.locator('[data-tqm-delete-online-hint]')).toBeVisible()
+      await expect(manageDialog.locator('[data-tqm-uninstall-agent]')).toBeEnabled()
+
+      // Step 1: Click "Remove running process", uncheck "Also uninstall TightVNC", and confirm.
+      await manageDialog.locator('[data-tqm-uninstall-agent]').click()
+      const confirmUninstall = page.getByRole('dialog', { name: lang === 'en' ? 'Confirm action' : '确认操作' })
+      await expect(confirmUninstall).toContainText('ssh-ai-agent')
+      const vncCheck = confirmUninstall.locator('[data-confirm-checkbox] input[type="checkbox"]')
+      await expect(vncCheck).toBeChecked()
+      await vncCheck.uncheck()
+      const uninstallReqPromise = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith(`/api/tunnels/${encodeURIComponent(tunnelID)}/uninstall-agent`))
+      await confirmUninstall.getByRole('button', { name: lang === 'en' ? 'Confirm' : '确认', exact: true }).click()
+      const uninstallReq = await uninstallReqPromise
+      expect(uninstallReq.postDataJSON()).toEqual({ uninstall_vnc: false })
+
+      const exitCode = await exitPromise
+      expect(exitCode).toBe(0)
+      agentProc = null
+
+      // Step 2: Once client disconnects and stays offline, record delete button unlocks automatically.
+      await expect(manageDialog.locator('.tqm-status-pill')).toContainText(lang === 'en' ? 'Offline' : '离线', { timeout: 12000 })
+      await expect(manageDialog.locator('[data-tqm-uninstall-agent]')).toHaveCount(0)
+      await expect(manageDialog.locator('[data-tqm-delete-online-hint]')).toHaveCount(0)
+      await expect(manageDialog.locator('[data-tqm-delete]')).toBeEnabled()
+
+      // Step 3: Delete the entire tunnel record now that the client is offline.
+      await manageDialog.locator('[data-tqm-delete]').click()
+      const confirmDelete = page.getByRole('dialog', { name: lang === 'en' ? 'Confirm action' : '确认操作' })
+      await confirmDelete.getByRole('button', { name: lang === 'en' ? 'Confirm' : '确认', exact: true }).click()
+
+      tunnelID = ''
+      await expect(manageDialog).not.toBeVisible()
+      await expect(tunnelRow).toHaveCount(0)
+      expect(errors).toEqual([])
+    } finally {
+      if (agentProc && agentProc.exitCode === null) {
+        try { agentProc.kill('SIGKILL') } catch {}
+      }
+      if (tunnelID) {
+        await page.request.delete(`/api/tunnels/${encodeURIComponent(tunnelID)}`, { data: {} }).catch(() => {})
       }
     }
   })

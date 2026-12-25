@@ -38,6 +38,8 @@ const (
 	maxAgentConcurrentStreams = 128
 )
 
+var errTunnelAgentUninstalled = errors.New("tunnel agent uninstalled")
+
 var defaultTunnelLANPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("127.0.0.0/8"),
 	netip.MustParsePrefix("10.0.0.0/8"),
@@ -50,32 +52,38 @@ var defaultTunnelLANPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fe80::/10"),
 }
 
+type TunnelAgentUninstallOptions struct {
+	UninstallVNC bool `json:"uninstall_vnc"`
+}
+
 type TunnelAgentConfig struct {
-	ServerURL          string
-	Token              string
-	ClientID           string
-	Hostname           string
-	LocalIPs           []string
-	Version            string
-	AllowAll           bool
-	AllowCIDRs         []string
-	EnableSSH          bool
-	SSHUser            string
-	SSHPassword        string
-	SSHAuthorizedKeys  string
-	SSHHostKeyFile     string
-	SSHShell           string
-	EnableVNC          bool
-	VNCPort            int
-	VNCBinary          string
-	VNCArgs            []string
-	InsecureSkipVerify bool
-	DialTimeout        time.Duration
-	ReconnectMin       time.Duration
-	ReconnectMax       time.Duration
-	IdleTimeout        time.Duration
-	HTTPClient         *http.Client
-	OnState            func(connected bool, err error)
+	ServerURL              string
+	Token                  string
+	ClientID               string
+	Hostname               string
+	LocalIPs               []string
+	Version                string
+	AllowAll               bool
+	AllowCIDRs             []string
+	EnableSSH              bool
+	SSHUser                string
+	SSHPassword            string
+	SSHAuthorizedKeys      string
+	SSHHostKeyFile         string
+	SSHShell               string
+	EnableVNC              bool
+	VNCPort                int
+	VNCBinary              string
+	VNCArgs                []string
+	InsecureSkipVerify     bool
+	DialTimeout            time.Duration
+	ReconnectMin           time.Duration
+	ReconnectMax           time.Duration
+	IdleTimeout            time.Duration
+	HTTPClient             *http.Client
+	OnState                func(connected bool, err error)
+	OnUninstall            func()
+	OnUninstallWithOptions func(opts TunnelAgentUninstallOptions)
 }
 
 type directTCPIPPayload struct {
@@ -244,6 +252,13 @@ func RunTunnelAgent(ctx context.Context, cfg TunnelAgentConfig) error {
 		}
 		started := time.Now()
 		err := runTunnelAgentOnce(ctx, wsURL, cfg, signer, agentSSH, agentVNC, httpClient, extraPrefixes)
+		if errors.Is(err, errTunnelAgentUninstalled) {
+			if cfg.OnState != nil {
+				cfg.OnState(false, nil)
+			}
+			slog.Info("收到服务端卸载指令，反连通道程序已停止并退出")
+			return nil
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -347,6 +362,12 @@ func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig
 	if cfg.Version != "" {
 		headers.Set("X-Tunnel-Version", cfg.Version)
 	}
+	initialVNCInstalled := probeLocalVNCInstalled(cfg, agentVNC)
+	if initialVNCInstalled {
+		headers.Set("X-Tunnel-VNC", "1")
+	} else {
+		headers.Set("X-Tunnel-VNC", "0")
+	}
 	ws, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPClient: httpClient,
 		HTTPHeader: headers,
@@ -417,9 +438,23 @@ func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig
 		}()
 	}
 
+	var uninstalled atomic.Bool
 	var wg sync.WaitGroup
 	forwards := newAgentForwardManager(connCtx, sshConn)
 	defer forwards.Close()
+
+	var vncCacheMu sync.Mutex
+	cachedVNCInstalled := initialVNCInstalled
+	lastVNCCheck := time.Now()
+	currentVNCInstalled := func() bool {
+		vncCacheMu.Lock()
+		defer vncCacheMu.Unlock()
+		if time.Since(lastVNCCheck) >= 15*time.Second {
+			cachedVNCInstalled = probeLocalVNCInstalled(cfg, agentVNC)
+			lastVNCCheck = time.Now()
+		}
+		return cachedVNCInstalled
+	}
 
 	wg.Add(1)
 	go func() {
@@ -429,7 +464,8 @@ func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig
 			case tunnelKeepaliveRequest:
 				touchHeartbeat()
 				if req.WantReply {
-					_ = req.Reply(true, forwards.ReportsJSON())
+					vncNow := currentVNCInstalled()
+					_ = req.Reply(true, forwards.KeepaliveReplyJSON(vncNow))
 				}
 			case tunnelSyncForwardsRequest:
 				touchHeartbeat()
@@ -445,6 +481,26 @@ func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig
 				if req.WantReply {
 					_ = req.Reply(true, reply)
 				}
+			case tunnelUninstallRequest, tunnelUninstallV2Request, tunnelUninstallLegacyRequest:
+				touchHeartbeat()
+				uninstalled.Store(true)
+				opts := TunnelAgentUninstallOptions{UninstallVNC: true}
+				if len(req.Payload) > 0 {
+					_ = json.Unmarshal(req.Payload, &opts)
+				}
+				if req.WantReply {
+					_ = req.Reply(true, nil)
+				}
+				if cfg.OnUninstallWithOptions != nil {
+					cfg.OnUninstallWithOptions(opts)
+				}
+				if cfg.OnUninstall != nil {
+					cfg.OnUninstall()
+				}
+				time.Sleep(80 * time.Millisecond)
+				connCancel()
+				_ = sshConn.Close()
+				return
 			default:
 				if req.WantReply {
 					_ = req.Reply(false, nil)
@@ -482,6 +538,9 @@ func runTunnelAgentOnce(ctx context.Context, wsURL string, cfg TunnelAgentConfig
 	connCancel()
 	wg.Wait()
 
+	if uninstalled.Load() {
+		return errTunnelAgentUninstalled
+	}
 	idleMu.Lock()
 	if idleErr != nil {
 		waitErr = idleErr
@@ -785,6 +844,11 @@ func (m *agentForwardManager) reportsLocked() []tunnelForwardReport {
 	return out
 }
 
+type tunnelKeepaliveReply struct {
+	Forwards     []tunnelForwardReport `json:"forwards,omitempty"`
+	VNCInstalled *bool                 `json:"vnc_installed,omitempty"`
+}
+
 func (m *agentForwardManager) ReportsJSON() []byte {
 	m.mu.Lock()
 	reports := m.reportsLocked()
@@ -793,6 +857,18 @@ func (m *agentForwardManager) ReportsJSON() []byte {
 		return nil
 	}
 	raw, _ := json.Marshal(reports)
+	return raw
+}
+
+func (m *agentForwardManager) KeepaliveReplyJSON(vncInstalled bool) []byte {
+	m.mu.Lock()
+	reports := m.reportsLocked()
+	m.mu.Unlock()
+	v := vncInstalled
+	raw, _ := json.Marshal(tunnelKeepaliveReply{
+		Forwards:     reports,
+		VNCInstalled: &v,
+	})
 	return raw
 }
 

@@ -6,6 +6,14 @@ export interface TargetRelay { expires_at?: string | null; id: string; username:
 export interface RelayCredential { id: string; username: string; login_id: string; password: string }
 export interface PutResult { target?: Target; id: string; relay_user: string; relay_password: string; credentials?: RelayCredential[] }
 
+export interface TargetHardware {
+  os?: string
+  architecture?: string
+  logical_cpus?: number
+  memory_total?: number
+  disk_total?: number
+}
+
 export interface Target {
   relay_expires_at?: string | null
   logins?: TargetLogin[]
@@ -35,6 +43,8 @@ export interface Target {
   has_vnc_password?: boolean
   root_password_mode?: 'same_as_login' | 'custom'
   has_root_password?: boolean
+  has_note?: boolean
+  hardware?: TargetHardware
   revision: number
   seq?: number
 }

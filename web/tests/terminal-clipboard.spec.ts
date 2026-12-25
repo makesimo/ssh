@@ -113,3 +113,74 @@ for (const [lang, platform] of [['en', 'Linux x86_64'], ['zh-CN', 'Linux x86_64'
     expect(inputs.slice(beforeEditor)).toEqual([])
   })
 }
+
+for (const [lang, labels] of [
+  ['zh-CN', { button: '粘贴', dialog: '粘贴到终端', submit: '粘贴到终端', input: '待粘贴内容', httpHint: '非 HTTPS', fallbackHint: '未能直接读取剪贴板' }],
+  ['en', { button: 'Paste', dialog: 'Paste to terminal', submit: 'Paste to terminal', input: 'Text to paste', httpHint: 'requires HTTPS', fallbackHint: 'Unable to read the clipboard directly' }],
+] as const) {
+  test(`Terminal paste button uses readText when available and falls back to paste dialog (${lang})`, async ({ page, context }) => {
+    const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
+    const inputs: string[] = []
+    let terminalSocket!: WebSocketRoute
+    await page.routeWebSocket(/\/terminal(?:\?|$)/, socket => {
+      terminalSocket = socket
+      const server = socket.connectToServer()
+      socket.onMessage(message => {
+        const data = JSON.parse(message.toString())
+        if (data.type === 'input') inputs.push(data.data)
+        server.send(message)
+      })
+    })
+    await page.goto(`/?lang=${lang}&window=1&machine=${fixture.target.id}&connection=${lang === 'en' ? 'server:default' : 'default'}`)
+    await expect(page.locator('.terminal-tab.active i.online')).toBeVisible()
+
+    const pasteButton = page.locator('.terminal-tabs-actions').getByRole('button', { name: labels.button, exact: true })
+    await expect(pasteButton).toBeVisible()
+    await expect(pasteButton).toBeEnabled()
+
+    // 1. Secure context with clipboard.readText(): pastes directly into terminal.
+    await page.evaluate(() => navigator.clipboard.writeText('button-readtext-fixture'))
+    const beforeDirect = inputs.length
+    await pasteButton.click()
+    await expect.poll(() => inputs.slice(beforeDirect).join('')).toBe('button-readtext-fixture')
+
+    // 2. Secure context where clipboard.readText() rejects (e.g. iOS user dismissed Paste callout): opens fallback dialog.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          readText: () => Promise.reject(new DOMException('NotAllowedError')),
+        },
+      })
+    })
+    await pasteButton.click()
+    const dialog = page.getByRole('dialog', { name: labels.dialog })
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText(labels.fallbackHint)
+    const textarea = dialog.getByLabel(labels.input, { exact: true })
+    await expect(textarea).toBeFocused()
+    await textarea.fill('fallback-denied-fixture')
+    const beforeDenied = inputs.length
+    await dialog.getByRole('button', { name: labels.submit, exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect.poll(() => inputs.slice(beforeDenied).join('')).toBe('fallback-denied-fixture')
+
+    // 3. Non-HTTPS / missing clipboard API: opens fallback dialog with HTTP hint and preserves bracketed paste.
+    terminalSocket.send(Buffer.from('\x1b[?2004h\r\nmobilebracketready\r\n'))
+    await expect.poll(() => page.locator('.machine-terminal:visible .xterm-screen').innerText()).toContain('mobilebracketready')
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    })
+    await pasteButton.click()
+    await expect(dialog).toBeVisible()
+    await expect(dialog).toContainText(labels.httpHint)
+    await textarea.fill('mobile line 1\nmobile line 2')
+    const beforeHttp = inputs.length
+    await dialog.getByRole('button', { name: labels.submit, exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect.poll(() => inputs.slice(beforeHttp).join('')).toBe('\x1b[200~mobile line 1\rmobile line 2\x1b[201~')
+  })
+}

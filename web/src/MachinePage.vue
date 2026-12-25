@@ -19,17 +19,33 @@ import FileWorkspace from './FileWorkspace.vue'
 import MachineInfo from './MachineInfo.vue'
 import MachineAIPanel from './MachineAIPanel.vue'
 import ConnectionInfo from './ConnectionInfo.vue'
-import ConnectionDiagnostic from './ConnectionDiagnostic.vue'
-import { relayOptions, relayActive } from './relay-access'
-const diagnostic = ref<InstanceType<typeof ConnectionDiagnostic>>()
 import DecisionDialog from './DecisionDialog.vue'
 import { useDecision } from './decision'
 import './machine.css'
 import MappingWorkspace from './MappingWorkspace.vue'
 import TunnelQuickManageDialog from './TunnelQuickManageDialog.vue'
+import { canShowTargetVNC, isTunnelVNCAvailable, type TunnelOption } from './tunnels'
 const mappings = ref<InstanceType<typeof MappingWorkspace>>()
 const tunnelManage = ref<InstanceType<typeof TunnelQuickManageDialog>>()
-const props = defineProps<{ target: Target; jumpTargetName?: string; tunnelName?: string; tunnelOnline?: boolean; userKey: string; selection?: string; detached?: boolean; canManage?: boolean }>()
+const props = defineProps<{ target: Target; jumpTargetName?: string; tunnelName?: string; tunnelOnline?: boolean; tunnelOption?: TunnelOption; userKey: string; selection?: string; detached?: boolean; mobile?: boolean; canManage?: boolean }>()
+const isMobile = computed(() => Boolean(props.mobile))
+type MobilePane = 'terminal' | 'files' | 'editor' | 'right'
+const mobilePane = ref<MobilePane>('editor')
+const mobileInput = ref<HTMLTextAreaElement>()
+const mobileInputText = ref('')
+const mobilePasteHint = ref('')
+function selectMobilePane(pane: MobilePane) {
+  mobilePane.value = pane
+  if (pane === 'editor') {
+    centerMode.value = 'workspace'
+  } else if (pane === 'terminal') {
+    if (!sessions.value.length && props.target.enabled) {
+      addTerminal()
+    } else if (sessions.value.length) {
+      centerMode.value = 'terminal'
+    }
+  }
+}
 const connectionTarget = computed(() => {
  const selection = props.selection
  const relay = props.target.relays?.find(item => selection ? item.id === selection : item.enabled)
@@ -41,7 +57,7 @@ const selectedUser = computed(() => connectionTarget.value.user)
 watch([() => props.target.name, locale], ([name]) => { setPageTitle(machineWindowTitle(name)) }, { immediate: true })
 
 
-const emit = defineEmits<{ close: []; edit: [] }>()
+const emit = defineEmits<{ close: []; edit: []; tunnelUpdated: [] }>()
 const { decision, finish, ask } = useDecision()
 const { decision: connectionError, finish: dismissConnectionError, ask: showConnectionError } = useDecision()
 const failedSources = new Set<string>()
@@ -56,22 +72,24 @@ provide(connectionErrorsKey, {
 
 const files = ref<InstanceType<typeof FileWorkspace>>()
 const connectionInfo = ref<InstanceType<typeof ConnectionInfo>>()
-const mainMode = ref<'terminal' | 'vnc'>('terminal')
+const centerMode = ref<'workspace' | 'terminal' | 'vnc'>('workspace')
 const vncMounted = ref(false)
 const vncConnected = ref(false)
 const vncStatus = ref('')
+const effectiveVNCEnabled = computed(() => canShowTargetVNC(props.target, props.tunnelOption))
 function openDesktopMode() {
-  if (!props.target.vnc_enabled) return
+  if (!effectiveVNCEnabled.value) return
   vncMounted.value = true
-  mainMode.value = 'vnc'
+  centerMode.value = 'vnc'
+  if (isMobile.value) mobilePane.value = 'terminal'
 }
 const canOpenVNC = computed(() =>
-  Boolean(props.target.vnc_enabled || (props.target.os_type === 'windows' && props.target.tunnel_id && props.canManage)),
+  Boolean(effectiveVNCEnabled.value || (props.target.os_type === 'windows' && props.target.tunnel_id && props.canManage && isTunnelVNCAvailable(props.tunnelOption))),
 )
 async function popoutVNC() {
   if (!canOpenVNC.value) return
   try {
-    if (props.target.vnc_enabled) {
+    if (effectiveVNCEnabled.value) {
       await openTargetVNCWindow(props.target.id, props.selection || '')
     } else if (props.target.tunnel_id) {
       await openTunnelVNCWindow(props.target.tunnel_id)
@@ -84,8 +102,10 @@ async function popoutVNC() {
     })
   }
 }
-watch(() => props.target.vnc_enabled, (enabled) => {
-  if (!enabled && mainMode.value === 'vnc') mainMode.value = 'terminal'
+watch(effectiveVNCEnabled, (enabled) => {
+  if (!enabled && centerMode.value === 'vnc') {
+    centerMode.value = sessions.value.length ? 'terminal' : 'workspace'
+  }
 })
 const dirty = ref(0),
   transferring = ref(false),
@@ -249,63 +269,47 @@ function toggleInfoPanel() {
   setRightTab('info')
   setRightOpen(true)
 }
-const splitKey = 'ssh-gateway:editor-split'
-const splitCookie = 'ssh-gateway-editor-split'
-const expandedSplitKey = 'ssh-gateway:editor-expanded-split'
-const expandedSplitCookie = 'ssh-gateway-editor-expanded-split'
-const minOpenEditorSplit = 25
-const split = ref(0)
-const lastExpandedSplit = ref(45)
-try {
-  const savedExpanded = document.cookie.split('; ').find(value => value.startsWith(expandedSplitCookie + '='))?.slice(expandedSplitCookie.length + 1) || localStorage.getItem(expandedSplitKey)
-  if (savedExpanded) {
-    const val = Number(savedExpanded)
-    if (Number.isFinite(val) && val >= minOpenEditorSplit) lastExpandedSplit.value = Math.max(minOpenEditorSplit, Math.min(80, val))
-  }
-  const saved = document.cookie.split('; ').find(value => value.startsWith(splitCookie + '='))?.slice(splitCookie.length + 1) || localStorage.getItem(splitKey)
-  if (saved !== null && saved !== undefined && saved !== '') {
-    const value = Number(saved)
-    if (Number.isFinite(value)) {
-      split.value = Math.max(0, Math.min(80, value))
-      if (split.value >= minOpenEditorSplit) lastExpandedSplit.value = split.value
-    }
-  }
-} catch {}
-function setSplit(value: number, snapZero = false) {
-  if (!Number.isFinite(value)) return
-  let next = Math.max(0, Math.min(80, value))
-  if (snapZero && next < 6) next = 0
-  split.value = next
-  if (next >= minOpenEditorSplit) {
-    lastExpandedSplit.value = next
-    try { localStorage.setItem(expandedSplitKey, String(next)) } catch {}
-    try { document.cookie = `${expandedSplitCookie}=${next}; Path=/; Max-Age=31536000; SameSite=Strict` } catch {}
-  }
-  try { localStorage.setItem(splitKey, String(split.value)) } catch {}
-  // Cookies preserve the local layout when the desktop loopback port changes.
-  try { document.cookie = `${splitCookie}=${split.value}; Path=/; Max-Age=31536000; SameSite=Strict` } catch {}
-  window.dispatchEvent(new Event('resize'))
+function handleDashboardSend(prompt: string) {
+  if (!prompt.trim()) return
+  setRightTab('ai')
+  setRightOpen(true)
+  if (isMobile.value) mobilePane.value = 'right'
+  void nextTick(() => {
+    void aiPanel.value?.submitPrompt(prompt)
+  })
 }
 function openEditorPane() {
-  if (split.value < minOpenEditorSplit) {
-    setSplit(Math.max(minOpenEditorSplit, lastExpandedSplit.value || 45))
+  centerMode.value = 'workspace'
+  if (isMobile.value) {
+    mobilePane.value = 'editor'
   }
 }
-function toggleEditorPane() {
-  if (split.value < minOpenEditorSplit) setSplit(Math.max(minOpenEditorSplit, lastExpandedSplit.value || 45))
-  else setSplit(0)
-}
 function openTreePane() {
+  if (isMobile.value) {
+    mobilePane.value = 'files'
+    return
+  }
   if (!showTree.value) {
     setTreeOpen(true)
   }
 }
-const sessions = ref<
-    { id: string; name: string; status: string; connected: boolean; initialDirectory?: string; connection?: TerminalConnectionInfo }[]
-  >([]),
-  activeID = ref('')
+type TerminalSession = {
+  id: string
+  name: string
+  status: string
+  connected: boolean
+  initialDirectory?: string
+  connection?: TerminalConnectionInfo
+}
+const sessions = ref<TerminalSession[]>([]),
+  activeID = ref(''),
+  quickActionsOpen = ref(false)
 const terminalRefs = new Map<string, InstanceType<typeof TerminalPanel>>()
-const currentConnection = computed(() => sessions.value.find(s => s.id === activeID.value)?.connection)
+const pendingTerminalCommands = new Map<string, string>()
+const currentConnection = computed(() => {
+  const act = sessions.value.find(s => s.id === activeID.value)
+  return act?.connection || sessions.value.find(s => s.connected)?.connection
+})
 function setTerminalRef(id: string, instance: unknown) {
   if (instance)
     terminalRefs.set(id, instance as InstanceType<typeof TerminalPanel>)
@@ -315,9 +319,13 @@ let serial = 0
 const active = computed(() =>
   sessions.value.find((s) => s.id === activeID.value),
 )
-provide(machineConnectionKey, computed(() => active.value?.connected ? active.value.connection?.shared_id || '' : ''))
-function addTerminal(initialDirectory?: string) {
-  if (!props.target.enabled) return
+const connectedSession = computed(() =>
+  (active.value?.connected ? active.value : undefined) ||
+  sessions.value.find((s) => s.connected),
+)
+provide(machineConnectionKey, computed(() => connectedSession.value?.connection?.shared_id || ''))
+function addTerminal(initialDirectory?: string): string {
+  if (!props.target.enabled) return ''
   const id = randomID()
   sessions.value.push({
     id,
@@ -327,17 +335,182 @@ function addTerminal(initialDirectory?: string) {
     connected: false,
   })
   activeID.value = id
+  centerMode.value = 'terminal'
+  if (isMobile.value) mobilePane.value = 'terminal'
+  return id
+}
+function selectTerminalTab(id: string) {
+  activeID.value = id
+  centerMode.value = 'terminal'
+  if (isMobile.value) mobilePane.value = 'terminal'
+}
+function handleTerminalStatus(session: TerminalSession, status: string, connected: boolean) {
+  session.status = status
+  session.connected = connected
+  if (connected) {
+    const queued = pendingTerminalCommands.get(session.id)
+    if (queued) {
+      pendingTerminalCommands.delete(session.id)
+      void nextTick(() => {
+        terminalRefs.get(session.id)?.fillCommand(queued)
+      })
+    }
+  }
 }
 function directoryTerminal(path: string, newTerminal: boolean) {
-  if (newTerminal) addTerminal(path)
-  else if (active.value?.connected) terminalRefs.get(activeID.value)?.enterDirectory(path)
+  if (isMobile.value) mobilePane.value = 'terminal'
+  if (newTerminal || !sessions.value.length) {
+    addTerminal(path)
+    return
+  }
+  centerMode.value = 'terminal'
+  if (active.value?.connected) terminalRefs.get(activeID.value)?.enterDirectory(path)
+}
+function fillTerminalCommand(command: string) {
+  if (!sessions.value.length) {
+    const id = addTerminal()
+    if (id) pendingTerminalCommands.set(id, command)
+    return
+  }
+  centerMode.value = 'terminal'
+  if (isMobile.value) mobilePane.value = 'terminal'
+  const targetId = activeID.value || sessions.value[0]?.id || ''
+  activeID.value = targetId
+  const sess = sessions.value.find(s => s.id === targetId)
+  if (sess?.connected) {
+    void nextTick(() => {
+      terminalRefs.get(targetId)?.fillCommand(command)
+    })
+  } else if (targetId) {
+    pendingTerminalCommands.set(targetId, command)
+  }
 }
 function closeTerminal(id: string) {
   const index = sessions.value.findIndex((s) => s.id === id)
+  pendingTerminalCommands.delete(id)
   sessions.value = sessions.value.filter((s) => s.id !== id)
   if (activeID.value === id)
     activeID.value =
       sessions.value[Math.min(index, sessions.value.length - 1)]?.id || ''
+  if (!sessions.value.length && centerMode.value === 'terminal') {
+    centerMode.value = 'workspace'
+    if (isMobile.value && mobilePane.value === 'terminal') {
+      mobilePane.value = 'editor'
+    }
+  }
+}
+const termTabMenu = ref<{ id: string; x: number; y: number } | null>(null)
+function openTerminalTabMenu(event: MouseEvent, session: TerminalSession) {
+  const menuWidth = 176
+  const menuHeight = 118
+  const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8))
+  const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))
+  termTabMenu.value = { id: session.id, x, y }
+}
+function closeTerminalTabMenu() {
+  termTabMenu.value = null
+}
+function closeOtherTerminals(keepId: string) {
+  for (const s of sessions.value) {
+    if (s.id !== keepId) pendingTerminalCommands.delete(s.id)
+  }
+  sessions.value = sessions.value.filter((s) => s.id === keepId)
+  activeID.value = keepId
+  closeTerminalTabMenu()
+}
+function closeAllTerminals() {
+  pendingTerminalCommands.clear()
+  sessions.value = []
+  activeID.value = ''
+  if (centerMode.value === 'terminal') {
+    centerMode.value = 'workspace'
+    if (isMobile.value && mobilePane.value === 'terminal') {
+      mobilePane.value = 'editor'
+    }
+  }
+  closeTerminalTabMenu()
+}
+function handleGlobalTermMenuClose(event: KeyboardEvent) {
+  if (event.key === 'Escape' && termTabMenu.value) {
+    closeTerminalTabMenu()
+  }
+}
+const pasteDialog = ref<HTMLDialogElement>()
+const pasteInput = ref<HTMLTextAreaElement>()
+const pasteDraft = ref('')
+const pasteHintMode = ref<'http' | 'fallback'>('fallback')
+async function openPasteFallbackDialog(mode: 'http' | 'fallback') {
+  pasteHintMode.value = mode
+  pasteDraft.value = ''
+  await nextTick()
+  if (pasteDialog.value && !pasteDialog.value.open) pasteDialog.value.showModal()
+  pasteInput.value?.focus()
+}
+function closePasteDialog() {
+  pasteDraft.value = ''
+  if (pasteDialog.value?.open) pasteDialog.value.close()
+  terminalRefs.get(activeID.value)?.focus()
+}
+function submitPasteDialog() {
+  const text = pasteDraft.value
+  if (!text || !active.value?.connected) return
+  pasteDraft.value = ''
+  if (pasteDialog.value?.open) pasteDialog.value.close()
+  terminalRefs.get(activeID.value)?.pasteText(text)
+}
+function sendMobileKey(seq: string) {
+  if (!active.value?.connected) return
+  terminalRefs.get(activeID.value)?.sendCommand(seq)
+}
+function sendMobileInput(withEnter = false) {
+  if (!active.value?.connected) return
+  const text = mobileInputText.value
+  if (text) {
+    mobileInputText.value = ''
+    mobilePasteHint.value = ''
+    terminalRefs.get(activeID.value)?.pasteText(text)
+    if (withEnter) terminalRefs.get(activeID.value)?.sendCommand('\r')
+    return
+  }
+  if (withEnter) terminalRefs.get(activeID.value)?.sendCommand('\r')
+}
+async function focusMobilePasteBox(mode: 'http' | 'fallback') {
+  mobilePane.value = 'terminal'
+  mobilePasteHint.value = msg(mode === 'http' ? 'machine.mobilePasteHintHttp' : 'machine.mobilePasteHintFallback')
+  await nextTick()
+  mobileInput.value?.focus()
+}
+async function requestTerminalPaste() {
+  if (!active.value?.connected) return
+  const canReadClipboard =
+    typeof window !== 'undefined' &&
+    window.isSecureContext &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.clipboard?.readText === 'function'
+  if (canReadClipboard) {
+    try {
+      // Invoke readText synchronously within the click handler for iOS Safari user-gesture rules.
+      const text = await navigator.clipboard.readText()
+      if (text) {
+        mobilePasteHint.value = ''
+        terminalRefs.get(activeID.value)?.pasteText(text)
+        return
+      }
+    } catch {
+      // Permission denied, user dismissed the iOS Paste callout, or API unavailable.
+    }
+    if (isMobile.value) {
+      await focusMobilePasteBox('fallback')
+      return
+    }
+    await openPasteFallbackDialog('fallback')
+    return
+  }
+  if (isMobile.value) {
+    await focusMobilePasteBox('http')
+    return
+  }
+  await openPasteFallbackDialog('http')
 }
 const windowError = ref('')
 async function openWindow() {
@@ -393,24 +566,6 @@ function beforeUnload(event: BeforeUnloadEvent) {
     event.returnValue = ''
   }
 }
-let stopDrag: (() => void) | undefined
-function startDrag(event: PointerEvent) {
-  if (event.button !== 0) return
-  stopDrag?.()
-  const container = (event.currentTarget as HTMLElement).parentElement!
-  const rect = container.getBoundingClientRect()
-  const move = (event: PointerEvent) => {
-    setSplit(((event.clientY - rect.top) / rect.height) * 100, true)
-  }
-  stopDrag = () => {
-    window.removeEventListener('pointermove', move)
-    window.removeEventListener('pointerup', stopDrag!)
-    window.removeEventListener('pointercancel', stopDrag!)
-  }
-  window.addEventListener('pointermove', move)
-  window.addEventListener('pointerup', stopDrag, { once: true })
-  window.addEventListener('pointercancel', stopDrag, { once: true })
-}
 function resize() {
   rightMaxWidth.value = computeRightMaxWidth()
   if (rightWidth.value > rightMaxWidth.value) {
@@ -420,17 +575,19 @@ function resize() {
   if (window.innerWidth < 1200) showInfo.value = false
 }
 onMounted(() => {
-  addTerminal()
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('resize', resize)
+  window.addEventListener('click', closeTerminalTabMenu)
+  window.addEventListener('keydown', handleGlobalTermMenuClose)
 })
 onBeforeUnmount(() => {
   finish(-1)
-  stopDrag?.()
   stopTreeDrag?.()
   stopRightDrag?.()
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('resize', resize)
+  window.removeEventListener('click', closeTerminalTabMenu)
+  window.removeEventListener('keydown', handleGlobalTermMenuClose)
 })
 async function requestRootPassword() {
   if (!active.value?.connected) return
@@ -453,8 +610,8 @@ defineExpose({ leave })
 </script>
 <template>
   <MappingWorkspace v-if="canManage" ref="mappings" :targets="[target]" />
-  <TunnelQuickManageDialog v-if="canManage && target.tunnel_id" ref="tunnelManage" :theme="theme" />
-  <main class="machine-page" :data-theme="theme" :aria-label="t('text.791ca16886db')">
+  <TunnelQuickManageDialog v-if="canManage && target.tunnel_id" ref="tunnelManage" :theme="theme" @updated="emit('tunnelUpdated')" />
+  <main class="machine-page" :class="{ 'is-mobile': isMobile }" :data-theme="theme" :aria-label="t('text.791ca16886db')">
     <header class="machine-header">
       <strong :title="display(target.name)">{{ display(target.name) }}</strong
       ><button
@@ -465,17 +622,7 @@ defineExpose({ leave })
       >
         <span class="machine-address-text">{{ display(selectedUser) }}@{{
           display(target.host.includes(':') ? '[' + target.host + ']' : target.host)
-        }}</span><ChevronIcon /></button
-      ><span
-        class="machine-connection"
-        :class="{ online: active?.connected }"
-        :title="display(active?.status)"
-        >● <span>{{ display(active?.status || t('text.75f5cd694342')) }}</span></span
-      ><button
-        class="machine-diagnostic-btn"
-        :title="t('feature.diagnostics')"
-        @click="diagnostic?.show(target, selection || relayOptions(target).find(relayActive)?.id || 'server:default')"
-      >{{ t('feature.diagnostics') }}</button>
+        }}</span><ChevronIcon /></button>
       <button
         v-if="canOpenVNC"
         type="button"
@@ -491,16 +638,17 @@ defineExpose({ leave })
         data-open-tunnel-manage
         :title="t('tunnel.manageTitle')"
         @click="tunnelManage?.show(target.tunnel_id)"
-      >{{ t('tunnel.manageButton') }}</button>
+      >{{ target.os_type === 'windows' ? t('tunnel.manageButtonWin') : t('tunnel.manageButton') }}</button>
       <div class="grow" />
       <nav>
         <button
           class="sidebar-toggle"
           :aria-pressed="showTree"
           :title="t('text.4bb57cf05bdc')"
+          :aria-label="t('text.4bb57cf05bdc')"
           @click="setTreeOpen(!showTree)"
         >
-          <svg class="machine-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.2A1.2 1.2 0 0 1 3.2 2h2.3l1 1.2h4.3A1.2 1.2 0 0 1 12 4.4v1.8A1.2 1.2 0 0 1 10.8 7.4H3.2A1.2 1.2 0 0 1 2 6.2Z" /><path d="M4.5 7.4v5.4a1 1 0 0 0 1 1H8" /><path d="M4.5 10.4H8" /><path d="M10 10.4h4" /><path d="M10 13.8h4" /></svg></button
+          <svg class="machine-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg></button
         ><button
           class="ai-toggle-button"
           :aria-pressed="showInfo && rightTab === 'ai'"
@@ -508,8 +656,9 @@ defineExpose({ leave })
           @click="toggleAI"
         >✦ {{ t('ai.toggleShort') }}</button
         ><button
-          class="sidebar-toggle"
+          class="sidebar-toggle info-toggle-button"
           :aria-pressed="showInfo && rightTab === 'info'"
+          :aria-label="t('text.d6cef07740ed')"
           :title="t('text.d6cef07740ed')"
           @click="toggleInfoPanel"
         >
@@ -554,163 +703,229 @@ defineExpose({ leave })
       {{ display(windowError)
       }}<button :aria-label="t('text.16074c413dc7')" @click="windowError = ''">×</button>
     </div>
+    <nav v-if="isMobile" class="machine-mobile-tabs" role="tablist" :aria-label="t('machine.mobileTabsLabel')">
+      <button type="button" role="tab" :aria-selected="mobilePane === 'editor'" :class="{ active: mobilePane === 'editor' }" @click="selectMobilePane('editor')">{{ t('machine.mobileTabEditor') }}</button>
+      <button type="button" role="tab" :aria-selected="mobilePane === 'terminal'" :class="{ active: mobilePane === 'terminal' }" @click="selectMobilePane('terminal')">{{ t('machine.mobileTabTerminal') }}</button>
+      <button type="button" role="tab" :aria-selected="mobilePane === 'files'" :class="{ active: mobilePane === 'files' }" @click="selectMobilePane('files')">{{ t('machine.mobileTabFiles') }}</button>
+      <button type="button" role="tab" :aria-selected="mobilePane === 'right'" :class="{ active: mobilePane === 'right' }" @click="selectMobilePane('right')">{{ t('machine.mobileTabRight') }}</button>
+    </nav>
     <div
       class="machine-grid"
-      :class="{ 'hide-tree': !showTree, 'hide-info': !showInfo, 'right-ai-open': showInfo && rightTab === 'ai', 'editor-collapsed': split <= 0 }"
-      :style="{ '--editor-height': `${split}%`, '--tree-width': `${treeWidth}px`, '--right-width': `${rightWidth}px` }"
+      :class="[
+        { 'hide-tree': !isMobile && !showTree, 'hide-info': !isMobile && !showInfo, 'right-ai-open': (isMobile ? mobilePane === 'right' : showInfo) && rightTab === 'ai' },
+        isMobile ? `mobile-pane-${mobilePane}` : '',
+      ]"
+      :style="{ '--tree-width': `${treeWidth}px`, '--right-width': `${rightWidth}px` }"
     >
-      <div v-if="showTree" class="tree-width-handle" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('files.resizeDirectory')" :aria-valuenow="treeWidth" :aria-valuemin="180" :aria-valuemax="520" @pointerdown.prevent="dragTree" @keydown.left.prevent="setTreeWidth(treeWidth - 20)" @keydown.right.prevent="setTreeWidth(treeWidth + 20)" />
-      <div v-if="showInfo" class="right-width-handle" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('ai.resizePanel')" :aria-valuenow="rightWidth" :aria-valuemin="280" :aria-valuemax="rightMaxWidth" @pointerdown.prevent="dragRight" @keydown.left.prevent="setRightWidth(rightWidth + 20)" @keydown.right.prevent="setRightWidth(rightWidth - 20)" />
+      <div v-if="!isMobile && showTree" class="tree-width-handle" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('files.resizeDirectory')" :aria-valuenow="treeWidth" :aria-valuemin="180" :aria-valuemax="520" @pointerdown.prevent="dragTree" @keydown.left.prevent="setTreeWidth(treeWidth - 20)" @keydown.right.prevent="setTreeWidth(treeWidth + 20)" />
+      <div v-if="!isMobile && showInfo" class="right-width-handle" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="t('ai.resizePanel')" :aria-valuenow="rightWidth" :aria-valuemin="280" :aria-valuemax="rightMaxWidth" @pointerdown.prevent="dragRight" @keydown.left.prevent="setRightWidth(rightWidth + 20)" @keydown.right.prevent="setRightWidth(rightWidth - 20)" />
       <FileWorkspace
         ref="files"
         :target="target"
         :workspace-key="JSON.stringify([userKey, target.id, selection || ''])"
         :theme="theme"
-        :show-tree="showTree"
-        :terminal-connected="!!active?.connected"
+        :show-tree="isMobile ? mobilePane === 'files' : showTree"
+        :terminal-connected="!!connectedSession"
+        :workspace-active="centerMode === 'workspace'"
         @terminal="directoryTerminal"
+        @open-terminal="addTerminal()"
         @open-editor="openEditorPane"
         @open-tree="openTreePane"
+        @dashboard-send="handleDashboardSend"
+        @dashboard-fill-terminal="fillTerminalCommand($event)"
         @activity="
           (count, progress) => {
             dirty = count
             transferring = progress
           }
         "
-      />
-      <div
-        class="machine-divider"
-        role="separator"
-        :aria-label="t('text.62401cfafdff')"
-        aria-orientation="horizontal"
-        :aria-valuenow="split"
-        :aria-valuemin="0"
-        :aria-valuemax="80"
-        tabindex="0"
-        @pointerdown.prevent="startDrag"
-        @dblclick="toggleEditorPane"
-        @keydown.up.prevent="setSplit(split - 5)"
-        @keydown.down.prevent="setSplit(split + 5)"
       >
-        <span />
-      </div>
-      <section class="terminal-area machine-card">
-        <div class="terminal-tabs-bar">
-          <div class="terminal-tabs" role="tablist" :aria-label="t('text.528c3bb2e2d7')">
-            <div
+        <template #extra-tabs>
+          <div
+            v-for="session in sessions"
+            :key="session.id"
+            class="terminal-tab"
+            :class="{ active: centerMode === 'terminal' && session.id === activeID }"
+            @contextmenu.prevent="openTerminalTabMenu($event, session)"
+          >
+            <button
+              role="tab"
+              :aria-selected="centerMode === 'terminal' && session.id === activeID"
+              :title="display(session.status)"
+              @click="selectTerminalTab(session.id)"
+              @auxclick.middle.prevent="closeTerminal(session.id)"
+            >
+              <i :class="{ online: session.connected }" />{{
+                display(session.name)
+              }}
+            </button>
+          </div>
+          <button
+            type="button"
+            class="new-terminal-tab-btn"
+            :aria-label="t('text.14ee5380fc86')"
+            :title="t('text.14ee5380fc86')"
+            :disabled="!target.enabled"
+            @click="addTerminal()"
+          >
+            <span aria-hidden="true">＋</span><span v-if="!sessions.length" class="new-terminal-label">{{ t('text.14ee5380fc86') }}</span>
+          </button>
+          <div
+            v-if="effectiveVNCEnabled"
+            class="terminal-tab vnc-mode-tab"
+            :class="{ active: centerMode === 'vnc' }"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-vnc-tab
+              :aria-selected="centerMode === 'vnc'"
+              :title="display(vncStatus || t('vnc.tabLabel'))"
+              @click="openDesktopMode"
+            >
+              <i :class="{ online: vncConnected }" />{{ t('vnc.tabLabel') }}
+            </button>
+          </div>
+        </template>
+        <template #extra-body>
+          <div v-show="centerMode !== 'workspace'" class="terminal-area">
+            <TerminalPanel
+              :selection="selection"
+              :ref="(instance) => setTerminalRef(session.id, instance)"
               v-for="session in sessions"
+              v-show="centerMode === 'terminal' && session.id === activeID"
               :key="session.id"
-              class="terminal-tab"
-              :class="{ active: mainMode === 'terminal' && session.id === activeID }"
-            >
-              <button
-                role="tab"
-                :aria-selected="mainMode === 'terminal' && session.id === activeID"
-                :title="display(session.status)"
-                @click="mainMode = 'terminal'; activeID = session.id"
-              >
-                <i :class="{ online: session.connected }" />{{
-                  display(session.name)
-                }}</button
-              ><button
-                :aria-label="display(t('text.bd47bf947c86', [session.name]))"
-                @click="closeTerminal(session.id)"
-              >
-                ×
-              </button>
+              :target="target"
+              :active="centerMode === 'terminal' && session.id === activeID && (!isMobile || mobilePane === 'terminal')"
+              :initial-directory="session.initialDirectory"
+              :theme="theme"
+              @connection="session.connection = $event"
+              @notice="showTerminalNotice"
+              @status="
+                (status, connected) => {
+                  handleTerminalStatus(session, status, connected)
+                }
+              "
+            />
+            <VncPanel
+              v-if="vncMounted && effectiveVNCEnabled"
+              v-show="centerMode === 'vnc'"
+              :target="target"
+              :selection="selection"
+              :active="centerMode === 'vnc'"
+              :theme="theme"
+              :show-popout="true"
+              @popout="popoutVNC"
+              @status="
+                (status, connected) => {
+                  vncStatus = status
+                  vncConnected = connected
+                }
+              "
+            />
+            <div v-if="centerMode === 'terminal' && !sessions.length" class="terminal-empty">
+              <p>{{ display(target.enabled ? t('text.0c1413f34b4a') : t('text.08e9c5ba2803')) }}</p>
+              <button :disabled="!target.enabled" @click="addTerminal()">{{ t('text.14ee5380fc86') }}</button>
             </div>
-            <button :aria-label="t('text.14ee5380fc86')" :disabled="!target.enabled" @click="mainMode = 'terminal'; addTerminal()">＋</button>
-            <div
-              v-if="target.vnc_enabled"
-              class="terminal-tab vnc-mode-tab"
-              :class="{ active: mainMode === 'vnc' }"
-            >
-              <button
-                type="button"
-                role="tab"
-                data-vnc-tab
-                :aria-selected="mainMode === 'vnc'"
-                :title="display(vncStatus || t('vnc.tabLabel'))"
-                @click="openDesktopMode"
-              >
-                <i :class="{ online: vncConnected }" />{{ t('vnc.tabLabel') }}
-              </button>
+            <div v-if="isMobile && centerMode === 'terminal' && sessions.length" class="terminal-mobile-bar">
+              <div v-if="mobilePasteHint" class="terminal-mobile-hint" role="status">
+                <span>{{ display(mobilePasteHint) }}</span>
+                <button type="button" :aria-label="t('text.16074c413dc7')" @click="mobilePasteHint = ''">×</button>
+              </div>
+              <div class="terminal-mobile-input-row">
+                <textarea
+                  ref="mobileInput"
+                  v-model="mobileInputText"
+                  class="terminal-mobile-input"
+                  rows="1"
+                  :disabled="!active?.connected"
+                  :placeholder="t('machine.mobileInputPlaceholder')"
+                  :aria-label="t('machine.mobileInputLabel')"
+                  @paste="mobilePasteHint = ''"
+                  @keydown.enter.exact.prevent="sendMobileInput(true)"
+                />
+                <button
+                  type="button"
+                  class="primary terminal-mobile-send"
+                  :disabled="!active?.connected || !mobileInputText"
+                  @click="sendMobileInput(false)"
+                >{{ t('machine.mobilePasteSend') }}</button>
+                <button
+                  type="button"
+                  class="terminal-mobile-enter"
+                  :title="t('machine.mobileSendEnter')"
+                  :aria-label="t('machine.mobileSendEnter')"
+                  :disabled="!active?.connected"
+                  @click="sendMobileInput(true)"
+                >↵</button>
+              </div>
+              <div class="terminal-mobile-keys">
+                <button type="button" :disabled="!active?.connected" @click="requestTerminalPaste()">{{ t('machine.pasteTerminal') }}</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\x1b')">Esc</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\t')">Tab</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\x03')">Ctrl+C</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\x04')">Ctrl+D</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\x0c')">Ctrl+L</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\x1b[A')">↑</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\x1b[B')">↓</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\x1b[D')">←</button>
+                <button type="button" :disabled="!active?.connected" @click="sendMobileKey('\x1b[C')">→</button>
+              </div>
+            </div>
+            <TerminalQuickActions
+              v-show="centerMode === 'terminal' && sessions.length && quickActionsOpen"
+              :can-manage="canManage"
+              :target-id="target.id"
+              :target-name="target.name"
+              :connected="!!active?.connected"
+              @send="terminalRefs.get(activeID)?.sendCommand($event)"
+              @changed="aiPanel?.refreshModels()"
+            />
+            <div v-show="centerMode === 'terminal' && sessions.length" class="terminal-tabs-actions">
+              <div class="terminal-tabs-actions-left">
+                <button
+                  type="button"
+                  class="terminal-paste-button"
+                  :title="t('machine.pasteTerminalHint')"
+                  :disabled="!active?.connected"
+                  @click="requestTerminalPaste()"
+                >{{ t('machine.pasteTerminal') }}</button>
+                <button
+                  v-if="target.os_type !== 'windows'"
+                  class="terminal-root-password-button"
+                  :title="t('machine.rootPasswordHint')"
+                  :disabled="!active?.connected"
+                  @click="requestRootPassword()"
+                >{{ t('machine.rootPassword') }}</button>
+                <button
+                  class="terminal-clear-button"
+                  :title="t('machine.clearTerminalHint')"
+                  :disabled="!active?.connected"
+                  @click="terminalRefs.get(activeID)?.sendCommand(target.os_type === 'windows' ? 'cls\r' : 'clear\r')"
+                >{{ t('text.9f695490d448') }}</button>
+              </div>
+              <div class="terminal-tabs-actions-right">
+                <button
+                  type="button"
+                  class="terminal-quick-toggle-btn"
+                  :class="{ active: quickActionsOpen }"
+                  :aria-expanded="quickActionsOpen"
+                  @click="quickActionsOpen = !quickActionsOpen"
+                >{{ t('text.899432d83d98') }}</button>
+                <button v-if="canManage" class="terminal-mapping-button" :aria-label="t('text.c263674112e4')" :title="t('text.ecdd3ebeb7ac')" @click="mappings?.show(target)">{{ t('text.951c3aa87c99') }}</button>
+                <button
+                  :aria-label="t('machine.reconnectTerminal')"
+                  :title="t('machine.reconnectTerminalHint')"
+                  :disabled="!active || !target.enabled || active.status === msg('text.8be0ea36a9bb')"
+                  @click="terminalRefs.get(activeID)?.reconnect()"
+                >↻ {{ t('machine.reconnect') }}</button>
+              </div>
             </div>
           </div>
-          <div v-show="mainMode === 'terminal'" class="terminal-tabs-actions">
-            <button
-              v-if="target.os_type !== 'windows'"
-              class="terminal-root-password-button"
-              :title="t('machine.rootPasswordHint')"
-              :disabled="!active?.connected"
-              @click="requestRootPassword()"
-            >{{ t('machine.rootPassword') }}</button>
-            <button
-              class="terminal-clear-button"
-              :title="t('machine.clearTerminalHint')"
-              :disabled="!active?.connected"
-              @click="terminalRefs.get(activeID)?.sendCommand(target.os_type === 'windows' ? 'cls\r' : 'clear\r')"
-            >{{ t('text.9f695490d448') }}</button>
-            <button v-if="canManage" class="terminal-mapping-button" :aria-label="t('text.c263674112e4')" :title="t('text.ecdd3ebeb7ac')" @click="mappings?.show(target)">{{ t('text.951c3aa87c99') }}</button>
-            <button
-              :aria-label="t('machine.reconnectTerminal')"
-              :title="t('machine.reconnectTerminalHint')"
-              :disabled="!active || !target.enabled || active.status === msg('text.8be0ea36a9bb')"
-              @click="terminalRefs.get(activeID)?.reconnect()"
-            >↻ {{ t('machine.reconnect') }}</button>
-          </div>
-        </div>
-        <TerminalPanel
-          :selection="selection"
-          :ref="(instance) => setTerminalRef(session.id, instance)"
-          v-for="session in sessions"
-          v-show="mainMode === 'terminal' && session.id === activeID"
-          :key="session.id"
-          :target="target"
-          :active="mainMode === 'terminal' && session.id === activeID"
-          :initial-directory="session.initialDirectory"
-          :theme="theme"
-          @connection="session.connection = $event"
-          @notice="showTerminalNotice"
-          @status="
-            (status, connected) => {
-              session.status = status
-              session.connected = connected
-            }
-          "
-        />
-        <VncPanel
-          v-if="vncMounted && target.vnc_enabled"
-          v-show="mainMode === 'vnc'"
-          :target="target"
-          :selection="selection"
-          :active="mainMode === 'vnc'"
-          :theme="theme"
-          :show-popout="true"
-          @popout="popoutVNC"
-          @status="
-            (status, connected) => {
-              vncStatus = status
-              vncConnected = connected
-            }
-          "
-        />
-        <div v-if="mainMode === 'terminal' && !sessions.length" class="terminal-empty">
-          <p>{{ display(target.enabled ? t('text.0c1413f34b4a') : t('text.08e9c5ba2803')) }}</p>
-          <button :disabled="!target.enabled" @click="addTerminal()">{{ t('text.14ee5380fc86') }}</button>
-        </div>
-        <TerminalQuickActions
-          v-show="mainMode === 'terminal'"
-          :can-manage="canManage"
-          :target-id="target.id"
-          :target-name="target.name"
-          :connected="!!active?.connected"
-          @send="terminalRefs.get(activeID)?.sendCommand($event)"
-          @changed="aiPanel?.refreshModels()"
-        />
-      </section>
-      <aside v-show="showInfo" class="machine-right-drawer" :aria-label="rightTab === 'ai' ? t('ai.panelLabel') : t('text.d6cef07740ed')">
-        <div class="right-drawer-tabs" role="tablist">
+        </template>
+      </FileWorkspace>
+      <aside v-show="isMobile ? mobilePane === 'right' : showInfo" class="machine-right-drawer" :aria-label="rightTab === 'ai' ? t('ai.panelLabel') : t('text.d6cef07740ed')">
+        <div v-if="isMobile" class="right-drawer-tabs" role="tablist">
           <button type="button" role="tab" :aria-selected="rightTab === 'ai'" :class="{ active: rightTab === 'ai' }" @click="setRightTab('ai')">✦ {{ t('ai.tabLabel') }}</button>
           <button type="button" role="tab" :aria-selected="rightTab === 'info'" :class="{ active: rightTab === 'info' }" @click="setRightTab('info')">{{ t('ai.infoTabLabel') }}</button>
         </div>
@@ -719,14 +934,14 @@ defineExpose({ leave })
           ref="aiPanel"
           :target="target"
           :selection="selection"
-          :active="showInfo && rightTab === 'ai'"
+          :active="(isMobile ? mobilePane === 'right' : showInfo) && rightTab === 'ai'"
           :can-manage="canManage"
-          @fill-terminal="terminalRefs.get(activeID)?.fillCommand($event)"
+          @fill-terminal="fillTerminalCommand($event)"
+          @note-changed="files?.syncLocalDashboardFromAI()"
         />
-        <MachineInfo v-show="rightTab === 'info'" :target="target" />
+        <MachineInfo v-show="rightTab === 'info'" :target="target" @open-terminal="addTerminal()" />
       </aside>
     </div>
-    <ConnectionDiagnostic ref="diagnostic" :can-manage="canManage" />
     <ConnectionInfo
       ref="connectionInfo"
       :target="connectionTarget"
@@ -737,6 +952,41 @@ defineExpose({ leave })
       :readonly="detached || !canManage"
       @edit="leave(true)"
     />
+    <dialog
+      ref="pasteDialog"
+      class="machine-dialog terminal-paste-dialog"
+      :aria-label="t('machine.pasteDialogTitle')"
+      @cancel.prevent="closePasteDialog"
+    >
+      <h3>{{ t('machine.pasteDialogTitle') }}</h3>
+      <p>{{ t(pasteHintMode === 'http' ? 'machine.pasteDialogHintHttp' : 'machine.pasteDialogHintFallback') }}</p>
+      <textarea
+        ref="pasteInput"
+        v-model="pasteDraft"
+        class="terminal-paste-textarea"
+        rows="4"
+        :placeholder="t('machine.pasteDialogPlaceholder')"
+        :aria-label="t('machine.pasteDialogInputLabel')"
+        @keydown.ctrl.enter.prevent="submitPasteDialog"
+        @keydown.meta.enter.prevent="submitPasteDialog"
+      />
+      <footer>
+        <button type="button" @click="closePasteDialog">{{ t('text.2cd0f3be8738') }}</button>
+        <button type="button" class="primary" :disabled="!pasteDraft" @click="submitPasteDialog">{{ t('machine.pasteDialogSubmit') }}</button>
+      </footer>
+    </dialog>
+    <div
+      v-if="termTabMenu"
+      class="file-context-menu"
+      role="menu"
+      :aria-label="t('machine.terminalTabMenu')"
+      :style="{ left: `${termTabMenu.x}px`, top: `${termTabMenu.y}px` }"
+      @click.stop
+    >
+      <button type="button" role="menuitem" @click="closeTerminal(termTabMenu.id); closeTerminalTabMenu()">{{ t('machine.closeTerminalTab') }}</button>
+      <button type="button" role="menuitem" :disabled="sessions.length <= 1" @click="closeOtherTerminals(termTabMenu.id)">{{ t('machine.closeOtherTerminals') }}</button>
+      <button type="button" role="menuitem" @click="closeAllTerminals()">{{ t('machine.closeAllTerminals') }}</button>
+    </div>
     <DecisionDialog :value="display(decision)" @finish="finish" />
     <DecisionDialog :value="display(connectionError)" @finish="dismissConnectionError" />
   </main>

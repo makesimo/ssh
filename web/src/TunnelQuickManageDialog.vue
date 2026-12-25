@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { api } from './api'
 import { display, msg, t } from './i18n'
 import { copyText } from './relay-access'
@@ -8,6 +8,7 @@ import {
   confirmDeleteTunnel,
   confirmRotateTunnelToken,
   confirmUnbindTunnel,
+  confirmUninstallTunnelAgent,
   confirmVncOperation,
   deleteTunnel,
   disconnectTunnel as requestDisconnect,
@@ -18,6 +19,7 @@ import {
   tunnelEnabledNotice,
   tunnelErrorText as errorText,
   unbindTunnel,
+  uninstallTunnelAgent,
   useVncOperation,
   type VncOperationMode,
 } from './tunnel-actions'
@@ -27,8 +29,13 @@ import {
   buildWindowsTunnelInstallCommand,
   buildWindowsTunnelUninstallCommand,
   defaultTunnelServerURL,
+  loadSavedTunnelOrigin,
+  loadSavedWindowsCommandShell,
+  saveTunnelOrigin,
+  saveWindowsCommandShell,
   type Tunnel,
   type TunnelListResponse,
+  type WindowsCommandShell,
 } from './tunnels'
 
 defineProps<{ theme: string; allowInstallGuide?: boolean; allowDelete?: boolean }>()
@@ -50,6 +57,16 @@ const serverOrigin = ref('')
 const suggestedOrigins = ref<string[]>([])
 const selectedOrigin = ref('')
 
+function pickInitialOrigin(fallback: string, candidates: string[]): string {
+  const saved = loadSavedTunnelOrigin()
+  if (saved && candidates.includes(saved)) return saved
+  return fallback || candidates[0] || ''
+}
+
+function onOriginChange() {
+  saveTunnelOrigin(selectedOrigin.value)
+}
+
 const { state: vncOp, begin: beginVncOp, finish: finishVncOp, stopTimer: stopVncTimer } = useVncOperation()
 
 const vncPassword = ref('')
@@ -57,8 +74,17 @@ const vncPasswordVisible = ref(false)
 const vncPasswordLoading = ref(false)
 
 const showCommands = ref(false)
+const activeCmdTab = ref<'install' | 'uninstall'>('install')
+const winShell = ref<WindowsCommandShell>(loadSavedWindowsCommandShell())
+const winInstallVNC = ref(true)
+const winUninstallVNC = ref(true)
 const revealedToken = ref('')
 const tokenLoading = ref(false)
+
+function setWinShell(shell: WindowsCommandShell) {
+  winShell.value = shell
+  saveWindowsCommandShell(shell)
+}
 
 const serverURL = computed(() => defaultTunnelServerURL(selectedOrigin.value || serverOrigin.value || suggestedOrigins.value[0]))
 
@@ -70,7 +96,8 @@ const installCommand = computed(() => {
       token: revealedToken.value,
       tunnelID: tunnel.value.id,
       enableSSH: true,
-      enableVNC: true,
+      enableVNC: winInstallVNC.value,
+      shell: winShell.value,
     })
   }
   return buildTunnelInstallCommand({
@@ -87,6 +114,8 @@ const uninstallCommand = computed(() => {
       serverURL: serverURL.value,
       token: revealedToken.value,
       tunnelID: tunnel.value.id,
+      shell: winShell.value,
+      uninstallVNC: winUninstallVNC.value,
     })
   }
   return buildTunnelUninstallCommand({
@@ -96,28 +125,53 @@ const uninstallCommand = computed(() => {
   })
 })
 
-async function refresh() {
+const activeCommand = computed(() => (activeCmdTab.value === 'uninstall' ? uninstallCommand.value : installCommand.value))
+
+let statusTimer: ReturnType<typeof setInterval> | undefined
+
+function stopStatusTimer() {
+  if (statusTimer) clearInterval(statusTimer)
+  statusTimer = undefined
+}
+
+function startStatusTimer() {
+  stopStatusTimer()
+  statusTimer = setInterval(() => {
+    if (!dialog.value?.open || loading.value || busy.value) return
+    void refresh(true)
+  }, 2500)
+}
+
+onBeforeUnmount(stopStatusTimer)
+
+async function refresh(silent = false) {
   if (!tunnelID.value) return
-  loading.value = true
-  error.value = ''
+  if (!silent) {
+    loading.value = true
+    error.value = ''
+  }
   try {
+    const prevOnline = tunnel.value?.online
     const [detailRes, listRes] = await Promise.all([
       api<{ item: Tunnel }>(`/tunnels/${encodeURIComponent(tunnelID.value)}`),
-      api<TunnelListResponse>('/tunnels').catch(() => null),
+      silent ? Promise.resolve(null) : api<TunnelListResponse>('/tunnels').catch(() => null),
     ])
     tunnel.value = detailRes.item || null
+    if (prevOnline !== undefined && tunnel.value && prevOnline !== tunnel.value.online) {
+      emit('updated')
+    }
     if (listRes) {
       hasVNCInstaller.value = (listRes.available_vnc_installers || []).length > 0
       serverOrigin.value = listRes.server_origin || ''
       suggestedOrigins.value = listRes.suggested_origins || []
-      if (!selectedOrigin.value) {
-        selectedOrigin.value = listRes.server_origin || suggestedOrigins.value[0] || ''
+      if (!selectedOrigin.value || !suggestedOrigins.value.includes(selectedOrigin.value)) {
+        selectedOrigin.value = pickInitialOrigin(serverOrigin.value, suggestedOrigins.value)
       }
     }
   } catch (err) {
-    error.value = errorText(err, 'tunnel.loadFailed')
+    if (!silent) error.value = errorText(err, 'tunnel.loadFailed')
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -128,15 +182,20 @@ async function show(id: string) {
   vncPassword.value = ''
   vncPasswordVisible.value = false
   showCommands.value = false
+  activeCmdTab.value = 'install'
+  winShell.value = loadSavedWindowsCommandShell()
   revealedToken.value = ''
+  selectedOrigin.value = ''
   Object.assign(vncOp, { status: 'idle', message: '', output: '' })
   await nextTick()
   if (!dialog.value?.open) dialog.value?.showModal()
   await refresh()
+  startStatusTimer()
 }
 
 function close() {
-  if (vncOp.status === 'running') return
+  if (vncOp.status === 'running' || busy.value === 'uninstall-agent') return
+  stopStatusTimer()
   stopVncTimer()
   vncPassword.value = ''
   vncPasswordVisible.value = false
@@ -296,9 +355,34 @@ async function rotateToken() {
   }
 }
 
+async function uninstallAgentProcess() {
+  const item = tunnel.value
+  if (!item || busy.value || !item.online) return
+  const choice = await confirmUninstallTunnelAgent(item)
+  if (!choice.confirmed) return
+  busy.value = 'uninstall-agent'
+  error.value = ''
+  notice.value = ''
+  try {
+    const res = await uninstallTunnelAgent(item, choice.uninstallVNC)
+    if (res.item) tunnel.value = res.item
+    emit('updated')
+    if (res.offline || !tunnel.value?.online) {
+      notice.value = msg('tunnel.uninstallAgentOfflineNotice', [item.name])
+    } else {
+      notice.value = msg('tunnel.uninstallAgentPendingNotice', [item.name])
+    }
+    await refresh(true)
+  } catch (err) {
+    error.value = errorText(err, 'tunnel.uninstallAgentFailed')
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function removeTunnel() {
   const item = tunnel.value
-  if (!item || busy.value) return
+  if (!item || busy.value || item.online) return
   if (!(await confirmDeleteTunnel(item))) return
   busy.value = 'delete'
   error.value = ''
@@ -337,14 +421,14 @@ defineExpose({ show, close })
     data-tunnel-manage-dialog
     @cancel.prevent="close"
   >
-    <div class="dialog-heading">
-      <div>
+    <div class="dialog-heading tqm-heading">
+      <div class="tqm-title-group">
         <h2>{{ t('tunnel.manageTitle') }}</h2>
-        <p v-if="tunnel" class="hint">
+        <span v-if="tunnel" class="tqm-subtitle">
           {{ display(tunnel.name) }} · {{ tunnel.os_type === 'windows' ? 'Windows' : 'Linux' }}
-        </p>
+        </span>
       </div>
-      <button class="close-button" :disabled="vncOp.status === 'running'" :aria-label="t('feature.close')" @click="close">×</button>
+      <button class="close-button" :disabled="vncOp.status === 'running' || busy === 'uninstall-agent'" :aria-label="t('feature.close')" @click="close">×</button>
     </div>
 
     <div class="dialog-content tqm-body">
@@ -356,86 +440,109 @@ defineExpose({ show, close })
       <p v-if="error" class="error" role="alert">{{ display(error) }}</p>
 
       <template v-if="tunnel">
-        <section class="tqm-section">
-          <div class="tqm-row-head">
-            <span class="tqm-status-pill" :class="{ online: tunnel.online, disabled: !tunnel.enabled }">
-              <i />{{ display(tunnel.online ? t('tunnel.statusOnline') : !tunnel.enabled ? t('tunnel.statusDisabled') : t('tunnel.statusOffline')) }}
-            </span>
-            <span v-if="tunnel.hostname || tunnel.local_ips?.length" class="hint">
-              {{ display([tunnel.hostname, tunnel.local_ips?.join(', '), tunnel.latency_ms ? `${tunnel.latency_ms}ms` : ''].filter(Boolean).join(' · ')) }}
-            </span>
-          </div>
-          <div class="tqm-actions">
-            <button type="button" :disabled="!!busy || loading" @click="refresh">↻ {{ t('machine.refresh') }}</button>
-            <button type="button" :disabled="!!busy" @click="toggleEnabled">
-              {{ display(tunnel.enabled ? t('tunnel.disable') : t('tunnel.enable')) }}
-            </button>
-            <button v-if="tunnel.online" type="button" :disabled="!!busy" @click="disconnectTunnel">
-              {{ t('tunnel.disconnectButton') }}
-            </button>
-            <button v-if="tunnel.bound_client_id" type="button" :disabled="!!busy" @click="unbindClient">
-              {{ t('tunnel.unbindClient') }}
-            </button>
-            <button type="button" :disabled="!!busy" @click="rotateToken">
-              {{ t('tunnel.rotateToken') }}
-            </button>
-            <button v-if="allowDelete" type="button" class="danger-text" :disabled="!!busy" data-tqm-delete @click="removeTunnel">
-              {{ t('text.2f9daa828907') }}
-            </button>
-          </div>
-        </section>
-
-        <section v-if="tunnel.os_type === 'windows'" class="tqm-section" data-tqm-vnc-section>
-          <h3>{{ t('vnc.sectionTitle') }}</h3>
-          <div class="tqm-actions">
-            <button
-              type="button"
-              class="primary"
-              :disabled="!!busy || !tunnel.online || !tunnel.enabled"
-              data-tqm-open-vnc
-              @click="openVNCWindow"
-            >
-              {{ t('vnc.openWindowButton') }}
-            </button>
-            <button
-              type="button"
-              :disabled="!!busy || !tunnel.online || !hasVNCInstaller"
-              :title="!hasVNCInstaller ? display(t('tunnel.noVncInstallerHint')) : undefined"
-              data-tqm-install-vnc
-              @click="runVncOperation('install')"
-            >
-              {{ t('tunnel.installVncButton') }}
-            </button>
-            <button
-              type="button"
-              class="danger-text"
-              :disabled="!!busy || !tunnel.online"
-              data-tqm-uninstall-vnc
-              @click="runVncOperation('uninstall')"
-            >
-              {{ t('tunnel.uninstallVncButton') }}
-            </button>
-          </div>
-
-          <div v-if="tunnel.has_vnc_password" class="tqm-password-row" data-tqm-vnc-password>
-            <span class="tqm-password-label">{{ t('tunnel.vncPasswordButton') }}</span>
-            <code>{{ display(vncPasswordVisible && vncPassword ? vncPassword : '••••••••') }}</code>
-            <div class="tqm-password-btns">
-              <button type="button" :disabled="vncPasswordLoading" data-tqm-toggle-vnc-pwd @click="revealVNCPassword">
-                {{ display(vncPasswordVisible && vncPassword ? t('setup.hidePassword') : t('setup.showPassword')) }}
+        <div class="tqm-grid" :class="{ 'is-two-col': tunnel.os_type === 'windows' }">
+          <section class="tqm-section">
+            <div class="tqm-row-head">
+              <span class="tqm-status-pill" :class="{ online: tunnel.online, disabled: !tunnel.enabled }">
+                <i />{{ display(tunnel.online ? t('tunnel.statusOnline') : !tunnel.enabled ? t('tunnel.statusDisabled') : t('tunnel.statusOffline')) }}
+              </span>
+              <span v-if="tunnel.hostname || tunnel.local_ips?.length" class="tqm-meta">
+                {{ display([tunnel.hostname, tunnel.local_ips?.join(', '), tunnel.latency_ms ? `${tunnel.latency_ms}ms` : ''].filter(Boolean).join(' · ')) }}
+              </span>
+            </div>
+            <div class="tqm-actions">
+              <button type="button" :disabled="!!busy || loading" @click="refresh()">↻ {{ t('machine.refresh') }}</button>
+              <button type="button" :disabled="!!busy" @click="toggleEnabled">
+                {{ display(tunnel.enabled ? t('tunnel.disable') : t('tunnel.enable')) }}
               </button>
-              <button type="button" :disabled="vncPasswordLoading" data-tqm-copy-vnc-pwd @click="copyVNCPassword">
-                {{ t('tunnel.copyShort') }}
+              <button v-if="tunnel.online" type="button" :disabled="!!busy" @click="disconnectTunnel">
+                {{ t('tunnel.disconnectButton') }}
+              </button>
+              <button v-if="tunnel.bound_client_id" type="button" :disabled="!!busy" @click="unbindClient">
+                {{ t('tunnel.unbindClient') }}
+              </button>
+              <button type="button" :disabled="!!busy" @click="rotateToken">
+                {{ t('tunnel.rotateToken') }}
+              </button>
+              <button
+                v-if="tunnel.online"
+                type="button"
+                class="danger-text"
+                :disabled="!!busy"
+                data-tqm-uninstall-agent
+                @click="uninstallAgentProcess"
+              >
+                {{ display(busy === 'uninstall-agent' ? t('tunnel.uninstallingAgent') : t('tunnel.uninstallAgentButton')) }}
+              </button>
+              <button
+                v-if="allowDelete"
+                type="button"
+                class="danger-text"
+                :disabled="!!busy || tunnel.online"
+                :title="tunnel.online ? display(t('tunnel.deleteBlockedOnlineHint')) : undefined"
+                data-tqm-delete
+                @click="removeTunnel"
+              >
+                {{ t('text.2f9daa828907') }}
               </button>
             </div>
-          </div>
+            <p v-if="allowDelete && tunnel.online" class="hint tqm-delete-online-hint" data-tqm-delete-online-hint>
+              {{ t('tunnel.deleteBlockedOnlineHint') }}
+            </p>
+          </section>
 
-          <div v-if="vncOp.status !== 'idle'" class="tqm-vnc-feedback" :class="`is-${vncOp.status}`" role="status">
-            <strong>{{ display(vncOp.message) }}</strong>
-            <span v-if="vncOp.status === 'running'" class="hint">{{ display(t('tunnel.installVncElapsed', [vncOp.elapsed])) }}</span>
-            <pre v-if="vncOp.output" class="tqm-log">{{ display(vncOp.output) }}</pre>
-          </div>
-        </section>
+          <section v-if="tunnel.os_type === 'windows'" class="tqm-section" data-tqm-vnc-section>
+            <h3>{{ t('vnc.sectionTitle') }}</h3>
+            <div class="tqm-actions">
+              <button
+                type="button"
+                class="primary"
+                :disabled="!!busy || !tunnel.online || !tunnel.enabled || tunnel.vnc_installed === false"
+                data-tqm-open-vnc
+                @click="openVNCWindow"
+              >
+                {{ t('vnc.openWindowButton') }}
+              </button>
+              <button
+                type="button"
+                :disabled="!!busy || !tunnel.online || !hasVNCInstaller"
+                :title="!hasVNCInstaller ? display(t('tunnel.noVncInstallerHint')) : undefined"
+                data-tqm-install-vnc
+                @click="runVncOperation('install')"
+              >
+                {{ t('tunnel.installVncButton') }}
+              </button>
+              <button
+                type="button"
+                class="danger-text"
+                :disabled="!!busy || !tunnel.online"
+                data-tqm-uninstall-vnc
+                @click="runVncOperation('uninstall')"
+              >
+                {{ t('tunnel.uninstallVncButton') }}
+              </button>
+            </div>
+
+            <div v-if="tunnel.has_vnc_password" class="tqm-password-row" data-tqm-vnc-password>
+              <span class="tqm-password-label">{{ t('tunnel.vncPasswordButton') }}</span>
+              <code>{{ display(vncPasswordVisible && vncPassword ? vncPassword : '••••••••') }}</code>
+              <div class="tqm-password-btns">
+                <button type="button" :disabled="vncPasswordLoading" data-tqm-toggle-vnc-pwd @click="revealVNCPassword">
+                  {{ display(vncPasswordVisible && vncPassword ? t('setup.hidePassword') : t('setup.showPassword')) }}
+                </button>
+                <button type="button" :disabled="vncPasswordLoading" data-tqm-copy-vnc-pwd @click="copyVNCPassword">
+                  {{ t('tunnel.copyShort') }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="vncOp.status !== 'idle'" class="tqm-vnc-feedback" :class="`is-${vncOp.status}`" role="status">
+              <strong>{{ display(vncOp.message) }}</strong>
+              <span v-if="vncOp.status === 'running'" class="hint">{{ display(t('tunnel.installVncElapsed', [vncOp.elapsed])) }}</span>
+              <pre v-if="vncOp.output" class="tqm-log">{{ display(vncOp.output) }}</pre>
+            </div>
+          </section>
+        </div>
 
         <section class="tqm-section">
           <div class="tqm-row-head">
@@ -447,27 +554,92 @@ defineExpose({ show, close })
           <div v-if="showCommands" class="tqm-commands">
             <p v-if="tokenLoading" class="hint">{{ t('text.70b429a7bba7') }}</p>
             <template v-else-if="revealedToken">
-              <label v-if="suggestedOrigins.length" class="tqm-origin-row">
-                <span>{{ t('tunnel.connectAddressLabel') }}</span>
-                <select v-model="selectedOrigin" class="tqm-origin-select" data-tqm-origin-select>
+              <div v-if="suggestedOrigins.length" class="tqm-origin-row">
+                <label class="tqm-origin-label" for="tqm-origin-select">{{ t('tunnel.connectAddressLabel') }}</label>
+                <select
+                  id="tqm-origin-select"
+                  v-model="selectedOrigin"
+                  class="tqm-origin-select"
+                  data-tqm-origin-select
+                  @change="onOriginChange"
+                >
                   <option v-for="origin in suggestedOrigins" :key="origin" :value="origin">
                     {{ display(origin) }}
                   </option>
                 </select>
-              </label>
-              <div class="tqm-cmd-block">
-                <div class="tqm-cmd-head">
-                  <span>{{ t('tunnel.installCommandLabel') }}</span>
-                  <button type="button" @click="copyCmd(installCommand)">{{ t('tunnel.copyShort') }}</button>
-                </div>
-                <code>{{ display(installCommand) }}</code>
               </div>
               <div class="tqm-cmd-block">
-                <div class="tqm-cmd-head">
-                  <span>{{ t('tunnel.uninstallCommandLabel') }}</span>
-                  <button type="button" @click="copyCmd(uninstallCommand)">{{ t('tunnel.copyShort') }}</button>
+                <div class="tqm-cmd-bar">
+                  <div class="tqm-cmd-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      class="tqm-cmd-tab"
+                      :class="{ active: activeCmdTab === 'install' }"
+                      :aria-selected="activeCmdTab === 'install'"
+                      data-tqm-cmd-tab="install"
+                      @click="activeCmdTab = 'install'"
+                    >
+                      {{ t('tunnel.installCommandLabel') }}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      class="tqm-cmd-tab"
+                      :class="{ active: activeCmdTab === 'uninstall' }"
+                      :aria-selected="activeCmdTab === 'uninstall'"
+                      data-tqm-cmd-tab="uninstall"
+                      @click="activeCmdTab = 'uninstall'"
+                    >
+                      {{ t('tunnel.uninstallCommandLabel') }}
+                    </button>
+                  </div>
+                  <div class="tqm-cmd-bar-actions">
+                    <label
+                      v-if="tunnel.os_type === 'windows' && activeCmdTab === 'install'"
+                      class="tqm-vnc-check"
+                      data-tqm-cmd-install-vnc
+                    >
+                      <input v-model="winInstallVNC" type="checkbox" />
+                      <span>{{ t('tunnel.cmdInstallVncOption') }}</span>
+                    </label>
+                    <label
+                      v-if="tunnel.os_type === 'windows' && activeCmdTab === 'uninstall'"
+                      class="tqm-vnc-check"
+                      data-tqm-cmd-uninstall-vnc
+                    >
+                      <input v-model="winUninstallVNC" type="checkbox" />
+                      <span>{{ t('tunnel.cmdUninstallVncOption') }}</span>
+                    </label>
+                    <div
+                      v-if="tunnel.os_type === 'windows'"
+                      class="tqm-cmd-tabs tqm-shell-tabs"
+                      role="tablist"
+                      :aria-label="t('tunnel.windowsShellLabel')"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        class="tqm-cmd-tab"
+                        :class="{ active: winShell === 'powershell' }"
+                        :aria-selected="winShell === 'powershell'"
+                        data-tqm-shell="powershell"
+                        @click="setWinShell('powershell')"
+                      >PowerShell</button>
+                      <button
+                        type="button"
+                        role="tab"
+                        class="tqm-cmd-tab"
+                        :class="{ active: winShell === 'cmd' }"
+                        :aria-selected="winShell === 'cmd'"
+                        data-tqm-shell="cmd"
+                        @click="setWinShell('cmd')"
+                      >CMD</button>
+                    </div>
+                    <button type="button" data-tqm-copy-cmd @click="copyCmd(activeCommand)">{{ t('tunnel.copyShort') }}</button>
+                  </div>
                 </div>
-                <code>{{ display(uninstallCommand) }}</code>
+                <code data-tqm-cmd-code>{{ display(activeCommand) }}</code>
               </div>
             </template>
           </div>
@@ -475,29 +647,71 @@ defineExpose({ show, close })
       </template>
     </div>
 
-    <div class="dialog-footer">
-      <button type="button" :disabled="vncOp.status === 'running'" @click="close">{{ t('feature.close') }}</button>
+    <div class="dialog-footer tqm-footer">
+      <button type="button" :disabled="vncOp.status === 'running' || busy === 'uninstall-agent'" @click="close">{{ t('feature.close') }}</button>
     </div>
   </dialog>
 </template>
 
 <style scoped>
 .tunnel-quick-dialog {
-  width: min(560px, 94vw);
+  width: min(760px, 94vw);
+  max-height: min(86vh, 660px);
+  max-height: min(86dvh, 660px);
+  overflow: hidden;
 }
-.tqm-body {
+.tunnel-quick-dialog[open] {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+}
+:global(#app) .tqm-heading {
+  flex-shrink: 0;
+  padding: 12px 18px;
+}
+.tqm-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+:global(#app) .tqm-title-group h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.tqm-subtitle {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+:global(#app) .tqm-footer {
+  flex-shrink: 0;
+  padding: 10px 18px;
+}
+:global(#app) .tqm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px;
+  min-height: 0;
+  overflow: auto;
+}
+.tqm-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.tqm-grid.is-two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .tqm-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
+  gap: 8px;
+  padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
+  min-width: 0;
 }
 .tqm-section h3 {
   margin: 0;
@@ -512,6 +726,11 @@ defineExpose({ show, close })
   gap: 8px;
   flex-wrap: wrap;
 }
+.tqm-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
 .tqm-status-pill {
   display: inline-flex;
   align-items: center;
@@ -519,6 +738,7 @@ defineExpose({ show, close })
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
+  flex-shrink: 0;
 }
 .tqm-status-pill i {
   width: 8px;
@@ -535,15 +755,52 @@ defineExpose({ show, close })
 .tqm-actions {
   display: flex;
   align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tqm-delete-online-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.tqm-actions button,
+.tqm-password-btns button,
+.tqm-cmd-bar-actions > button {
+  padding: 5px 10px;
+  font-size: 12.5px;
+}
+.tqm-cmd-bar-actions {
+  display: inline-flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+.tqm-vnc-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.tqm-vnc-check input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  margin: 0;
+  accent-color: var(--accent, #2563eb);
+  cursor: pointer;
 }
 .tqm-password-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 6px 10px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
@@ -555,7 +812,7 @@ defineExpose({ show, close })
 }
 .tqm-password-row code {
   font-family: var(--font-mono);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.05em;
   color: var(--text-primary);
@@ -569,11 +826,11 @@ defineExpose({ show, close })
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px;
+  padding: 8px 10px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .tqm-vnc-feedback.is-success {
   border-color: var(--success-border);
@@ -593,7 +850,7 @@ defineExpose({ show, close })
   color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: 11px;
-  max-height: 140px;
+  max-height: 120px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
@@ -603,29 +860,6 @@ defineExpose({ show, close })
   flex-direction: column;
   gap: 8px;
 }
-.tqm-cmd-block {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.tqm-cmd-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.tqm-cmd-block code {
-  display: block;
-  padding: 8px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  word-break: break-all;
-}
 .tqm-origin-row {
   display: flex;
   align-items: center;
@@ -633,19 +867,88 @@ defineExpose({ show, close })
   font-size: 12px;
   color: var(--text-secondary);
 }
-.tqm-origin-row span {
+.tqm-origin-label {
+  margin: 0;
+  display: inline;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
   white-space: nowrap;
   flex-shrink: 0;
 }
 .tqm-origin-select {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: 12px;
+}
+.tqm-cmd-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tqm-cmd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tqm-cmd-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+.tqm-cmd-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: calc(var(--radius-xs) - 1px);
+  cursor: pointer;
+}
+.tqm-cmd-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.tqm-cmd-tab.active {
+  color: var(--accent-text);
+  background: var(--bg-subtle);
+  font-weight: 600;
+}
+.tqm-cmd-block code {
+  display: block;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  max-height: 112px;
+  overflow: auto;
+  word-break: break-all;
+}
+@media (max-width: 680px) {
+  .tqm-grid.is-two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tqm-origin-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
 }
 </style>

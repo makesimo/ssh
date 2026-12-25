@@ -18,7 +18,7 @@
   padding-top: var(--app-titlebar-space);
 }
 
-.window-controls-overlay #app-window-titlebar {
+.window-controls-overlay #app-window-titlebar:not([hidden]) {
   display: block;
   position: fixed;
   z-index: var(--z-titlebar);

@@ -109,6 +109,29 @@ func scanTarget(rows *sql.Rows) (Target, error) {
 	return t, err
 }
 
+func scanTargetPage(rows *sql.Rows) (Target, error) {
+	var t Target
+	var raw string
+	var revision int64
+	var seq int64
+	var hasNote int
+	var hardwareRaw string
+	err := rows.Scan(&raw, &revision, &seq, &hasNote, &hardwareRaw)
+	if err != nil {
+		return t, err
+	}
+	err = json.Unmarshal([]byte(raw), &t)
+	t.Revision = revision
+	t.Seq = seq
+	t.HasNote = hasNote != 0
+	t.Hardware = decodeTargetHardware(hardwareRaw)
+	if t.Tags == nil {
+		t.Tags = []string{}
+	}
+	t.AuthType = authType(t.AuthType)
+	return t, err
+}
+
 const targetNameOrder = `gateway_lower(COALESCE(json_extract(t.config,'$.name'),'')),t.id`
 const targetSeqOrder = `t.rowid ASC,t.id ASC`
 const targetGroupOrder = `CASE WHEN COALESCE(json_extract(t.config,'$.tags[0]'),'')='' THEN 1 ELSE 0 END,gateway_lower(COALESCE(json_extract(t.config,'$.tags[0]'),'')),t.rowid ASC,t.id ASC`
@@ -153,7 +176,7 @@ func (web *Web) targetPage(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(r.URL.Query().Get("sort")) == "tag" {
 		order = targetGroupOrder
 	}
-	sqlPage(w, r, web.store, p, from, "t.config,t.revision,t.rowid", order, args, scanTarget)
+	sqlPage(w, r, web.store, p, from, "t.config,t.revision,t.rowid,CASE WHEN length(trim(COALESCE(t.notes,'')))>0 THEN 1 ELSE 0 END,COALESCE(t.hardware_info,'')", order, args, scanTargetPage)
 }
 
 type targetOption struct {

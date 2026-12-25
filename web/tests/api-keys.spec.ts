@@ -46,8 +46,8 @@ function startMockKeyLLM() {
                   name: 'key_write_note',
                   arguments: JSON.stringify({
                     mode: 'replace',
-                    content: 'Card("AI 巡检状态", [\n  Row([\n    Metric("当前余额", "$99.50", tone: "good"),\n    Metric("连通性", "正常", tone: "good")\n  ])\n])\n',
-                    purpose: '更新交互视图余额与连通性',
+                    content: 'Card("AI 状态看板", [\n  Row([\n    Metric("当前余额", "$99.50", tone: "good"),\n    Metric("连通性", "正常", tone: "good")\n  ]),\n  Tabs(\n    ["概览", "资源 (2)"],\n    [\n      Stack([KeyValue({"出口状态": "本机 IP 已放行"})]),\n      Stack([Table(["名称", "状态"], [["node-a", Badge("运行中", tone: "good")], ["node-b", Badge("运行中", tone: "good")]])])\n    ]\n  )\n])\n',
+                    purpose: '更新状态看板余额、连通性与资源分栏',
                   }),
                 },
               }],
@@ -59,7 +59,7 @@ function startMockKeyLLM() {
       if (last.role === 'tool' && step === 2) {
         step = 3
         res.end(JSON.stringify({
-          choices: [{ message: { role: 'assistant', content: '已完成检测并更新中间的交互视图笔记（余额 $99.50）。' } }],
+          choices: [{ message: { role: 'assistant', content: '已完成检测并更新中间的状态看板（余额 $99.50）。' } }],
         }))
         return
       }
@@ -107,7 +107,7 @@ function startMockKeyLLM() {
   })
 }
 
-test('API Keys three-column workspace: encrypted key CRUD, Markdown note, and reused AI auto-sync', async ({ page }) => {
+test('API Keys two-column workspace: key selector, tinted dashboard, encrypted CRUD, and reused AI auto-sync', async ({ page }) => {
   const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
   const upstream = await startMockUpstream()
   const mockLLM = await startMockKeyLLM()
@@ -146,6 +146,16 @@ test('API Keys three-column workspace: encrypted key CRUD, Markdown note, and re
     await expect(page.locator('.ai-floating-fab')).toHaveCount(0)
     await expect(page.locator('.ai-workspace-shell.is-floating')).toHaveCount(0)
 
+    // Two-column layout: left list column removed; dashboard and AI have distinct backgrounds in light & dark themes
+    await expect(ws.locator('.apikey-list-col')).toHaveCount(0)
+    const noteCol = ws.locator('.apikey-note-col')
+    const aiCol = ws.locator('.apikey-ai-col')
+    await expect(noteCol).toBeVisible()
+    await expect(aiCol).toBeVisible()
+    const lightDashBg = await noteCol.evaluate(el => getComputedStyle(el).backgroundColor)
+    const lightAiBg = await aiCol.evaluate(el => getComputedStyle(el).backgroundColor)
+    expect(lightDashBg).not.toBe(lightAiBg)
+
     // Create a new encrypted API Key
     await ws.locator('.apikey-add-btn').click()
     const modal = ws.locator('.apikey-modal')
@@ -157,14 +167,28 @@ test('API Keys three-column workspace: encrypted key CRUD, Markdown note, and re
     await modal.getByRole('button', { name: '保存', exact: true }).click()
     await expect(modal).toHaveCount(0)
 
-    // Left list shows masked key, never plaintext
-    await expect(ws.locator('.apikey-list-item')).toHaveCount(1)
-    await expect(ws.locator('.apikey-list-item')).toContainText('Demo OpenAI Key')
-    await expect(ws.locator('.apikey-list-item')).toContainText('sk-f****8877')
+    // Selector trigger & dropdown show selected key and masked fingerprint, never plaintext
+    const selectorTrigger = ws.locator('.apikey-selector-trigger')
+    await expect(selectorTrigger).toContainText('Demo OpenAI Key')
+    await expect(ws.locator('.apikey-meta-bar')).toContainText('sk-f****8877')
+    await selectorTrigger.click()
+    const selectorPanel = ws.locator('.apikey-selector-panel')
+    await expect(selectorPanel).toBeVisible()
+    await expect(selectorPanel.locator('.apikey-list-item')).toHaveCount(1)
+    await expect(selectorPanel.locator('.apikey-list-item')).toContainText('Demo OpenAI Key')
+    await expect(selectorPanel.locator('.apikey-list-item')).toContainText('sk-f****8877')
+    await page.keyboard.press('Escape')
+    await expect(selectorPanel).toHaveCount(0)
+
+    // Verify dark theme also distinguishes dashboard background from AI column
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
+    const darkDashBg = await noteCol.evaluate(el => getComputedStyle(el).backgroundColor)
+    const darkAiBg = await aiCol.evaluate(el => getComputedStyle(el).backgroundColor)
+    expect(darkDashBg).not.toBe(darkAiBg)
+    expect(darkDashBg).not.toBe(lightDashBg)
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
 
     // Switch AI mode to full and verify top bar (banner + quick prompts) stays on a single row
-    const aiCol = ws.locator('.apikey-ai-col')
-    await expect(aiCol).toBeVisible()
     await aiCol.locator('select[aria-label="执行权限模式"]').selectOption('full')
     const fullBanner = aiCol.locator('.ai-composer-top > .ai-pill.danger')
     await expect(fullBanner).toBeVisible()
@@ -221,24 +245,50 @@ test('API Keys three-column workspace: encrypted key CRUD, Markdown note, and re
     const reloadedBox = await aiCol.boundingBox()
     expect(Math.abs(reloadedBox!.width - afterBox!.width)).toBeLessThanOrEqual(4)
 
-    // Edit interactive view note manually in middle column and save
-    await expect(ws.locator('.apikey-genui-preview')).toContainText('Demo OpenAI Key')
+    // Verify default dashboard renders state-dashboard Tabs and supports switching, with transparent block blending into dashboard background
+    await expect(ws.locator('.apikey-note-badge')).toHaveText('看板')
+    const notePreview = ws.locator('.apikey-genui-preview')
+    await expect(notePreview).toContainText('Demo OpenAI Key')
+    const genuiBlockBg = await notePreview.locator('.genui-block').evaluate(el => getComputedStyle(el).backgroundColor)
+    expect(genuiBlockBg).toBe('rgba(0, 0, 0, 0)')
+    const metricBg = await notePreview.locator('.genui-metric').first().evaluate(el => getComputedStyle(el).backgroundColor)
+    expect(metricBg).toBe('rgba(0, 0, 0, 0)')
+    const overviewTab = notePreview.getByRole('tab', { name: '概览', exact: true })
+    await expect(overviewTab).toHaveAttribute('aria-selected', 'true')
+    const tabMetrics = await overviewTab.evaluate(el => {
+      const s = getComputedStyle(el)
+      return { display: s.display, alignItems: s.alignItems, paddingTop: s.paddingTop, paddingBottom: s.paddingBottom, height: s.height }
+    })
+    expect(tabMetrics).toEqual({ display: 'flex', alignItems: 'center', paddingTop: '0px', paddingBottom: '0px', height: '24px' })
+    const sourceBtnMetrics = await notePreview.locator('.genui-mini-btn').evaluate(el => {
+      const s = getComputedStyle(el)
+      return { display: s.display, alignItems: s.alignItems, paddingTop: s.paddingTop, paddingBottom: s.paddingBottom, height: s.height }
+    })
+    expect(sourceBtnMetrics).toEqual({ display: 'flex', alignItems: 'center', paddingTop: '0px', paddingBottom: '0px', height: '20px' })
+    await notePreview.getByRole('tab', { name: '接口与配置', exact: true }).click()
+    await expect(notePreview).toContainText('SSH Gateway 本机 IP')
+
+    // Edit dashboard manually in middle column and save
     await ws.getByRole('tab', { name: '编辑', exact: true }).click()
-    await ws.locator('.apikey-note-editor').fill('Card("Demo OpenAI Key", [\n  Callout("初始交互视图内容", tone: "info"),\n  Button("一键触发巡检", Send("CHECK_AND_WRITE_NOTE"), variant: "primary")\n])')
-    await ws.getByRole('button', { name: '保存笔记', exact: true }).click()
-    await expect(ws.locator('.apikey-note-status')).toContainText('笔记已保存')
+    await ws.locator('.apikey-note-editor').fill('Card("Demo OpenAI Key", [\n  Callout("初始看板内容", tone: "info"),\n  Button("一键触发巡检", Send("CHECK_AND_WRITE_NOTE"), variant: "primary")\n])')
+    await ws.getByRole('button', { name: '保存看板', exact: true }).click()
+    await expect(ws.locator('.apikey-note-status')).toContainText('看板已保存')
     await ws.getByRole('tab', { name: '预览', exact: true }).click()
-    await expect(ws.locator('.apikey-genui-preview')).toContainText('初始交互视图内容')
+    await expect(notePreview).toContainText('初始看板内容')
 
     // Click interactive button inside the middle view to trigger right-hand AI assistant directly
-    await ws.locator('.apikey-genui-preview').getByRole('button', { name: '一键触发巡检', exact: true }).click()
+    await notePreview.getByRole('button', { name: '一键触发巡检', exact: true }).click()
 
-    await expect(aiCol).toContainText('已完成检测并更新中间的交互视图笔记', { timeout: 15000 })
+    await expect(aiCol).toContainText('已完成检测并更新中间的状态看板', { timeout: 15000 })
     // Verify upstream received real injected key from gateway host
     expect(upstream.getAuth()).toBe(`Bearer ${rawSecret}`)
-    // Verify middle interactive view auto-synced with AI's GenUI Metric card
-    await expect(ws.locator('.apikey-genui-preview')).toContainText('$99.50')
-    await expect(ws.locator('.apikey-genui-preview')).toContainText('AI 巡检状态')
+    // Verify middle dashboard auto-synced with AI's Tabs state dashboard
+    await expect(notePreview).toContainText('$99.50')
+    await expect(notePreview).toContainText('AI 状态看板')
+    await expect(notePreview).toContainText('本机 IP 已放行')
+    await notePreview.getByRole('tab', { name: '资源 (2)', exact: true }).click()
+    await expect(notePreview).toContainText('node-a')
+    await expect(notePreview).toContainText('node-b')
     // Verify raw secret never leaked to DOM
     const bodyText = await page.locator('body').innerText()
     expect(bodyText).not.toContain(rawSecret)
@@ -265,12 +315,126 @@ test('API Keys three-column workspace: encrypted key CRUD, Markdown note, and re
     await expect(page.getByRole('button', { name: 'API Keys', exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'API Keys', exact: true }).click()
     await expect(ws).toBeVisible()
-    await expect(ws.locator('.apikey-list-item')).toHaveCount(1)
-    await expect(ws.locator('.apikey-list-item')).toContainText('Demo OpenAI Key')
-    await expect(ws.locator('.apikey-list-item')).not.toContainText('Admin Secret Key')
+    await expect(ws.locator('.apikey-selector-trigger')).toContainText('Demo OpenAI Key')
     await expect(ws.locator('.apikey-add-btn')).toHaveCount(0)
+    await expect(ws.locator('.apikey-head-icon-btn')).toHaveCount(0)
+    await ws.locator('.apikey-selector-trigger').click()
+    await expect(ws.locator('.apikey-selector-panel .apikey-list-item')).toHaveCount(1)
+    await expect(ws.locator('.apikey-selector-panel .apikey-list-item')).toContainText('Demo OpenAI Key')
+    await expect(ws.locator('.apikey-selector-panel .apikey-list-item')).not.toContainText('Admin Secret Key')
+    await expect(ws.locator('.apikey-selector-panel .apikey-icon-btn')).toHaveCount(0)
+    await expect(ws.locator('.apikey-selector-add-btn')).toHaveCount(0)
   } finally {
     await mockLLM.close()
     await upstream.close()
+  }
+})
+
+test('API Keys AI run survives switching keys and full page reload via shared server-side state', async ({ page }) => {
+  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+  let releaseFinal: (() => void) | null = null
+  const finalGate = new Promise<void>(resolve => { releaseFinal = resolve })
+  let firstSent: (() => void) | null = null
+  const firstReady = new Promise<void>(resolve => { firstSent = resolve })
+
+  const mockStreamLLM = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', c => chunks.push(c))
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+      const messages = Array.isArray(parsed.messages) ? parsed.messages : []
+      const last = messages[messages.length - 1] || {}
+      const text = String(last.content || '')
+      if (text.includes('SLOW_KEY_RUN')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Key 巡检第一段，' } }] })}\n\n`)
+        firstSent?.()
+        void finalGate.then(() => {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '切换 Key 重载后仍完成！' } }] })}\n\n`)
+          res.write('data: [DONE]\n\n')
+          res.end()
+        })
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: `ok:${text}` } }] }))
+    })
+  })
+  const llmURL = await new Promise<string>(resolve => {
+    mockStreamLLM.listen(0, '127.0.0.1', () => {
+      const addr = mockStreamLLM.address() as { port: number }
+      resolve(`http://127.0.0.1:${addr.port}/v1`)
+    })
+  })
+
+  try {
+    await page.request.post('/api/login', {
+      data: { username: 'ssh-admin', password: fixture.admin_password },
+    })
+    await page.request.put('/api/ai/settings', {
+      data: {
+        engine_mode: 'builtin',
+        pi_path: '',
+        deny_list: [],
+        models: [{
+          name: 'Mock Key Stream',
+          protocol: 'openai-compat',
+          model: 'mock-key-stream',
+          api_url: llmURL,
+          supports_thinking: false,
+          api_key: 'sk-fictional-key-stream',
+        }],
+      },
+    })
+    await page.request.post('/api/keys', { data: { name: 'Key Alpha', tag: 'A', key: 'sk-fictional-alpha-1111' } })
+    await page.request.post('/api/keys', { data: { name: 'Key Beta', tag: 'B', key: 'sk-fictional-beta-2222' } })
+
+    await page.goto('/?lang=zh-CN#tab=apikeys')
+    const ws = page.locator('.apikey-workspace')
+    await expect(ws).toBeVisible()
+
+    const selectKeyFromDropdown = async (name: string) => {
+      await ws.locator('.apikey-selector-trigger').click()
+      const panel = ws.locator('.apikey-selector-panel')
+      await expect(panel).toBeVisible()
+      await panel.locator('.apikey-list-item', { hasText: name }).click()
+      await expect(panel).toHaveCount(0)
+      await expect(ws.locator('.apikey-selector-trigger')).toContainText(name)
+    }
+
+    await selectKeyFromDropdown('Key Alpha')
+
+    const aiCol = ws.locator('.apikey-ai-col')
+    await aiCol.locator('.ai-composer-input').fill('SLOW_KEY_RUN 检查余额')
+    await aiCol.getByRole('button', { name: '发送', exact: true }).click()
+
+    await firstReady
+    await expect(aiCol).toContainText('Key 巡检第一段，', { timeout: 10000 })
+
+    // Switch to Key Beta while Key Alpha is still running -> selector trigger shows background running badge & dropdown shows Key Alpha 运行中
+    await selectKeyFromDropdown('Key Beta')
+    await expect(ws.locator('.apikey-selector-trigger .apikey-bg-status-pill.running')).toContainText('1 个运行中')
+    await ws.locator('.apikey-selector-trigger').click()
+    await expect(ws.locator('.apikey-selector-panel .apikey-list-item', { hasText: 'Key Alpha' }).locator('.apikey-run-pill.running')).toHaveText('运行中')
+    await page.keyboard.press('Escape')
+
+    // Reload entire page -> Key Alpha STILL shows 运行中 in selector and resumes streaming when selected
+    await page.reload()
+    await expect(ws).toBeVisible()
+    await ws.locator('.apikey-selector-trigger').click()
+    const reloadedAlpha = ws.locator('.apikey-selector-panel .apikey-list-item', { hasText: 'Key Alpha' })
+    await expect(reloadedAlpha.locator('.apikey-run-pill.running')).toHaveText('运行中', { timeout: 10000 })
+    await reloadedAlpha.click()
+    await expect(aiCol).toContainText('Key 巡检第一段，', { timeout: 10000 })
+    await expect(aiCol.locator('.ai-stop-btn')).toBeVisible()
+
+    releaseFinal?.()
+    await expect(aiCol).toContainText('切换 Key 重载后仍完成！', { timeout: 10000 })
+    await expect(ws.locator('.apikey-selector-trigger .apikey-run-pill.running')).toHaveCount(0)
+    await ws.locator('.apikey-selector-trigger').click()
+    await expect(ws.locator('.apikey-selector-panel .apikey-list-item', { hasText: 'Key Alpha' }).locator('.apikey-run-pill.running')).toHaveCount(0)
+  } finally {
+    releaseFinal?.()
+    await new Promise<void>(done => mockStreamLLM.close(() => done()))
   }
 })

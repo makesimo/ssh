@@ -8,7 +8,7 @@ test('系统设置子菜单、中转入口、语言菜单和导入窄屏布局',
  const relay=page.locator('.sidebar-bottom').getByRole('button',{name:'中转访问设置'})
  await expect(relay).toBeVisible();expect(await page.locator('.topbar').getByRole('button',{name:'中转访问设置'}).count()).toBe(0)
  expect(await page.locator('.topbar').getByRole('button',{name:'系统设置'}).count()).toBe(0)
- await expect(page.locator('#workspace-sidebar .nav-item .nav-text')).toHaveText(['SSH 连接','端口映射','穿透/Win通道','API Keys','AI助手','帐号管理','系统设置'])
+ await expect(page.locator('#workspace-sidebar .nav-item .nav-text')).toHaveText(['SSH 连接','端口映射','穿透/Win通道','API Keys','安全中心','AI助手','帐号管理','系统设置'])
  const port=await page.locator('.sidebar-bottom .muted').first().boundingBox();const entry=await relay.boundingBox();expect(entry!.y).toBeGreaterThanOrEqual(port!.y+port!.height)
  await relay.click();await expect(page.getByRole('dialog')).toContainText('避免直接暴露公网');await page.keyboard.press('Escape')
  const theme=await page.locator('.theme-toggle').boundingBox(),language=await page.locator('.language-trigger').boundingBox();expect(language!.x).toBeGreaterThan(theme!.x)

@@ -103,6 +103,14 @@ function fillCommand(command: string) {
   connection?.input(command.replace(/[\r\n]+$/g, ''))
   terminal?.focus()
 }
+function pasteText(text: string) {
+  if (!connected.value || props.active === false || !text) return
+  terminal?.paste(text)
+  terminal?.focus()
+}
+function focus() {
+  terminal?.focus()
+}
 function getRecentOutput(maxLines = 50) {
   if (!terminal) return ''
   const selected = terminal.getSelection?.().trim()
@@ -149,7 +157,7 @@ function clear() {
   terminal?.clear()
   terminal?.focus()
 }
-defineExpose({ sendCommand, fillCommand, injectRootPassword, getRecentOutput, enterDirectory, clear, reconnect: connect })
+defineExpose({ sendCommand, fillCommand, pasteText, focus, injectRootPassword, getRecentOutput, enterDirectory, clear, reconnect: connect })
 onMounted(() => {
   terminal = new Terminal({
     cursorBlink: true,

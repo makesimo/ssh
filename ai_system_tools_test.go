@@ -445,3 +445,109 @@ func TestSystemAIRemoteSSHToolsApproval(t *testing.T) {
 		t.Fatalf("unexpected approval payload: %+v", ap)
 	}
 }
+
+func TestSystemAISecurityCenterTools(t *testing.T) {
+	specs := systemToolSpecs()
+	has := map[string]bool{}
+	for _, s := range specs {
+		has[s.Name] = true
+	}
+	for _, name := range []string{"sys_get_security_overview", "sys_list_security_findings"} {
+		if !has[name] {
+			t.Fatalf("expected systemToolSpecs to include %s", name)
+		}
+	}
+
+	f := newWebFixture(t)
+	f.login(t)
+	ctx := context.Background()
+
+	err := f.store.upsertAssetFindings(ctx, "run-ai-test", "target", f.input.ID, []SecurityFinding{
+		{
+			Fingerprint:      "target:" + f.input.ID + ":pkg:openssh-server:UBUNTU-CVE-2024-6387",
+			AssetType:        "target",
+			AssetID:          f.input.ID,
+			AssetName:        f.input.Name,
+			OSDistro:         "Ubuntu 22.04",
+			Category:         "package_vuln",
+			SourceID:         "osv",
+			VulnID:           "UBUNTU-CVE-2024-6387",
+			CVEIDs:           []string{"CVE-2024-6387"},
+			IsKEV:            true,
+			Severity:         "critical",
+			Title:            "OpenSSH regreSSHion RCE",
+			PackageName:      "openssh-server",
+			InstalledVersion: "1:8.9p1-3",
+			FixedVersion:     "1:9.8p1-1",
+			FixKind:          "package_upgrade",
+			FixCommand:       "apt-get install --only-upgrade -y openssh-server",
+		},
+		{
+			Fingerprint: "gateway:self:baseline:GW-BASE-MASTER-PWD",
+			AssetType:   "gateway",
+			AssetID:     "gateway",
+			AssetName:   "SSH Gateway 网关自身",
+			Category:    "baseline",
+			SourceID:    "builtin-baseline",
+			VulnID:      "GW-BASE-MASTER-PWD",
+			Severity:    "medium",
+			Title:       "网关尚未启用主密码保护",
+			FixKind:     "gateway_setting",
+		},
+	})
+	if err != nil {
+		t.Fatalf("seed findings: %v", err)
+	}
+
+	// Mark the gateway finding as fixed so default "pending" filter excludes it
+	all, err := f.store.ListSecurityFindings(ctx, SecurityFindingFilter{Status: "all"})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("expected 2 seeded findings, got %d (%v)", len(all), err)
+	}
+	for _, item := range all {
+		if item.VulnID == "GW-BASE-MASTER-PWD" {
+			_, _ = f.store.db.Exec(`UPDATE security_findings SET status='fixed' WHERE id=?`, item.ID)
+		}
+	}
+
+	req := httptest.NewRequest("POST", "/api/ai/sessions/sys-sec-test/messages", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.AddCookie(f.cookie)
+	// Readonly mode must execute security query tools immediately without approval cards
+	exec := &gatewaySystemExecutor{
+		web:       f.web,
+		req:       req,
+		sessionID: "sys-sec-test",
+		mode:      "readonly",
+	}
+
+	ovOut, trace, ap, err := exec.Execute(ctx, "sys_get_security_overview", nil)
+	if err != nil || ap != nil {
+		t.Fatalf("sys_get_security_overview failed: err=%v ap=%+v", err, ap)
+	}
+	if !strings.HasPrefix(trace.Status, "readonly") || !strings.Contains(ovOut, `"kev_open": 1`) || !strings.Contains(ovOut, `"fixed_total": 1`) {
+		t.Fatalf("unexpected overview output: %s", ovOut)
+	}
+
+	// Default pending query returns only the open KEV finding, excluding the fixed item
+	pendingOut, _, ap, err := exec.Execute(ctx, "sys_list_security_findings", map[string]any{})
+	if err != nil || ap != nil {
+		t.Fatalf("sys_list_security_findings failed: err=%v ap=%+v", err, ap)
+	}
+	if !strings.Contains(pendingOut, "UBUNTU-CVE-2024-6387") || strings.Contains(pendingOut, "GW-BASE-MASTER-PWD") {
+		t.Fatalf("expected pending findings to include only open KEV vuln, got: %s", pendingOut)
+	}
+
+	// Filtering status="fixed" returns the fixed gateway baseline item
+	fixedOut, _, _, err := exec.Execute(ctx, "sys_list_security_findings", map[string]any{"status": "fixed"})
+	if err != nil || !strings.Contains(fixedOut, "GW-BASE-MASTER-PWD") {
+		t.Fatalf("expected fixed findings query to return GW-BASE-MASTER-PWD, got err=%v out=%s", err, fixedOut)
+	}
+
+	// Non-admin request must be rejected with 403
+	unauthReq := httptest.NewRequest("POST", "/api/ai/sessions/sys-sec-test/messages", nil)
+	unauthExec := &gatewaySystemExecutor{web: f.web, req: unauthReq, sessionID: "s", mode: "readonly"}
+	if _, _, _, err := unauthExec.Execute(ctx, "sys_list_security_findings", nil); err == nil {
+		t.Fatalf("expected error for non-admin request")
+	}
+}

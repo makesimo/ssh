@@ -86,6 +86,7 @@ test('远程桌面（VNC）：目标编辑器开关持久化、机器页切换�
     page.on('websocket', (ws) => wsURLs.push(ws.url()))
 
     await page.goto('/?window=1&machine=' + encodeURIComponent(fixture.target.id))
+    await machine.locator('.new-terminal-tab-btn').click()
     await expect(machine.locator('.terminal-tab.active i.online')).toBeVisible()
     const vncTab = machine.locator('[data-vnc-tab]')
     await expect(vncTab).toBeVisible()
@@ -114,12 +115,44 @@ test('远程桌面（VNC）：目标编辑器开关持久化、机器页切换�
     await expect(vncPanel).toBeHidden()
     await expect(machine.locator('.terminal-tab.active i.online')).toBeVisible()
 
-    // 4. 在 SSH 连接列表中，启用 VNC 的目标直接显示「VNC 窗口」按钮，点击弹出独立 VNC 新窗口。
+    // 4. 在 SSH 连接列表中：通道未安装 VNC 时不显示「VNC 窗口」；已安装/启用 VNC 时「VNC 窗口」按钮显示在「连接终端」之前，点击弹出独立 VNC 新窗口。
+    await page.route('**/api/tunnels/options', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue()
+      const res = await route.fetch()
+      const body = await res.json()
+      if (Array.isArray(body.items)) {
+        body.items = body.items.map((item: Record<string, unknown>) =>
+          item.id === createdWinTunnelID ? { ...item, online: true, status: 'online', vnc_installed: false } : item,
+        )
+      }
+      await route.fulfill({ response: res, json: body })
+    })
+    const boundDetail = await (await page.request.get(`/api/targets/${fixture.target.id}`)).json()
+    const putNoVncRes = await page.request.put(`/api/targets/${fixture.target.id}`, {
+      data: { ...boundDetail, os_type: 'windows', tunnel_id: createdWinTunnelID, vnc_enabled: true },
+    })
+    expect(putNoVncRes.ok()).toBe(true)
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
+    const noVncTargetRow = page.locator('article, tr, .target-card, .target-row').filter({ hasText: fixture.target.name }).first()
+    await expect(noVncTargetRow.locator('.terminal-button')).toBeVisible()
+    await expect(noVncTargetRow.locator('[data-open-target-vnc]')).toHaveCount(0)
+    await page.unroute('**/api/tunnels/options')
+
+    const latestDetail = await (await page.request.get(`/api/targets/${fixture.target.id}`)).json()
+    const putDirectVncRes = await page.request.put(`/api/targets/${fixture.target.id}`, {
+      data: { ...latestDetail, os_type: 'windows', tunnel_id: '', vnc_enabled: true },
+    })
+    expect(putDirectVncRes.ok()).toBe(true)
     await page.goto('/')
     await expect(page.getByRole('heading', { name: 'SSH 连接', exact: true })).toBeVisible()
     const vncTargetRow = page.locator('article, tr, .target-card, .target-row').filter({ hasText: fixture.target.name }).first()
     const openTargetVncBtn = vncTargetRow.locator('[data-open-target-vnc]')
     await expect(openTargetVncBtn).toBeVisible()
+    // 验证「VNC 窗口」按钮位于「连接终端」按钮之前（第一个按钮为 VNC 窗口，第二个按钮为连接终端）。
+    const rowActionButtons = vncTargetRow.locator('.row-actions > button')
+    await expect(rowActionButtons.nth(0)).toHaveAttribute('data-open-target-vnc', '')
+    await expect(rowActionButtons.nth(1)).toHaveClass(/terminal-button/)
 
     const [targetVncPopup] = await Promise.all([
       page.waitForEvent('popup'),
@@ -176,6 +209,7 @@ test('远程桌面（VNC）：目标编辑器开关持久化、机器页切换�
     await page.goto('/?window=1&machine=' + encodeURIComponent(fixture.target.id))
     const tunnelManageBtn = page.locator('[data-open-tunnel-manage]')
     await expect(tunnelManageBtn).toBeVisible()
+    await expect(tunnelManageBtn).toHaveText('Win通道管理')
     await tunnelManageBtn.click()
     const tqmDialog = page.locator('[data-tunnel-manage-dialog]')
     await expect(tqmDialog).toBeVisible()
@@ -184,8 +218,30 @@ test('远程桌面（VNC）：目标编辑器开关持久化、机器页切换�
     await expect(tqmDialog.locator('[data-tqm-open-vnc]')).toBeVisible()
     await expect(tqmDialog.locator('[data-tqm-install-vnc]')).toBeVisible()
     await expect(tqmDialog.locator('[data-tqm-uninstall-vnc]')).toBeVisible()
+    await tqmDialog.locator('[data-tqm-toggle-commands]').click()
+    await expect(tqmDialog.locator('[data-tqm-cmd-tab="install"]')).toHaveAttribute('aria-selected', 'true')
+    await expect(tqmDialog.locator('[data-tqm-cmd-code]')).toContainText('-EnableVNC')
+    const originSelect = tqmDialog.locator('select[data-tqm-origin-select]')
+    await expect(originSelect).toBeVisible()
+    const options = await originSelect.locator('option').evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value))
+    if (options.length > 1) {
+      await originSelect.selectOption(options[1])
+      await expect(tqmDialog.locator('[data-tqm-cmd-code]')).toContainText(options[1])
+    }
+    await tqmDialog.locator('[data-tqm-cmd-tab="uninstall"]').click()
+    await expect(tqmDialog.locator('[data-tqm-cmd-tab="uninstall"]')).toHaveAttribute('aria-selected', 'true')
+    await expect(tqmDialog.locator('[data-tqm-cmd-code]')).toContainText('-Uninstall')
     await tqmDialog.getByRole('button', { name: '关闭' }).first().click()
     await expect(tqmDialog).toBeHidden()
+    if (options.length > 1) {
+      await tunnelManageBtn.click()
+      await expect(tqmDialog).toBeVisible()
+      await tqmDialog.locator('[data-tqm-toggle-commands]').click()
+      await expect(tqmDialog.locator('select[data-tqm-origin-select]')).toHaveValue(options[1])
+      await tqmDialog.locator('select[data-tqm-origin-select]').selectOption(options[0])
+      await tqmDialog.getByRole('button', { name: '关闭' }).first().click()
+      await expect(tqmDialog).toBeHidden()
+    }
     await page.unroute(`**/api/targets/${fixture.target.id}`)
 
     expect(errors).toEqual([])

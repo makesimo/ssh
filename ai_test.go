@@ -652,7 +652,7 @@ func TestPiRPCRuntimeRealBinaryIfInstalled(t *testing.T) {
 	}
 	sseBytes, _ := io.ReadAll(res.Body)
 	sseText := string(sseBytes)
-	for _, want := range []string{"event: user", "event: tool", "event: delta", "event: done", "disk-free-99G"} {
+	for _, want := range []string{"event: snapshot", `"user_message"`, "event: tool", "event: delta", "event: done", "disk-free-99G"} {
 		if !strings.Contains(sseText, want) {
 			t.Fatalf("SSE output missing %q:\n%s", want, sseText)
 		}
@@ -986,6 +986,40 @@ func TestAIMachineNoteToolsReadAndWrite(t *testing.T) {
 	}
 }
 
+func TestMachineSystemPromptSeparatesStateDashboardFromChatGenUI(t *testing.T) {
+	target := Target{
+		ID:   "srv-prod-1",
+		Name: "prod-web-01",
+		Host: "10.0.1.12",
+		Port: 22,
+		User: "ubuntu",
+	}
+
+	promptNoChatGenUI := buildMachineSystemPrompt(target, "readonly", false)
+	if !strings.Contains(promptNoChatGenUI, "[Machine State Dashboard Specification") {
+		t.Fatalf("expected standalone machine state dashboard specification when genui=false")
+	}
+	if !strings.Contains(promptNoChatGenUI, "Tabs(labels, children)") {
+		t.Fatalf("expected Tabs specification in machine dashboard prompt")
+	}
+	if strings.Contains(promptNoChatGenUI, "[Inline Interactive UI enabled for this session]") {
+		t.Fatalf("did not expect chat aiGenUISystemPrompt when genui=false")
+	}
+
+	promptWithChatGenUI := buildMachineSystemPrompt(target, "readonly", true)
+	if !strings.Contains(promptWithChatGenUI, "[Machine State Dashboard Specification") {
+		t.Fatalf("expected standalone machine state dashboard specification when genui=true")
+	}
+	if !strings.Contains(promptWithChatGenUI, "[Inline Interactive UI enabled for this session]") {
+		t.Fatalf("expected chat aiGenUISystemPrompt when genui=true")
+	}
+
+	promptChatOnly := buildMachineSystemPrompt(target, "chat", false)
+	if strings.Contains(promptChatOnly, "[Machine State Dashboard Specification") {
+		t.Fatalf("did not expect remote dashboard tool specification in chat-only mode")
+	}
+}
+
 func TestAISummarizeCommandPurpose(t *testing.T) {
 	got := summarizeCommandPurpose(`for d in /data/www/wwwroot/gm_tool; do stat -c '%y %n' $d 2>&1; find $d -maxdepth 2 -type f 2>/dev/null | head -5; done`)
 	if !strings.Contains(got, "查看目录或文件状态") || !strings.Contains(got, "查找目录中的文件") {
@@ -1291,5 +1325,15 @@ printf '{"type":"agent_end","messages":[]}\n'
 	envVal, _ := os.ReadFile(capturedEnv)
 	if string(envVal) != "" {
 		t.Fatalf("expected GATEWAY_AI_API_KEY env var not to be set, got %q", string(envVal))
+	}
+}
+
+func TestMachineSystemPromptForbidsUnpromptedDashboardWrites(t *testing.T) {
+	prompt := buildMachineSystemPrompt(Target{ID: "t1", Name: "prod-web", Host: "10.0.0.10", Port: 22, User: "root"}, "readonly", true)
+	if !strings.Contains(prompt, "STRICT TRIGGER RULE: ONLY call machine_note_write when the user explicitly asks") {
+		t.Fatalf("expected strict trigger rule in machine dashboard specification")
+	}
+	if !strings.Contains(prompt, "NEVER call machine_note_write unless the user explicitly asks") {
+		t.Fatalf("expected explicit-request rule in machine system prompt")
 	}
 }

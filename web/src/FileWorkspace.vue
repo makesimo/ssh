@@ -36,6 +36,8 @@ import {
 import { monaco, language } from './monaco'
 import FilePreview from './FilePreview.vue'
 import TextFilePreview from './TextFilePreview.vue'
+import GenUIBlock from './genui/GenUIBlock.vue'
+import './genui/genui.css'
 import FileTreeNode from './FileTreeNode.vue'
 import FileEntryIcon from './FileEntryIcon.vue'
 import DecisionDialog from './DecisionDialog.vue'
@@ -47,8 +49,18 @@ const props = defineProps<{
   theme: string
   showTree: boolean
   terminalConnected?: boolean
+  workspaceActive?: boolean
 }>()
-const emit = defineEmits<{ activity: [dirty: number, transferring: boolean]; terminal: [path: string, newTerminal: boolean]; openEditor: []; openTree: [] }>()
+const emit = defineEmits<{
+  activity: [dirty: number, transferring: boolean]
+  terminal: [path: string, newTerminal: boolean]
+  openTerminal: []
+  openEditor: []
+  openTree: []
+  dashboardSend: [prompt: string]
+  dashboardFillTerminal: [command: string]
+}>()
+const isWorkspaceActive = computed(() => props.workspaceActive !== false)
 const { decision, finish, ask } = useDecision()
 const root = ref(''),
   selected = ref(''),
@@ -449,17 +461,47 @@ function hideMenu() {
   menu.value = null
   tabMenu.value = null
 }
+function canTextPreviewDoc(doc: Document | undefined): boolean {
+  if (!doc) return false
+  return !!doc.local || textPreviewExtensions.test(doc.path)
+}
 const canTextPreviewActive = computed(() => {
   if (previewPath.value || !active.value) return false
-  return !!active.value.local || textPreviewExtensions.test(active.value.path)
+  return canTextPreviewDoc(active.value)
 })
 const activeTextPreviewOn = computed(() => {
   if (!canTextPreviewActive.value || !active.value) return false
   return textPreviewPaths.has(active.value.path)
 })
+const tabMenuDoc = computed(() => {
+  if (!tabMenu.value || tabMenu.value.kind !== 'doc') return undefined
+  return documents.value.find(d => d.path === tabMenu.value!.path)
+})
+const tabMenuCanTogglePreview = computed(() => {
+  return canTextPreviewDoc(tabMenuDoc.value)
+})
+const tabMenuPreviewOn = computed(() => {
+  if (!tabMenu.value || !tabMenuCanTogglePreview.value) return false
+  return textPreviewPaths.has(tabMenu.value.path)
+})
 const activeTextContent = computed(() => {
   void revision.value
   return active.value?.model.getValue() ?? ''
+})
+function extractGenUICode(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const fenced = trimmed.match(/^```(?:ui)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i)
+  return fenced ? fenced[1].trim() : trimmed
+}
+const activeLocalDashboardCode = computed(() => {
+  if (!active.value?.local) return ''
+  return extractGenUICode(activeTextContent.value)
+})
+watch(isWorkspaceActive, visible => {
+  if (visible) {
+    void nextTick(() => editor?.layout())
+  }
 })
 function toggleTextPreview() {
   if (!active.value || !canTextPreviewActive.value) return
@@ -468,6 +510,29 @@ function toggleTextPreview() {
     void nextTick(() => editor?.layout())
   } else {
     textPreviewPaths.add(active.value.path)
+  }
+}
+function refreshTabFromMenu() {
+  const doc = tabMenuDoc.value
+  tabMenu.value = null
+  if (!doc || doc.saving || doc.refreshing) return
+  activate(doc)
+  emit('openEditor')
+  void refreshDocument(doc)
+}
+function toggleTextPreviewFromTabMenu() {
+  const current = tabMenu.value
+  tabMenu.value = null
+  if (!current || current.kind !== 'doc') return
+  const doc = documents.value.find(d => d.path === current.path)
+  if (!doc || !canTextPreviewDoc(doc)) return
+  activate(doc)
+  emit('openEditor')
+  if (textPreviewPaths.has(doc.path)) {
+    textPreviewPaths.delete(doc.path)
+    void nextTick(() => editor?.layout())
+  } else {
+    textPreviewPaths.add(doc.path)
   }
 }
 const tabMenuHasOthers = computed(() => {
@@ -667,7 +732,7 @@ async function refreshDocument(doc = active.value, confirmed = false) {
 function openLocalNote() {
   const model = monaco.editor.createModel(
     '',
-    'markdown',
+    'javascript',
     monaco.Uri.from({
       scheme: 'local-note',
       authority: props.target.id,
@@ -1200,10 +1265,23 @@ async function saveAll() {
   }
   return !documents.value.some((d) => dirty(d))
 }
+async function syncLocalDashboardFromAI() {
+  const localDoc = documents.value.find((d) => d.local)
+  if (!localDoc || localDoc.saving) return
+  if (dirty(localDoc)) {
+    note.value = msg('machineDashboard.aiUpdatedDirtyHint')
+    return
+  }
+  await refreshDocument(localDoc, true)
+  if (!error.value) {
+    note.value = msg('machineDashboard.aiSynced')
+  }
+}
 defineExpose({
   saveAll,
   dirtyCount,
   transferring: computed(() => !!transfer.value),
+  syncLocalDashboardFromAI,
 })
 onMounted(async () => {
   void loadFavorites()
@@ -1328,7 +1406,15 @@ onBeforeUnmount(() => {
       @contextmenu.prevent="context($event, null)"
     >
       <p v-if="loading.has('$root')" class="tree-loading">{{ t('text.51958e139c9c') }}</p>
-      <p v-if="!sharedID()" class="empty-hint">{{ t('text.01f6e4f38c77') }}</p>
+      <div v-if="!sharedID()" class="tree-disconnected-state">
+        <p class="empty-hint">{{ t('text.01f6e4f38c77') }}</p>
+        <button
+          v-if="target.enabled"
+          type="button"
+          class="tree-connect-btn"
+          @click="emit('openTerminal')"
+        >＋ {{ t('text.14ee5380fc86') }}</button>
+      </div>
       <ul v-else role="tree" :aria-label="t('text.a9823260266d')">
         <FileTreeNode
           :entry="systemRoot"
@@ -1378,106 +1464,183 @@ onBeforeUnmount(() => {
       </button>
     </form>
   </aside>
-  <section class="file-editor machine-card" :aria-label="t('text.069c3fee7005')">
+  <section
+    class="file-editor machine-card"
+    :class="{ 'is-dashboard-active': isWorkspaceActive && !previewPath && !!active?.local && activeTextPreviewOn }"
+    :aria-label="t('text.069c3fee7005')"
+  >
     <div class="editor-tabbar">
-      <div class="file-tabs" role="tablist" :aria-label="t('text.6280ea55b0a0')">
-        <div
-          v-for="doc in documents"
-          :key="doc.path"
-          class="file-tab"
-          :class="{ active: !previewPath && activePath === doc.path }"
-          @contextmenu.prevent="openTabMenu($event, { kind: 'doc', path: doc.path, isNote: !!doc.local })"
-        >
-          <button
-            role="tab"
-            :aria-selected="!previewPath && activePath === doc.path"
-            :title="display(doc.location || doc.path)"
-            @click="activate(doc); emit('openEditor')"
+      <div class="editor-tabbar-left">
+        <div class="file-tabs" role="tablist" :aria-label="t('text.6280ea55b0a0')">
+          <div
+            v-for="doc in documents"
+            :key="doc.path"
+            class="file-tab"
+            :class="{ active: isWorkspaceActive && !previewPath && activePath === doc.path, 'is-dashboard': !!doc.local }"
+            @contextmenu.prevent="openTabMenu($event, { kind: 'doc', path: doc.path, isNote: !!doc.local })"
           >
-            ▤ {{ display(documentName(doc)) }}
-            <span v-if="dirty(doc)" class="dirty-dot">●</span></button
-          ><button
-            v-if="!doc.local"
-            :aria-label="display(t('text.60658f0d7dc6', [baseName(doc.path)]))"
-            :disabled="doc.saving || doc.refreshing"
-            @click="closeDoc(doc)"
+            <button
+              role="tab"
+              :aria-selected="isWorkspaceActive && !previewPath && activePath === doc.path"
+              :title="display(doc.location || doc.path)"
+              @click="activate(doc); emit('openEditor')"
+              @auxclick.middle.prevent="!doc.local && closeDoc(doc)"
+            >
+              <svg
+                v-if="doc.local"
+                class="tab-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="3" y="3" width="7" height="9" rx="1.5" />
+                <rect x="14" y="3" width="7" height="5" rx="1.5" />
+                <rect x="14" y="12" width="7" height="9" rx="1.5" />
+                <rect x="3" y="16" width="7" height="5" rx="1.5" />
+              </svg>
+              <svg
+                v-else
+                class="tab-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+                <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+                <path d="M10 9H8" />
+                <path d="M16 13H8" />
+                <path d="M16 17H8" />
+              </svg>
+              <span class="tab-label">{{ display(documentName(doc)) }}</span>
+              <span
+                v-if="doc.saving"
+                class="tab-dirty-dot is-saving"
+                :title="display(t('text.ff509c9ba052'))"
+                :aria-label="t('text.ff509c9ba052')"
+              />
+              <span
+                v-else-if="dirty(doc)"
+                class="tab-dirty-dot is-dirty"
+                :title="display(t('files.tabUnsaved'))"
+                :aria-label="t('files.tabUnsaved')"
+              />
+            </button>
+          </div>
+          <div
+            v-for="doc in previews"
+            :key="doc.path"
+            class="file-tab"
+            :class="{ active: isWorkspaceActive && previewPath === doc.path }"
+            @contextmenu.prevent="openTabMenu($event, { kind: 'preview', path: doc.path, isNote: false })"
           >
-            ×
-          </button>
+            <button
+              role="tab"
+              :aria-selected="isWorkspaceActive && previewPath === doc.path"
+              :title="doc.path"
+              @click="activatePreview(doc); emit('openEditor')"
+              @auxclick.middle.prevent="closePreview(doc)"
+            >
+              <svg
+                class="tab-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+                <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+              </svg>
+              <span class="tab-label">{{ baseName(doc.path) }}</span>
+            </button>
+          </div>
         </div>
-        <div
-          v-for="doc in previews"
-          :key="doc.path"
-          class="file-tab"
-          :class="{ active: previewPath === doc.path }"
-          @contextmenu.prevent="openTabMenu($event, { kind: 'preview', path: doc.path, isNote: false })"
-        >
-          <button role="tab" :aria-selected="previewPath === doc.path" :title="doc.path" @click="activatePreview(doc); emit('openEditor')">{{ baseName(doc.path) }}</button>
-          <button :aria-label="t('files.closePreview')" :title="doc.path" @click="closePreview(doc)">×</button>
-        </div>
-      </div>
-      <div class="editor-actions">
-        <span
-          class="editor-status"
-          :class="{ 'is-dirty': dirtyCount > 0 }"
-          :title="display(previewPath || active?.location || activePath)"
-        >{{ display(dirtyCount ? t('text.7ff0b8cf0ff5', [dirtyCount]) : t('text.1bd91a7d0c53')) }}</span>
-        <template v-if="!previewPath">
+        <div v-if="isWorkspaceActive && !previewPath && active && (dirty(active) || active.saving)" class="editor-actions">
           <button
-            v-if="canTextPreviewActive"
-            type="button"
-            class="preview-mode-btn"
-            :aria-pressed="activeTextPreviewOn"
-            :title="display(activeTextPreviewOn ? t('files.editSource') : t('files.preview'))"
-            @click="toggleTextPreview"
-          >
-            {{ display(activeTextPreviewOn ? t('files.editSource') : t('files.preview')) }}
-          </button>
-          <button
-            :aria-label="t('text.adea6b99fe8d')"
-            :title="t('text.17dc05229494')"
-            :disabled="!active || active.saving || active.refreshing"
-            @click="refreshDocument()"
-          >
-            ↻
-          </button>
-          <button
-            v-if="active && (dirty(active) || active.saving)"
             class="primary"
             :disabled="active.saving || active.refreshing"
             @click="save()"
           >
             {{ display(active.saving ? t('text.ff509c9ba052') : t('text.938f2dd3e5ce')) }}
           </button>
-        </template>
+        </div>
+      </div>
+      <div class="editor-tabbar-right">
+        <div class="terminal-tabs" role="tablist" :aria-label="t('text.528c3bb2e2d7')">
+          <slot name="extra-tabs" />
+        </div>
       </div>
     </div>
-    <div v-if="error" class="file-message error" role="alert">
-      {{ display(error)
-      }}<button :aria-label="t('text.76d59174e47d')" @click="error = ''">×</button>
-    </div>
-    <div v-else-if="note" class="file-message" role="status">
-      {{ display(note) }}<button :aria-label="t('text.453274a6f188')" @click="note = ''">×</button>
-    </div>
-    <template v-for="doc in previews" :key="doc.path">
-      <FilePreview v-show="previewPath === doc.path" :path="doc.path" :preview="doc.content" :failed="!!doc.error" @download="download(doc.path)" />
-    </template>
-    <TextFilePreview
-      v-if="!previewPath && active && activeTextPreviewOn"
-      :path="active.path"
-      :content="activeTextContent"
-      :is-note="!!active.local"
-    />
-    <div v-show="!previewPath && !activeTextPreviewOn" class="editor-container">
-      <div ref="editorElement" class="monaco-host" />
-      <div v-if="active?.local && !active.loaded" class="editor-empty">
-        {{
-          display(active.refreshing
-            ? t('text.3534428ca16c')
-            : t('text.a05f1ff0d7f4'))
-        }}
+    <div v-show="isWorkspaceActive" class="workspace-doc-body">
+      <div v-if="error" class="file-message error" role="alert">
+        {{ display(error)
+        }}<button :aria-label="t('text.76d59174e47d')" @click="error = ''">×</button>
+      </div>
+      <div v-else-if="note" class="file-message" role="status">
+        {{ display(note) }}<button :aria-label="t('text.453274a6f188')" @click="note = ''">×</button>
+      </div>
+      <template v-for="doc in previews" :key="doc.path">
+        <FilePreview v-show="previewPath === doc.path" :path="doc.path" :preview="doc.content" :failed="!!doc.error" @download="download(doc.path)" />
+      </template>
+      <div
+        v-if="!previewPath && active && activeTextPreviewOn && active.local"
+        class="machine-dashboard-stage"
+        :aria-label="t('text.b778e307964f')"
+      >
+        <div v-if="!active.loaded" class="machine-dashboard-empty">
+          <p>{{ display(active.refreshing ? t('text.3534428ca16c') : t('text.a05f1ff0d7f4')) }}</p>
+        </div>
+        <div v-else-if="activeLocalDashboardCode" class="machine-dashboard-preview">
+          <GenUIBlock
+            :code="activeLocalDashboardCode"
+            :complete="true"
+            :state-key="`machine-dashboard:${target.id}`"
+            @send="emit('dashboardSend', $event)"
+            @fill-terminal="emit('dashboardFillTerminal', $event)"
+          />
+        </div>
+        <div v-else class="machine-dashboard-empty">
+          <p>{{ display(t('machineDashboard.emptyHint')) }}</p>
+          <div class="machine-dashboard-empty-actions">
+            <button
+              type="button"
+              class="primary"
+              @click="emit('dashboardSend', t('machineDashboard.generatePrompt'))"
+            >✦ {{ display(t('machineDashboard.generateBtn')) }}</button>
+            <button
+              type="button"
+              @click="toggleTextPreview"
+            >{{ display(t('files.editSource')) }}</button>
+          </div>
+        </div>
+      </div>
+      <TextFilePreview
+        v-else-if="!previewPath && active && activeTextPreviewOn"
+        :path="active.path"
+        :content="activeTextContent"
+      />
+      <div v-show="!previewPath && !activeTextPreviewOn" class="editor-container">
+        <div ref="editorElement" class="monaco-host" />
+        <div v-if="active?.local && !active.loaded" class="editor-empty">
+          {{
+            display(active.refreshing
+              ? t('text.3534428ca16c')
+              : t('text.a05f1ff0d7f4'))
+          }}
+        </div>
       </div>
     </div>
+    <slot name="extra-body" />
   </section>
   <div
     v-if="tabMenu"
@@ -1488,6 +1651,25 @@ onBeforeUnmount(() => {
     :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }"
     @click.stop
   >
+    <template v-if="tabMenuDoc">
+      <button
+        type="button"
+        role="menuitem"
+        :disabled="tabMenuDoc.saving || tabMenuDoc.refreshing"
+        @click="refreshTabFromMenu"
+      >
+        {{ display(t('machine.refresh')) }}
+      </button>
+      <button
+        v-if="tabMenuCanTogglePreview"
+        type="button"
+        role="menuitem"
+        @click="toggleTextPreviewFromTabMenu"
+      >
+        {{ display(tabMenuPreviewOn ? t('files.editSource') : t('files.preview')) }}
+      </button>
+      <hr />
+    </template>
     <template v-if="!tabMenu.isNote">
       <button
         type="button"

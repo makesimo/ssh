@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
-test('列表选择账号与入口后复制，来源位于账号上方，右侧笔记保存', async ({ page, context }) => {
+test('列表选择账号与入口后复制，来源位于账号上方，右侧看板保存', async ({ page, context }) => {
  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
  await page.goto('/')
@@ -27,21 +27,33 @@ test('列表选择账号与入口后复制，来源位于账号上方，右侧�
    await expect(page.locator('.copy-toast')).toBeVisible()
    await expect(page.locator('.notice').filter({ hasText: '已复制' })).toHaveCount(0)
    if (selection === 'default') {
+     await expect(page.locator('.copy-toast')).toContainText('中转连接信息已复制，可交给 AI Agent 进行连接')
      const copied = await page.evaluate(() => navigator.clipboard.readText())
      const access = await (await page.request.post(`/api/targets/${fixture.target.id}/relays/default/credentials`, {data:{}})).json()
-     expect(copied === `目标名称：${fixture.target.name}\n连接参数：ssh -p ${access.ssh_port} ${access.credential.username}@${access.ssh_host || '127.0.0.1'}\n密码：${password}\n凭证有效期：永久有效`, 'Clipboard matches the connection information').toBe(true)
+     expect(copied === `目标名称：${fixture.target.name}\n连接方式：SSH 中转连接（仅对设定的 IP 开放，默认局域网）\n连接参数：ssh -p ${access.ssh_port} ${access.credential.username}@${access.ssh_host || '127.0.0.1'}\n密码：${password}\n凭证有效期：永久有效`, 'Clipboard matches the connection information').toBe(true)
    }
  }
- await row.getByRole('button', { name: '更多操作', exact: true }).click()
- await page.getByRole('menu', { name: '更多操作' }).getByRole('menuitem', { name: '笔记', exact: true }).click()
- const note = page.getByRole('dialog', { name: `${fixture.target.name} · 笔记` })
- await note.getByLabel('笔记内容').fill('列表右侧笔记验收')
- await note.getByRole('button', { name: '保存笔记' }).click()
- await expect(note.getByRole('status')).toHaveText('笔记已保存')
+ // 配置列自动后台补采硬件信息：上一行系统版本，下一行硬件规格。
+ const specBtn = row.locator('.target-spec-button')
+ await expect(specBtn.locator('.target-spec-os')).toContainText('amd64')
+ await expect(specBtn.locator('.target-spec-hw')).toContainText('2C 16G · 100G')
+
+ // 点击配置列直接打开看板，保存后配置格显示绿色圆点提示。
+ await specBtn.click()
+ const note = page.getByRole('dialog', { name: `${fixture.target.name} · 看板` })
+ await note.getByRole('tab', { name: '编辑源码', exact: true }).click()
+ await note.getByLabel('看板源码').fill('Card("列表右侧看板验收", [Tabs(["概览", "服务 (1)"], [Stack([Text("运行正常")]), Stack([Text("sshd:22")])])])')
+ await note.getByRole('button', { name: '保存看板' }).click()
+ await expect(note.getByRole('status')).toHaveText('看板已保存')
  await note.getByRole('button', { name: '关闭', exact: true }).click()
- await row.getByRole('button', { name: '更多操作', exact: true }).click()
- await page.getByRole('menu', { name: '更多操作' }).getByRole('menuitem', { name: '笔记', exact: true }).click()
- await expect(note.getByLabel('笔记内容')).toHaveValue('列表右侧笔记验收')
+ await expect(specBtn).toHaveClass(/\bhas-note\b/)
+ await expect(specBtn.locator('.dashboard-dot')).toBeVisible()
+ await specBtn.click()
+ await expect(note.locator('.genui-card')).toContainText('列表右侧看板验收')
+ await note.getByRole('tab', { name: '服务 (1)', exact: true }).click()
+ await expect(note.locator('.genui-block')).toContainText('sshd:22')
+ await note.getByRole('tab', { name: '编辑源码', exact: true }).click()
+ await expect(note.getByLabel('看板源码')).toHaveValue(/列表右侧看板验收/)
 })
 
 test('全局白名单卡片统计有效 IP，点击管理并同步删除', async ({ page }) => {

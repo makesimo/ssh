@@ -215,5 +215,15 @@ func (web *Web) hardware(w http.ResponseWriter, r *http.Request) {
 		machineFailure(w, fmt.Errorf("无法读取目标硬件信息：%w", err))
 		return
 	}
-	jsonResponse(w, 200, parseHardware(out.String()))
+	info := parseHardware(out.String())
+	if targetID := r.PathValue("id"); targetID != "" {
+		_ = web.store.SaveTargetHardware(r.Context(), targetID, TargetHardware{
+			OS:           info.OS,
+			Architecture: info.Architecture,
+			LogicalCPUs:  info.LogicalCPUs,
+			MemoryTotal:  info.MemoryTotal,
+			DiskTotal:    info.DiskTotal,
+		})
+	}
+	jsonResponse(w, 200, info)
 }

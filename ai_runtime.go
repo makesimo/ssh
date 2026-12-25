@@ -536,15 +536,15 @@ func runPiRPCRuntime(ctx context.Context, piBin string, req aiRunRequest) (aiRun
     },
     {
       name: "machine_note_read",
-      label: "Read Machine Note",
-      description: "Read the saved operational note for the current or another authorized machine in SSH Gateway.",
+      label: "Read Machine Dashboard",
+      description: "Read the persistent System State Dashboard (GenUI DSL) bound to the current or another authorized machine in SSH Gateway.",
       parameters: { type: "object", properties: { target_id: { type: "string", description: "Optional authorized target server ID (defaults to current machine)" } } }
     },
     {
       name: "machine_note_write",
-      label: "Write Machine Note",
-      description: "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note for the current or another authorized machine in SSH Gateway (mode='replace' default or 'append'). Keep notes concise and strictly fact-only (hosts/ports, paths, versions, configs, conclusions); never record troubleshooting steps, command logs, or process narration—deduplicate outdated entries instead.",
-      parameters: { type: "object", properties: { content: { type: "string" }, mode: { type: "string", enum: ["replace", "append"] }, target_id: { type: "string", description: "Optional authorized target server ID (defaults to current machine)" } }, required: ["content"] }
+      label: "Write Machine Dashboard",
+      description: "ONLY call when the user explicitly asks to record, organize, or update a machine dashboard (NEVER auto-write during normal Q&A, checks, troubleshooting, or after server changes). Update the persistent System State Dashboard (raw GenUI DSL without Markdown or ` + "```ui" + ` fences) for the current or another authorized machine. Record current server state ONLY (OS/resources, services/ports, mounts, containers/runtimes, config paths, security posture, active alerts, sync time); NEVER write troubleshooting steps, command logs, or timelines. Organize multi-category state with Tabs(labels, children) including item counts in tab labels. Always read first with machine_note_read and overwrite merged state via mode='replace'.",
+      parameters: { type: "object", properties: { content: { type: "string", description: "Pure GenUI state dashboard DSL (no Markdown, no ` + "```ui" + ` fences, state-only without timelines/steps/logs; use Tabs to separate categories and counts)" }, mode: { type: "string", enum: ["replace", "append"], description: "replace (default, strongly recommended) overwrites the full merged state dashboard; avoid append" }, target_id: { type: "string", description: "Optional authorized target server ID (defaults to current machine)" } }, required: ["content"] }
     }
   ];
   for (const tool of tools) {
@@ -1037,7 +1037,7 @@ func openAIToolDefinitions() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "machine_note_read",
-				"description": "Read the saved operational note for the current or another authorized machine in SSH Gateway.",
+				"description": "Read the persistent System State Dashboard (GenUI DSL) bound to the current or another authorized machine in SSH Gateway.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1050,12 +1050,12 @@ func openAIToolDefinitions() []map[string]any {
 			"type": "function",
 			"function": map[string]any{
 				"name":        "machine_note_write",
-				"description": "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note for the current or another authorized machine in SSH Gateway (mode: replace or append). Keep notes concise and strictly fact-only (hosts/ports, paths, versions, configs, conclusions); omit troubleshooting steps, command logs, or process narration.",
+				"description": "ONLY call when the user explicitly asks to record, organize, or update a machine dashboard (NEVER auto-write during normal Q&A, checks, troubleshooting, or after server changes). Update the persistent System State Dashboard (raw GenUI DSL without Markdown or ```ui fences) for the current or another authorized machine. Record current server state ONLY (OS/resources, services/ports, mounts, containers/runtimes, config paths, security posture, active alerts, sync time); NEVER write troubleshooting steps, command logs, or timelines. Organize multi-category state with Tabs(labels, children) including item counts in tab labels. Always read first with machine_note_read and overwrite merged state via mode=\"replace\".",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"content":   map[string]any{"type": "string", "description": "Note content to write (UTF-8 text)"},
-						"mode":      map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace (default) or append"},
+						"content":   map[string]any{"type": "string", "description": "Pure GenUI state dashboard DSL (no Markdown, no ```ui fences, state-only without timelines/steps/logs; use Tabs to separate categories and counts)"},
+						"mode":      map[string]any{"type": "string", "enum": []string{"replace", "append"}, "description": "replace (default, strongly recommended) overwrites the full merged state dashboard; avoid append"},
 						"target_id": map[string]any{"type": "string", "description": "Optional authorized target server ID (defaults to current machine)"},
 					},
 					"required": []string{"content"},
@@ -1474,12 +1474,12 @@ func runAnthropicCompat(ctx context.Context, req aiRunRequest) (aiRunResult, err
 		},
 		{
 			"name":         "machine_note_read",
-			"description":  "Read the saved operational note for the current or another authorized machine in SSH Gateway.",
+			"description":  "Read the persistent System State Dashboard (GenUI DSL) bound to the current or another authorized machine in SSH Gateway.",
 			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"target_id": map[string]any{"type": "string"}}},
 		},
 		{
 			"name":         "machine_note_write",
-			"description":  "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note (mode: replace or append), keeping it concise and strictly fact-only without troubleshooting steps, command logs, or process narration.",
+			"description":  "ONLY call when the user explicitly asks to record, organize, or update a machine dashboard (NEVER auto-write during normal Q&A, checks, troubleshooting, or after server changes). Update the persistent System State Dashboard (raw GenUI DSL without Markdown or ```ui fences): record current server state ONLY without troubleshooting steps, command logs, or timelines; organize categories and counts with Tabs(labels, children); always read first and save merged state via mode=\"replace\".",
 			"input_schema": map[string]any{"type": "object", "properties": map[string]any{"content": map[string]any{"type": "string"}, "mode": map[string]any{"type": "string", "enum": []string{"replace", "append"}}, "target_id": map[string]any{"type": "string"}}, "required": []string{"content"}},
 		},
 		{
@@ -1701,12 +1701,12 @@ func runGeminiCompat(ctx context.Context, req aiRunRequest) (aiRunResult, error)
 		},
 		{
 			"name":        "machine_note_read",
-			"description": "Read the saved operational note for the current or another authorized machine in SSH Gateway.",
+			"description": "Read the persistent System State Dashboard (GenUI DSL) bound to the current or another authorized machine in SSH Gateway.",
 			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"target_id": map[string]any{"type": "STRING"}}},
 		},
 		{
 			"name":        "machine_note_write",
-			"description": "ONLY call when the user explicitly asks to record or update a machine note (never auto-write). Update the saved operational note (mode: replace or append), keeping it concise and strictly fact-only without troubleshooting steps, command logs, or process narration.",
+			"description": "ONLY call when the user explicitly asks to record, organize, or update a machine dashboard (NEVER auto-write during normal Q&A, checks, troubleshooting, or after server changes). Update the persistent System State Dashboard (raw GenUI DSL without Markdown or ```ui fences): record current server state ONLY without troubleshooting steps, command logs, or timelines; organize categories and counts with Tabs(labels, children); always read first and save merged state via mode=\"replace\".",
 			"parameters":  map[string]any{"type": "OBJECT", "properties": map[string]any{"content": map[string]any{"type": "STRING"}, "mode": map[string]any{"type": "STRING"}, "target_id": map[string]any{"type": "STRING"}}, "required": []string{"content"}},
 		},
 		{

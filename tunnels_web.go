@@ -32,6 +32,7 @@ func (web *Web) tunnelRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/tunnels/{id}/reveal", web.administrator(web.revealTunnelToken))
 	mux.HandleFunc("POST /api/tunnels/{id}/rotate", web.administrator(web.rotateTunnelToken))
 	mux.HandleFunc("POST /api/tunnels/{id}/disconnect", web.administrator(web.disconnectTunnel))
+	mux.HandleFunc("POST /api/tunnels/{id}/uninstall-agent", web.administrator(web.uninstallTunnelAgent))
 	mux.HandleFunc("POST /api/tunnels/{id}/unbind", web.administrator(web.unbindTunnel))
 	mux.HandleFunc("POST /api/tunnels/{id}/install-vnc", web.administrator(web.installTunnelVNC))
 	mux.HandleFunc("POST /api/tunnels/{id}/uninstall-vnc", web.administrator(web.uninstallTunnelVNC))
@@ -430,6 +431,10 @@ func (web *Web) updateTunnel(w http.ResponseWriter, r *http.Request) {
 
 func (web *Web) deleteTunnel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if _, err := web.store.CanDeleteTunnel(r.Context(), id); err != nil {
+		machineFailure(w, err)
+		return
+	}
 	if err := web.store.DeleteTunnel(r.Context(), id); err != nil {
 		machineFailure(w, err)
 		return
@@ -484,6 +489,7 @@ func (web *Web) syncTunnelVNCPassword(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "同步通道 VNC 密码失败："+err.Error())
 		return
 	}
+	web.store.SetTunnelVNCInstalled(r.Context(), tunnelID, pwd != "")
 	if pwd != "" {
 		web.store.logEvent(tunnelID, sourceIP(r), "通道已同步托管 VNC 密码："+tunnelName)
 	} else {
@@ -677,13 +683,23 @@ func (web *Web) connectTunnel(w http.ResponseWriter, r *http.Request) {
 	client := ssh.NewClient(clientConn, chans, reqs)
 
 	now := time.Now().UTC()
+	var reportedVNC *bool
+	switch strings.TrimSpace(r.Header.Get("X-Tunnel-VNC")) {
+	case "1", "true":
+		v := true
+		reportedVNC = &v
+	case "0", "false":
+		v := false
+		reportedVNC = &v
+	}
 	meta := tunnelMeta{
-		RemoteAddr: sourceIP(r),
-		LocalIPs:   parseTunnelLocalIPs(r.Header.Get("X-Tunnel-Local-IPs")),
-		Hostname:   cleanTunnelHeaderField(r.Header.Get("X-Tunnel-Hostname"), 128),
-		OS:         cleanTunnelHeaderField(r.Header.Get("X-Tunnel-OS"), 32),
-		Arch:       cleanTunnelHeaderField(r.Header.Get("X-Tunnel-Arch"), 32),
-		Version:    cleanTunnelHeaderField(r.Header.Get("X-Tunnel-Version"), 32),
+		RemoteAddr:   sourceIP(r),
+		LocalIPs:     parseTunnelLocalIPs(r.Header.Get("X-Tunnel-Local-IPs")),
+		Hostname:     cleanTunnelHeaderField(r.Header.Get("X-Tunnel-Hostname"), 128),
+		OS:           cleanTunnelHeaderField(r.Header.Get("X-Tunnel-OS"), 32),
+		Arch:         cleanTunnelHeaderField(r.Header.Get("X-Tunnel-Arch"), 32),
+		Version:      cleanTunnelHeaderField(r.Header.Get("X-Tunnel-Version"), 32),
+		VNCInstalled: reportedVNC,
 	}
 	sess := &tunnelSession{
 		id:            tunnelID,
@@ -702,13 +718,25 @@ func (web *Web) connectTunnel(w http.ResponseWriter, r *http.Request) {
 		web.store.tunnelHub().unregister(tunnelID, sess.connID)
 		sess.close()
 		touchCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		web.store.touchTunnelSeen(touchCtx, tunnelID, meta)
+		web.store.touchTunnelSeen(touchCtx, tunnelID, sess.snapshotMeta())
 		cancel()
 		web.store.logEvent(tunnelID, meta.RemoteAddr, "反连通道已下线："+tunnelName)
 	}()
 
-	web.store.touchTunnelSeen(connCtx, tunnelID, meta)
+	web.store.touchTunnelSeen(connCtx, tunnelID, sess.snapshotMeta())
 	web.store.logEvent(tunnelID, meta.RemoteAddr, "反连通道已上线："+tunnelName)
+
+	// 兼容尚未上报 X-Tunnel-VNC 的旧版 Windows 客户端：上线后自动通过隧道探测一次 VNC 端口就绪状态。
+	if reportedVNC == nil && strings.EqualFold(meta.OS, "windows") {
+		go func() {
+			probeCtx, cancel := context.WithTimeout(connCtx, 1500*time.Millisecond)
+			defer cancel()
+			ready := web.probeTunnelVNCReady(probeCtx, tunnelID, TunnelAgentVNCPort)
+			if connCtx.Err() == nil && sess.setVNCInstalled(ready) {
+				web.store.SetTunnelVNCInstalled(connCtx, tunnelID, ready)
+			}
+		}()
+	}
 
 	// 接收内网通道程序发起的“服务器端口带下去”转发连接请求。
 	forwardChans := client.HandleChannelOpen(tunnelForwardChannelType)
@@ -773,16 +801,24 @@ func (web *Web) connectTunnel(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if len(res.reply) > 0 {
-					var reports []tunnelForwardReport
-					if json.Unmarshal(res.reply, &reports) == nil {
-						sess.applyForwardReports(reports)
+					var hbReply tunnelKeepaliveReply
+					if res.reply[0] == '{' && json.Unmarshal(res.reply, &hbReply) == nil {
+						sess.applyForwardReports(hbReply.Forwards)
+						if hbReply.VNCInstalled != nil && sess.setVNCInstalled(*hbReply.VNCInstalled) {
+							web.store.SetTunnelVNCInstalled(connCtx, tunnelID, *hbReply.VNCInstalled)
+						}
+					} else {
+						var reports []tunnelForwardReport
+						if json.Unmarshal(res.reply, &reports) == nil {
+							sess.applyForwardReports(reports)
+						}
 					}
 				}
 				hbTime := time.Now().UTC()
 				sess.recordHeartbeat(hbTime, time.Since(start))
 				if hbTime.Sub(lastDBTouch) >= time.Minute {
 					lastDBTouch = hbTime
-					web.store.touchTunnelSeen(connCtx, tunnelID, meta)
+					web.store.touchTunnelSeen(connCtx, tunnelID, sess.snapshotMeta())
 				}
 			}
 		}
@@ -1058,7 +1094,9 @@ const tunnelWindowsPowerShellInstallScript = `param(
   [switch]$SkipDesktopShortcut,
   [switch]$AllowAll,
   [switch]$Insecure,
-  [switch]$Uninstall
+  [switch]$Uninstall,
+  [switch]$UninstallVNC,
+  [switch]$KeepVNC
 )
 
 $ErrorActionPreference = "Stop"
@@ -1090,13 +1128,60 @@ $DesktopDir = [Environment]::GetFolderPath('CommonDesktopDirectory')
 if ([string]::IsNullOrWhiteSpace($DesktopDir)) { $DesktopDir = [Environment]::GetFolderPath('Desktop') }
 $DesktopShortcut = Join-Path $DesktopDir "SSH Gateway - $SafeShortcutSuffix.lnk"
 
+function Invoke-NativeTool {
+  param([string]$FileName, [string]$Arguments, [int]$TimeoutMs = 10000)
+  try {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if ($null -ne $p) {
+      if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch {} }
+      $p.Dispose()
+    }
+  } catch {}
+}
+
+function Get-TunnelServiceCandidates {
+  param([string]$PrimaryService)
+  $svcSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  foreach ($n in @($PrimaryService, 'ssh-ai-agent', 'ssh-gateway-tunnel')) {
+    if (-not [string]::IsNullOrWhiteSpace($n)) { [void]$svcSet.Add($n.Trim()) }
+  }
+  try {
+    $svcRegItems = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\*' -Name ImagePath -ErrorAction SilentlyContinue
+    foreach ($item in $svcRegItems) {
+      $img = [string]$item.ImagePath
+      if ($img -and ($img.IndexOf('ssh-ai-agent', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $img.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+        if ($item.PSChildName) { [void]$svcSet.Add([string]$item.PSChildName) }
+      }
+    }
+  } catch {}
+  try {
+    $wmiSvcs = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue
+    foreach ($ws in $wmiSvcs) {
+      $pn = [string]$ws.PathName
+      if ($pn -and ($pn.IndexOf('ssh-ai-agent', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $pn.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+        if ($ws.Name) { [void]$svcSet.Add([string]$ws.Name) }
+      }
+    }
+  } catch {}
+  return $svcSet
+}
+
 function Stop-TunnelTrayProcess {
   param([string]$ScriptPath)
   try {
-    $procs = Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue
+    $procs = Get-CimInstance Win32_Process -Filter "Name='wscript.exe' OR Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue
     foreach ($p in $procs) {
       if ($p.ProcessId -eq $PID) { continue }
-      if ($p.CommandLine -and ($p.CommandLine.IndexOf($ScriptPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($p.CommandLine.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $p.CommandLine.IndexOf('.tray.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0))) {
+      $cl = [string]$p.CommandLine
+      if ($cl -and (($ScriptPath -and $cl.IndexOf($ScriptPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or $cl.IndexOf('.tray.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cl.IndexOf('.tray.vbs', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($cl.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $cl.IndexOf('tray', [System.StringComparison]::OrdinalIgnoreCase) -ge 0))) {
+        Invoke-NativeTool 'taskkill.exe' ('/F /T /PID ' + $p.ProcessId)
         Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
       }
     }
@@ -1105,20 +1190,31 @@ function Stop-TunnelTrayProcess {
 
 function Stop-TunnelAgentProcess {
   param([string]$ExePath)
-  try {
-    $procs = Get-CimInstance Win32_Process -Filter "Name='ssh-ai-agent.exe'" -ErrorAction SilentlyContinue
-    foreach ($p in $procs) {
-      if (-not $ExePath -or -not $p.ExecutablePath -or $p.ExecutablePath.Equals($ExePath, [System.StringComparison]::OrdinalIgnoreCase)) {
-        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+  for ($attempt = 0; $attempt -lt 8; $attempt++) {
+    Invoke-NativeTool 'taskkill.exe' '/F /IM ssh-ai-agent.exe'
+    Invoke-NativeTool 'taskkill.exe' '/F /IM ssh-ai-agent-arm64.exe'
+    Get-Process -Name 'ssh-ai-agent', 'ssh-ai-agent-arm64' -ErrorAction SilentlyContinue |
+      Where-Object { $_.Id -ne $PID } |
+      ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+    try {
+      $procs = Get-CimInstance Win32_Process -Filter "Name='ssh-ai-agent.exe' OR Name='ssh-ai-agent-arm64.exe'" -ErrorAction SilentlyContinue
+      foreach ($p in $procs) {
+        if ($p.ProcessId -ne $PID) {
+          Invoke-NativeTool 'taskkill.exe' ('/F /PID ' + $p.ProcessId)
+          Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        }
       }
-    }
-  } catch {}
+    } catch {}
+    $remaining = @(Get-Process -Name 'ssh-ai-agent', 'ssh-ai-agent-arm64' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID })
+    if ($remaining.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 350
+  }
 }
 
 function Remove-TightVncService {
   try {
-    $svc = Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue
-    if ($svc) { Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue }
+    Invoke-NativeTool 'sc.exe' 'failure tvnserver reset= 0 actions= ""'
+    Invoke-NativeTool 'sc.exe' 'stop tvnserver'
     $roots = @(
       'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
       'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
@@ -1127,39 +1223,87 @@ function Remove-TightVncService {
       $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*TightVNC*' }
       foreach ($item in $items) {
         if ($item.PSChildName -match '^\{[0-9A-Fa-f-]+\}$') {
-          Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $item.PSChildName, '/qn', '/norestart') -Wait | Out-Null
+          Invoke-NativeTool 'msiexec.exe' ('/x ' + $item.PSChildName + ' /qn /norestart') 60000
         }
       }
     }
-    if (Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue) {
-      & sc.exe stop tvnserver 2>$null | Out-Null
-      & sc.exe delete tvnserver 2>$null | Out-Null
-    }
-    if (Test-Path 'HKLM:\SOFTWARE\TightVNC') {
-      Remove-Item -Path 'HKLM:\SOFTWARE\TightVNC' -Recurse -Force -ErrorAction SilentlyContinue
+    Invoke-NativeTool 'sc.exe' 'stop tvnserver'
+    Invoke-NativeTool 'sc.exe' 'delete tvnserver'
+    Invoke-NativeTool 'taskkill.exe' '/F /IM tvnserver.exe'
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\TightVNC') {
+      Remove-Item -LiteralPath 'HKLM:\SOFTWARE\TightVNC' -Recurse -Force -ErrorAction SilentlyContinue
     }
   } catch {}
 }
 
 if ($Uninstall) {
+  $ErrorActionPreference = 'SilentlyContinue'
+  $liveAgentBins = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  [void]$liveAgentBins.Add($BinPath)
+  Get-Process -Name 'ssh-ai-agent', 'ssh-ai-agent-arm64' -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($_.Path) { [void]$liveAgentBins.Add([string]$_.Path) }
+  }
+  $svcCandidates = Get-TunnelServiceCandidates -PrimaryService $Service
+  foreach ($s in $svcCandidates) {
+    Invoke-NativeTool 'sc.exe' ('failure "' + $s + '" reset= 0 actions= ""')
+    Invoke-NativeTool 'sc.exe' ('failureflag "' + $s + '" 0')
+    Invoke-NativeTool 'sc.exe' ('config "' + $s + '" start= disabled')
+  }
   Stop-TunnelTrayProcess -ScriptPath $TrayScript
-  try { Remove-ItemProperty -Path $RunRegPath -Name $RunRegName -ErrorAction SilentlyContinue } catch {}
-  try { Remove-ItemProperty -Path $UserRunRegPath -Name $RunRegName -ErrorAction SilentlyContinue } catch {}
-  if (Test-Path $DesktopShortcut) { Remove-Item -Force $DesktopShortcut -ErrorAction SilentlyContinue }
-  Remove-TightVncService
-  try { Stop-Service -Name $Service -Force -ErrorAction SilentlyContinue } catch {}
-  & sc.exe stop $Service 2>$null | Out-Null
+  foreach ($regTarget in @($RunRegPath, $UserRunRegPath)) {
+    foreach ($rn in @($RunRegName, 'ssh-ai-agent-Tray', 'ssh-gateway-tunnel-Tray')) {
+      Remove-ItemProperty -Path $regTarget -Name $rn -ErrorAction SilentlyContinue
+    }
+  }
+  if (Test-Path -LiteralPath $DesktopShortcut) { Remove-Item -LiteralPath $DesktopShortcut -Force -ErrorAction SilentlyContinue }
+  foreach ($deskScope in @('CommonDesktopDirectory', 'Desktop')) {
+    try {
+      $dDir = [Environment]::GetFolderPath($deskScope)
+      if (-not [string]::IsNullOrWhiteSpace($dDir) -and (Test-Path -LiteralPath $dDir)) {
+        Get-ChildItem -LiteralPath $dDir -Filter 'SSH Gateway - *.lnk' -ErrorAction SilentlyContinue |
+          ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+      }
+    } catch {}
+  }
+  if (-not $KeepVNC) {
+    Remove-TightVncService
+  }
+  foreach ($s in $svcCandidates) {
+    Invoke-NativeTool 'sc.exe' ('stop "' + $s + '"')
+  }
   Start-Sleep -Milliseconds 500
-  if (Test-Path $BinPath) {
-    & $BinPath -service-uninstall -service-name $Service 2>$null | Out-Null
+  if (Test-Path -LiteralPath $BinPath) {
+    foreach ($s in $svcCandidates) {
+      Invoke-NativeTool $BinPath ('-service-uninstall -service-name "' + $s + '"') 12000
+    }
   }
-  & sc.exe delete $Service 2>$null | Out-Null
+  foreach ($s in $svcCandidates) {
+    Invoke-NativeTool 'sc.exe' ('delete "' + $s + '"')
+  }
   Stop-TunnelAgentProcess -ExePath $BinPath
-  Start-Sleep -Milliseconds 300
-  foreach ($f in @($EnvFile, $TrayScript, $TrayLauncher, $VncScript, $UninstallScript)) {
-    if (Test-Path $f) { Remove-Item -Force $f -ErrorAction SilentlyContinue }
+  [GC]::Collect()
+  [GC]::WaitForPendingFinalizers()
+  foreach ($s in $svcCandidates) {
+    Invoke-NativeTool 'sc.exe' ('delete "' + $s + '"')
   }
-  Write-Host "Removed Windows service, TightVNC, processes, tray icon, and desktop shortcut: $Service"
+  for ($rmTry = 0; $rmTry -lt 6; $rmTry++) {
+    foreach ($eb in $liveAgentBins) {
+      if ($eb -and (Test-Path -LiteralPath $eb)) { Remove-Item -LiteralPath $eb -Force -ErrorAction SilentlyContinue }
+    }
+    foreach ($f in @($BinPath, $HostKeyFile, $EnvFile, $TrayScript, $TrayLauncher, $VncScript, $UninstallScript)) {
+      if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    }
+    if (Test-Path -LiteralPath $InstallDir) {
+      Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    if (-not (Test-Path -LiteralPath $BinPath)) { break }
+    Start-Sleep -Milliseconds 250
+  }
+  if (Test-Path -LiteralPath $InstallDir) {
+    Remove-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
+  }
+  Write-Host "Removed Windows service, TightVNC, ssh-ai-agent processes, binary, tray icon, and desktop shortcut: $Service"
   exit 0
 }
 
@@ -1208,9 +1352,13 @@ if (-not [string]::IsNullOrWhiteSpace($expectedSha)) {
   }
 }
 
-# Stop existing service before replacing the binary.
-& sc.exe stop $Service 2>$null | Out-Null
+# Stop existing service and any running ssh-ai-agent process before replacing the binary.
+foreach ($oldSvc in (Get-TunnelServiceCandidates -PrimaryService $Service)) {
+  Invoke-NativeTool 'sc.exe' ('failure "' + $oldSvc + '" reset= 0 actions= ""')
+  Invoke-NativeTool 'sc.exe' ('stop "' + $oldSvc + '"')
+}
 Start-Sleep -Milliseconds 500
+Stop-TunnelAgentProcess -ExePath $BinPath
 Move-Item -Force $TmpBin $BinPath
 
 $envLines = @(
@@ -1348,10 +1496,17 @@ $escapedShortcut = $DesktopShortcut.Replace("'", "''")
 $escapedRunName = $RunRegName.Replace("'", "''")
 $escapedFriendly = $FriendlyName.Replace("'", "''")
 
+$escapedInstallDir = $InstallDir.Replace("'", "''")
+$escapedHostKey = $HostKeyFile.Replace("'", "''")
+
 $uninstallBody = @'
+param([switch]$KeepVNC)
 $ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
 $svcName = '__SERVICE__'
+$installDir = '__INSTALL_DIR__'
 $binPath = '__BIN__'
+$hostKeyFile = '__HOSTKEY__'
 $envFile = '__ENV__'
 $trayScript = '__TRAY_SCRIPT__'
 $trayLauncher = '__TRAY_LAUNCHER__'
@@ -1360,56 +1515,149 @@ $uninstallFile = '__UNINSTALL__'
 $shortcutPath = '__SHORTCUT__'
 $runRegPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $runRegName = '__RUN_NAME__'
+
+function Invoke-NativeTool {
+  param([string]$FileName, [string]$Arguments, [int]$TimeoutMs = 10000)
+  try {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    if ($null -ne $p) {
+      if (-not $p.WaitForExit($TimeoutMs)) { try { $p.Kill() } catch {} }
+      $p.Dispose()
+    }
+  } catch {}
+}
+
+$svcSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($n in @($svcName, 'ssh-ai-agent', 'ssh-gateway-tunnel')) {
+  if (-not [string]::IsNullOrWhiteSpace($n)) { [void]$svcSet.Add($n.Trim()) }
+}
 try {
-  $procs = Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue
+  $svcRegItems = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\*' -Name ImagePath -ErrorAction SilentlyContinue
+  foreach ($item in $svcRegItems) {
+    $img = [string]$item.ImagePath
+    if ($img -and ($img.IndexOf('ssh-ai-agent', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $img.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+      if ($item.PSChildName) { [void]$svcSet.Add([string]$item.PSChildName) }
+    }
+  }
+} catch {}
+try {
+  $wmiSvcs = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue
+  foreach ($ws in $wmiSvcs) {
+    $pn = [string]$ws.PathName
+    if ($pn -and ($pn.IndexOf('ssh-ai-agent', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $pn.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+      if ($ws.Name) { [void]$svcSet.Add([string]$ws.Name) }
+    }
+  }
+} catch {}
+
+foreach ($s in $svcSet) {
+  Invoke-NativeTool 'sc.exe' ('failure "' + $s + '" reset= 0 actions= ""')
+  Invoke-NativeTool 'sc.exe' ('failureflag "' + $s + '" 0')
+  Invoke-NativeTool 'sc.exe' ('config "' + $s + '" start= disabled')
+}
+
+try {
+  $procs = Get-CimInstance Win32_Process -Filter "Name='wscript.exe' OR Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue
   foreach ($p in $procs) {
     if ($p.ProcessId -eq $PID) { continue }
-    if ($p.CommandLine -and ($p.CommandLine.IndexOf($trayScript, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($p.CommandLine.IndexOf('SSHGatewayTunnel', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $p.CommandLine.IndexOf('.tray.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0))) {
+    $cl = [string]$p.CommandLine
+    if ($cl -and ($cl.IndexOf($trayScript, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cl.IndexOf($trayLauncher, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cl.IndexOf('.tray.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cl.IndexOf('.tray.vbs', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
+      Invoke-NativeTool 'taskkill.exe' ('/F /T /PID ' + $p.ProcessId)
       Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
   }
 } catch {}
-Remove-ItemProperty -Path $runRegPath -Name $runRegName -ErrorAction SilentlyContinue
-Remove-ItemProperty -Path 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name $runRegName -ErrorAction SilentlyContinue
-if (Test-Path $shortcutPath) { Remove-Item -Force $shortcutPath -ErrorAction SilentlyContinue }
-try {
-  $tvnSvc = Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue
-  if ($tvnSvc) { Stop-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue }
-  foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
-    $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*TightVNC*' }
-    foreach ($item in $items) {
-      if ($item.PSChildName -match '^\{[0-9A-Fa-f-]+\}$') {
-        Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $item.PSChildName, '/qn', '/norestart') -Wait | Out-Null
+
+foreach ($rp in @($runRegPath, 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run')) {
+  foreach ($rn in @($runRegName, 'ssh-ai-agent-Tray', 'ssh-gateway-tunnel-Tray')) {
+    Remove-ItemProperty -Path $rp -Name $rn -ErrorAction SilentlyContinue
+  }
+}
+if (Test-Path -LiteralPath $shortcutPath) { Remove-Item -LiteralPath $shortcutPath -Force -ErrorAction SilentlyContinue }
+foreach ($deskScope in @('CommonDesktopDirectory', 'Desktop')) {
+  try {
+    $dDir = [Environment]::GetFolderPath($deskScope)
+    if (-not [string]::IsNullOrWhiteSpace($dDir) -and (Test-Path -LiteralPath $dDir)) {
+      Get-ChildItem -LiteralPath $dDir -Filter 'SSH Gateway - *.lnk' -ErrorAction SilentlyContinue |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+    }
+  } catch {}
+}
+
+if (-not $KeepVNC) {
+  try {
+    Invoke-NativeTool 'sc.exe' 'failure tvnserver reset= 0 actions= ""'
+    Invoke-NativeTool 'sc.exe' 'stop tvnserver'
+    foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+      $items = Get-ItemProperty -Path $root -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*TightVNC*' }
+      foreach ($item in $items) {
+        if ($item.PSChildName -match '^\{[0-9A-Fa-f-]+\}$') {
+          Invoke-NativeTool 'msiexec.exe' ('/x ' + $item.PSChildName + ' /qn /norestart') 60000
+        }
       }
     }
-  }
-  if (Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue) {
-    & sc.exe stop tvnserver 2>$null | Out-Null
-    & sc.exe delete tvnserver 2>$null | Out-Null
-  }
-  if (Test-Path 'HKLM:\SOFTWARE\TightVNC') { Remove-Item -Path 'HKLM:\SOFTWARE\TightVNC' -Recurse -Force -ErrorAction SilentlyContinue }
-} catch {}
-Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
-& sc.exe stop $svcName 2>$null | Out-Null
+    Invoke-NativeTool 'sc.exe' 'stop tvnserver'
+    Invoke-NativeTool 'sc.exe' 'delete tvnserver'
+    Invoke-NativeTool 'taskkill.exe' '/F /IM tvnserver.exe'
+    if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\TightVNC') { Remove-Item -LiteralPath 'HKLM:\SOFTWARE\TightVNC' -Recurse -Force -ErrorAction SilentlyContinue }
+  } catch {}
+}
+
+foreach ($s in $svcSet) {
+  Invoke-NativeTool 'sc.exe' ('stop "' + $s + '"')
+}
 Start-Sleep -Milliseconds 500
-if (Test-Path $binPath) {
-  & $binPath -service-uninstall -service-name $svcName 2>$null | Out-Null
-}
-& sc.exe delete $svcName 2>$null | Out-Null
-try {
-  $agentProcs = Get-CimInstance Win32_Process -Filter "Name='ssh-ai-agent.exe'" -ErrorAction SilentlyContinue
-  foreach ($ap in $agentProcs) {
-    if (-not $ap.ExecutablePath -or $ap.ExecutablePath.Equals($binPath, [System.StringComparison]::OrdinalIgnoreCase)) {
-      Stop-Process -Id $ap.ProcessId -Force -ErrorAction SilentlyContinue
-    }
+if (Test-Path -LiteralPath $binPath) {
+  foreach ($s in $svcSet) {
+    Invoke-NativeTool $binPath ('-service-uninstall -service-name "' + $s + '"') 12000
   }
-} catch {}
-Start-Sleep -Milliseconds 300
-foreach ($f in @($envFile, $trayScript, $trayLauncher, $vncScript)) {
-  if (Test-Path $f) { Remove-Item -Force $f -ErrorAction SilentlyContinue }
 }
-Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ping -n 2 127.0.0.1 >nul & del /f /q "' + $uninstallFile + '"') -WindowStyle Hidden
-'@.Replace('__SERVICE__', $escapedService).Replace('__BIN__', $escapedBin).Replace('__ENV__', $escapedEnv).Replace('__TRAY_SCRIPT__', $escapedTrayScript).Replace('__TRAY_LAUNCHER__', $escapedTrayLauncher).Replace('__VNC_SCRIPT__', $escapedVncScript).Replace('__UNINSTALL__', $escapedUninstall).Replace('__SHORTCUT__', $escapedShortcut).Replace('__RUN_NAME__', $escapedRunName)
+foreach ($s in $svcSet) {
+  Invoke-NativeTool 'sc.exe' ('delete "' + $s + '"')
+}
+
+for ($attempt = 0; $attempt -lt 8; $attempt++) {
+  Invoke-NativeTool 'taskkill.exe' '/F /IM ssh-ai-agent.exe'
+  Invoke-NativeTool 'taskkill.exe' '/F /IM ssh-ai-agent-arm64.exe'
+  Get-Process -Name 'ssh-ai-agent', 'ssh-ai-agent-arm64' -ErrorAction SilentlyContinue |
+    Where-Object { $_.Id -ne $PID } |
+    ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+  try {
+    $agentProcs = Get-CimInstance Win32_Process -Filter "Name='ssh-ai-agent.exe' OR Name='ssh-ai-agent-arm64.exe'" -ErrorAction SilentlyContinue
+    foreach ($ap in $agentProcs) {
+      if ($ap.ProcessId -ne $PID) {
+        Invoke-NativeTool 'taskkill.exe' ('/F /PID ' + $ap.ProcessId)
+        Stop-Process -Id $ap.ProcessId -Force -ErrorAction SilentlyContinue
+      }
+    }
+  } catch {}
+  $remaining = @(Get-Process -Name 'ssh-ai-agent', 'ssh-ai-agent-arm64' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID })
+  if ($remaining.Count -eq 0) { break }
+  Start-Sleep -Milliseconds 350
+}
+
+[GC]::Collect()
+[GC]::WaitForPendingFinalizers()
+foreach ($s in $svcSet) {
+  Invoke-NativeTool 'sc.exe' ('delete "' + $s + '"')
+}
+
+for ($rmTry = 0; $rmTry -lt 6; $rmTry++) {
+  foreach ($f in @($binPath, $hostKeyFile, $envFile, $trayScript, $trayLauncher, $vncScript)) {
+    if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+  }
+  if (-not (Test-Path -LiteralPath $binPath)) { break }
+  Start-Sleep -Milliseconds 250
+}
+Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ping -n 2 127.0.0.1 >nul & taskkill.exe /F /IM ssh-ai-agent.exe >nul 2>&1 & del /f /q "' + $binPath + '" "' + $uninstallFile + '" >nul 2>&1 & rmdir "' + $installDir + '" >nul 2>&1') -WindowStyle Hidden
+'@.Replace('__SERVICE__', $escapedService).Replace('__INSTALL_DIR__', $escapedInstallDir).Replace('__BIN__', $escapedBin).Replace('__HOSTKEY__', $escapedHostKey).Replace('__ENV__', $escapedEnv).Replace('__TRAY_SCRIPT__', $escapedTrayScript).Replace('__TRAY_LAUNCHER__', $escapedTrayLauncher).Replace('__VNC_SCRIPT__', $escapedVncScript).Replace('__UNINSTALL__', $escapedUninstall).Replace('__SHORTCUT__', $escapedShortcut).Replace('__RUN_NAME__', $escapedRunName)
 [System.IO.File]::WriteAllText($UninstallScript, $uninstallBody, [System.Text.UTF8Encoding]::new($true))
 
 # Write local VNC management script (install / reinstall / uninstall with random password synced to gateway).
@@ -1569,14 +1817,19 @@ $DisplayLabel = '__FRIENDLY__'
 $VncScript = '__VNC_SCRIPT__'
 $UninstallScript = '__UNINSTALL__'
 $MutexName = 'Global\SSHGatewayTray_' + $ServiceName
+$script:ExitingForUninstall = $false
+$script:TrayIcon = $null
 
 function Get-ServiceState {
   param([string]$Name = $ServiceName)
+  $s = $null
   try {
     $s = Get-Service -Name $Name -ErrorAction Stop
     return [string]$s.Status
   } catch {
     return 'NotInstalled'
+  } finally {
+    if ($null -ne $s) { try { $s.Dispose() } catch {} }
   }
 }
 
@@ -1624,15 +1877,24 @@ function Invoke-ElevatedServiceAction {
 }
 
 function Invoke-UninstallAction {
+  $nl = [Environment]::NewLine
   $confirm = [System.Windows.Forms.MessageBox]::Show(
-    "确定要卸载通道服务「$DisplayLabel」（$ServiceName）并移除托盘图标与桌面快捷方式吗？",
+    "确定要卸载通道服务「$DisplayLabel」（$ServiceName）并移除托盘图标与桌面快捷方式吗？$nl$nl• 点击「是(Y)」：同时卸载通道服务与本机 TightVNC$nl• 点击「否(N)」：仅卸载通道服务（保留本机 VNC）$nl• 点击「取消」：不执行卸载",
     "卸载 SSH Gateway 通道",
-    [System.Windows.Forms.MessageBoxButtons]::YesNo,
+    [System.Windows.Forms.MessageBoxButtons]::YesNoCancel,
     [System.Windows.Forms.MessageBoxIcon]::Warning
   )
-  if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return $false }
+  if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes -and $confirm -ne [System.Windows.Forms.DialogResult]::No) { return $false }
   try {
-    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$UninstallScript) -Verb RunAs | Out-Null
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $extraFlag = if ($confirm -eq [System.Windows.Forms.DialogResult]::No) { ' -KeepVNC' } else { '' }
+    $argLine = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $UninstallScript + '"' + $extraFlag
+    if ($isAdmin) {
+      Start-Process -FilePath 'powershell.exe' -ArgumentList $argLine -WindowStyle Hidden | Out-Null
+    } else {
+      Start-Process -FilePath 'powershell.exe' -ArgumentList $argLine -Verb RunAs | Out-Null
+    }
+    $script:ExitingForUninstall = $true
     return $true
   } catch {
     [System.Windows.Forms.MessageBox]::Show("卸载取消或失败：$($_.Exception.Message)", "SSH Gateway", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
@@ -1769,7 +2031,14 @@ function New-ControlForm {
   $btnStart.Add_Click(({ Invoke-ElevatedServiceAction -Action 'start'; & $syncUI }).GetNewClosure())
   $btnStop.Add_Click(({ Invoke-ElevatedServiceAction -Action 'stop'; & $syncUI }).GetNewClosure())
   $btnRestart.Add_Click(({ Invoke-ElevatedServiceAction -Action 'restart'; & $syncUI }).GetNewClosure())
-  $btnUninstall.Add_Click(({ if (Invoke-UninstallAction) { $form.Close() } }).GetNewClosure())
+  $btnUninstall.Add_Click(({
+    if (Invoke-UninstallAction) {
+      $formTimer.Stop()
+      if ($null -ne $script:TrayIcon) { $script:TrayIcon.Visible = $false }
+      $form.Close()
+      [System.Windows.Forms.Application]::Exit()
+    }
+  }).GetNewClosure())
   $btnVncInstall.Add_Click(({ Invoke-VncAction -Action 'install'; & $syncUI }).GetNewClosure())
   $btnVncReinstall.Add_Click(({ Invoke-VncAction -Action 'reinstall'; & $syncUI }).GetNewClosure())
   $btnVncUninstall.Add_Click(({ Invoke-VncAction -Action 'uninstall'; & $syncUI }).GetNewClosure())
@@ -1785,7 +2054,7 @@ function New-ControlForm {
   if ($HideOnClose) {
     $form.Add_FormClosing(({
       param($s, $e)
-      if ($e.CloseReason -eq [System.Windows.Forms.CloseReason]::UserClosing) {
+      if (-not $script:ExitingForUninstall -and $e.CloseReason -eq [System.Windows.Forms.CloseReason]::UserClosing) {
         $e.Cancel = $true
         $formTimer.Stop()
         $s.Visible = $false
@@ -1812,6 +2081,7 @@ $panel = New-ControlForm -HideOnClose $true
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Visible = $true
+$script:TrayIcon = $tray
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miStatus = $menu.Items.Add("SSH Gateway - $DisplayLabel")

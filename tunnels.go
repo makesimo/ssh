@@ -23,16 +23,20 @@ const (
 	tunnelTokenPrefix              = "sgt_"
 	tunnelTokenCipherAAD           = "\x00tunnel-token"
 	tunnelKeepaliveRequest         = "keepalive@ssh-gateway"
+	tunnelUninstallRequest         = "uninstall-v3@ssh-gateway"
+	tunnelUninstallV2Request       = "uninstall-v2@ssh-gateway"
+	tunnelUninstallLegacyRequest   = "uninstall@ssh-gateway"
 	maxTunnels                     = 200
 	defaultTunnelHeartbeatInterval = 15 * time.Second
 	defaultTunnelHeartbeatTimeout  = 10 * time.Second
 )
 
 var (
-	errTunnelInvalid  = fail(401, "反连通道令牌无效或已禁用")
-	errTunnelNotFound = fail(404, "反连通道不存在")
-	errTunnelOffline  = fail(502, "反连通道未在线，请检查通道程序是否正在运行")
-	errTunnelDisabled = fail(403, "反连通道已禁用或不存在")
+	errTunnelInvalid            = fail(401, "反连通道令牌无效或已禁用")
+	errTunnelNotFound           = fail(404, "反连通道不存在")
+	errTunnelOffline            = fail(502, "反连通道未在线，请检查通道程序是否正在运行")
+	errTunnelDisabled           = fail(403, "反连通道已禁用或不存在")
+	errTunnelOnlineCannotDelete = fail(409, "该反连通道客户端当前仍在线，请先执行「删除运行进程」待客户端断开下线后再删除通道记录")
 )
 
 type Tunnel struct {
@@ -60,6 +64,7 @@ type Tunnel struct {
 	ForwardCount        int        `json:"forward_count"`
 	RunningForwardCount int        `json:"running_forward_count"`
 	HasVNCPassword      bool       `json:"has_vnc_password,omitempty"`
+	VNCInstalled        *bool      `json:"vnc_installed,omitempty"`
 	Revision            int64      `json:"revision"`
 }
 
@@ -74,6 +79,8 @@ type TunnelOption struct {
 	LastSeenAt      *time.Time `json:"last_seen_at,omitempty"`
 	LatencyMs       int64      `json:"latency_ms,omitempty"`
 	LocalIPs        []string   `json:"local_ips,omitempty"`
+	HasVNCPassword  bool       `json:"has_vnc_password,omitempty"`
+	VNCInstalled    *bool      `json:"vnc_installed,omitempty"`
 }
 
 type TunnelInput struct {
@@ -85,12 +92,13 @@ type TunnelInput struct {
 }
 
 type tunnelMeta struct {
-	RemoteAddr string
-	LocalIPs   []string
-	Hostname   string
-	OS         string
-	Arch       string
-	Version    string
+	RemoteAddr   string
+	LocalIPs     []string
+	Hostname     string
+	OS           string
+	Arch         string
+	Version      string
+	VNCInstalled *bool
 }
 
 type tunnelLiveStatus struct {
@@ -142,12 +150,40 @@ func (ts *tunnelSession) recordHeartbeat(at time.Time, latency time.Duration) {
 func (ts *tunnelSession) status() tunnelLiveStatus {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
+	metaCopy := ts.meta
+	if ts.meta.VNCInstalled != nil {
+		v := *ts.meta.VNCInstalled
+		metaCopy.VNCInstalled = &v
+	}
 	return tunnelLiveStatus{
 		ConnectedAt:     ts.connectedAt,
 		LastHeartbeatAt: ts.lastHeartbeat,
 		LatencyMs:       ts.latencyMs,
-		Meta:            ts.meta,
+		Meta:            metaCopy,
 	}
+}
+
+func (ts *tunnelSession) setVNCInstalled(installed bool) bool {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	changed := ts.meta.VNCInstalled == nil || *ts.meta.VNCInstalled != installed
+	val := installed
+	ts.meta.VNCInstalled = &val
+	return changed
+}
+
+func (ts *tunnelSession) snapshotMeta() tunnelMeta {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	metaCopy := ts.meta
+	if len(ts.meta.LocalIPs) > 0 {
+		metaCopy.LocalIPs = append([]string(nil), ts.meta.LocalIPs...)
+	}
+	if ts.meta.VNCInstalled != nil {
+		v := *ts.meta.VNCInstalled
+		metaCopy.VNCInstalled = &v
+	}
+	return metaCopy
 }
 
 type tunnelHub struct {
@@ -305,6 +341,7 @@ func (s *Store) migrateTunnels() error {
  last_version TEXT NOT NULL DEFAULT '',
  bound_client_id TEXT NOT NULL DEFAULT '',
  os_type TEXT NOT NULL DEFAULT 'linux',
+ last_vnc_installed INTEGER NOT NULL DEFAULT -1,
  revision INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS tunnel_forwards (
@@ -336,6 +373,7 @@ CREATE TRIGGER IF NOT EXISTS delete_tunnel_vnc_passwords AFTER DELETE ON tunnels
 	hasLocalIPs := false
 	hasBoundClientID := false
 	hasOSType := false
+	hasLastVNCInstalled := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, kind string
@@ -352,6 +390,9 @@ CREATE TRIGGER IF NOT EXISTS delete_tunnel_vnc_passwords AFTER DELETE ON tunnels
 		}
 		if name == "os_type" {
 			hasOSType = true
+		}
+		if name == "last_vnc_installed" {
+			hasLastVNCInstalled = true
 		}
 	}
 	err = rows.Err()
@@ -371,6 +412,11 @@ CREATE TRIGGER IF NOT EXISTS delete_tunnel_vnc_passwords AFTER DELETE ON tunnels
 	}
 	if !hasOSType {
 		if _, err = s.db.Exec(`ALTER TABLE tunnels ADD COLUMN os_type TEXT NOT NULL DEFAULT 'linux'`); err != nil {
+			return err
+		}
+	}
+	if !hasLastVNCInstalled {
+		if _, err = s.db.Exec(`ALTER TABLE tunnels ADD COLUMN last_vnc_installed INTEGER NOT NULL DEFAULT -1`); err != nil {
 			return err
 		}
 	}
@@ -505,6 +551,10 @@ func (s *Store) enrichTunnel(item *Tunnel) {
 		if live.Meta.Version != "" {
 			item.Version = live.Meta.Version
 		}
+		if live.Meta.VNCInstalled != nil {
+			v := *live.Meta.VNCInstalled
+			item.VNCInstalled = &v
+		}
 		if sess := s.tunnelHub().get(item.ID); sess != nil {
 			item.RunningForwardCount = sess.runningForwardCount()
 		}
@@ -606,12 +656,13 @@ func (s *Store) scanTunnelRow(scanner interface{ Scan(dest ...any) error }) (Tun
 	var item Tunnel
 	var enabledInt int
 	var hasVNCPwdInt int
+	var vncInstalledInt int
 	var createdUnix, lastSeenUnix int64
 	var rawLocalIPs string
 	if err := scanner.Scan(
 		&item.ID, &item.Name, &item.Remark, &item.Prefix, &item.OSType, &enabledInt,
 		&createdUnix, &lastSeenUnix, &item.RemoteAddr, &rawLocalIPs, &item.Hostname,
-		&item.OS, &item.Arch, &item.Version, &item.BoundClientID, &item.Revision, &item.TargetCount, &item.ForwardCount, &hasVNCPwdInt,
+		&item.OS, &item.Arch, &item.Version, &item.BoundClientID, &vncInstalledInt, &item.Revision, &item.TargetCount, &item.ForwardCount, &hasVNCPwdInt,
 	); err != nil {
 		return Tunnel{}, err
 	}
@@ -620,6 +671,10 @@ func (s *Store) scanTunnelRow(scanner interface{ Scan(dest ...any) error }) (Tun
 	}
 	item.Enabled = enabledInt != 0
 	item.HasVNCPassword = hasVNCPwdInt != 0
+	if vncInstalledInt >= 0 {
+		v := vncInstalledInt != 0
+		item.VNCInstalled = &v
+	}
 	item.CreatedAt = time.Unix(createdUnix, 0).UTC()
 	if lastSeenUnix > 0 {
 		t := time.Unix(lastSeenUnix, 0).UTC()
@@ -631,8 +686,8 @@ func (s *Store) scanTunnelRow(scanner interface{ Scan(dest ...any) error }) (Tun
 }
 
 const tunnelSelectSQL = `SELECT t.id, t.name, t.remark, t.prefix, t.os_type, t.enabled, t.created_at, t.last_seen_at,
- t.last_remote_addr, t.last_local_ips, t.last_hostname, t.last_os, t.last_arch, t.last_version, t.bound_client_id, t.revision,
- (SELECT COUNT(*) FROM targets tg WHERE json_extract(tg.config,'$.tunnel_id')=t.id),
+ t.last_remote_addr, t.last_local_ips, t.last_hostname, t.last_os, t.last_arch, t.last_version, t.bound_client_id, t.last_vnc_installed, t.revision,
+ (SELECT COUNT(*) FROM targets tg WHERE json_extract(tg.config,'$.tunnel_id')=t.id AND COALESCE(json_extract(tg.config,'$.enabled'),0)!=0),
  (SELECT COUNT(*) FROM tunnel_forwards tf WHERE tf.tunnel_id=t.id),
  EXISTS(SELECT 1 FROM tunnel_vnc_passwords vp WHERE vp.tunnel_id=t.id)
  FROM tunnels t`
@@ -655,7 +710,7 @@ func (s *Store) ListTunnels(ctx context.Context) ([]Tunnel, error) {
 }
 
 func (s *Store) ListTunnelOptions(ctx context.Context) ([]TunnelOption, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, os_type, enabled, last_seen_at, last_local_ips FROM tunnels ORDER BY created_at DESC, id ASC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.name, t.os_type, t.enabled, t.last_seen_at, t.last_local_ips, t.last_vnc_installed, EXISTS(SELECT 1 FROM tunnel_vnc_passwords vp WHERE vp.tunnel_id=t.id) FROM tunnels t ORDER BY t.created_at DESC, t.id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -663,15 +718,26 @@ func (s *Store) ListTunnelOptions(ctx context.Context) ([]TunnelOption, error) {
 	items := []TunnelOption{}
 	for rows.Next() {
 		var id, name, osType, rawLocalIPs string
-		var enabledInt int
+		var enabledInt, vncInstalledInt, hasVNCPwdInt int
 		var lastSeenUnix int64
-		if err := rows.Scan(&id, &name, &osType, &enabledInt, &lastSeenUnix, &rawLocalIPs); err != nil {
+		if err := rows.Scan(&id, &name, &osType, &enabledInt, &lastSeenUnix, &rawLocalIPs, &vncInstalledInt, &hasVNCPwdInt); err != nil {
 			return nil, err
 		}
 		if osType != "windows" {
 			osType = "linux"
 		}
-		tmp := Tunnel{ID: id, Name: name, OSType: osType, Enabled: enabledInt != 0, LocalIPs: parseTunnelLocalIPs(rawLocalIPs)}
+		tmp := Tunnel{
+			ID:             id,
+			Name:           name,
+			OSType:         osType,
+			Enabled:        enabledInt != 0,
+			LocalIPs:       parseTunnelLocalIPs(rawLocalIPs),
+			HasVNCPassword: hasVNCPwdInt != 0,
+		}
+		if vncInstalledInt >= 0 {
+			v := vncInstalledInt != 0
+			tmp.VNCInstalled = &v
+		}
 		if lastSeenUnix > 0 {
 			t := time.Unix(lastSeenUnix, 0).UTC()
 			tmp.LastSeenAt = &t
@@ -688,6 +754,8 @@ func (s *Store) ListTunnelOptions(ctx context.Context) ([]TunnelOption, error) {
 			LastSeenAt:      tmp.LastSeenAt,
 			LatencyMs:       tmp.LatencyMs,
 			LocalIPs:        tmp.LocalIPs,
+			HasVNCPassword:  tmp.HasVNCPassword,
+			VNCInstalled:    tmp.VNCInstalled,
 		})
 	}
 	return items, rows.Err()
@@ -763,18 +831,54 @@ func (s *Store) UpdateTunnel(ctx context.Context, id string, in TunnelInput) (Tu
 	return s.GetTunnel(ctx, id)
 }
 
+func (s *Store) ensureTunnelOfflineForDelete(id string) error {
+	sess := s.tunnelHub().get(id)
+	if sess == nil {
+		return nil
+	}
+	if sess.probeAlive(1200 * time.Millisecond) {
+		return errTunnelOnlineCannotDelete
+	}
+	s.tunnelHub().kickIfSame(id, sess.connID)
+	return nil
+}
+
+func (s *Store) CanDeleteTunnel(ctx context.Context, id string) (Tunnel, error) {
+	item, err := s.GetTunnel(ctx, id)
+	if err != nil {
+		return Tunnel{}, err
+	}
+	var referenced bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM targets WHERE json_extract(config,'$.tunnel_id')=? AND COALESCE(json_extract(config,'$.enabled'),0)!=0)`, id).Scan(&referenced); err != nil {
+		return Tunnel{}, err
+	}
+	if referenced {
+		return Tunnel{}, fail(409, "该反连通道正被机器使用，请先解除关联")
+	}
+	if err := s.ensureTunnelOfflineForDelete(id); err != nil {
+		return Tunnel{}, err
+	}
+	return item, nil
+}
+
 func (s *Store) DeleteTunnel(ctx context.Context, id string) error {
+	if err := s.ensureTunnelOfflineForDelete(id); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var referenced bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM targets WHERE json_extract(config,'$.tunnel_id')=?)`, id).Scan(&referenced); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM targets WHERE json_extract(config,'$.tunnel_id')=? AND COALESCE(json_extract(config,'$.enabled'),0)!=0)`, id).Scan(&referenced); err != nil {
 		return err
 	}
 	if referenced {
 		return fail(409, "该反连通道正被机器使用，请先解除关联")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE targets SET config=json_remove(config,'$.tunnel_id'), revision=revision+1 WHERE json_extract(config,'$.tunnel_id')=? AND COALESCE(json_extract(config,'$.enabled'),0)=0`, id); err != nil {
+		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM tunnels WHERE id=?`, id)
 	if err != nil {
@@ -869,8 +973,27 @@ func (s *Store) tunnelState(ctx context.Context, id string) (bool, int64, error)
 }
 
 func (s *Store) touchTunnelSeen(ctx context.Context, id string, meta tunnelMeta) {
-	_, _ = s.db.ExecContext(ctx, `UPDATE tunnels SET last_seen_at=?, last_remote_addr=?, last_local_ips=?, last_hostname=?, last_os=?, last_arch=?, last_version=? WHERE id=?`,
-		time.Now().UTC().Unix(), meta.RemoteAddr, strings.Join(meta.LocalIPs, ","), meta.Hostname, meta.OS, meta.Arch, meta.Version, id)
+	var vncArg any
+	if meta.VNCInstalled != nil {
+		if *meta.VNCInstalled {
+			vncArg = 1
+		} else {
+			vncArg = 0
+		}
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE tunnels SET last_seen_at=?, last_remote_addr=?, last_local_ips=?, last_hostname=?, last_os=?, last_arch=?, last_version=?, last_vnc_installed=COALESCE(?, last_vnc_installed) WHERE id=?`,
+		time.Now().UTC().Unix(), meta.RemoteAddr, strings.Join(meta.LocalIPs, ","), meta.Hostname, meta.OS, meta.Arch, meta.Version, vncArg, id)
+}
+
+func (s *Store) SetTunnelVNCInstalled(ctx context.Context, id string, installed bool) {
+	if sess := s.tunnelHub().get(id); sess != nil {
+		sess.setVNCInstalled(installed)
+	}
+	val := 0
+	if installed {
+		val = 1
+	}
+	_, _ = s.db.ExecContext(ctx, `UPDATE tunnels SET last_vnc_installed=? WHERE id=?`, val, id)
 }
 
 func (s *Store) dialTunnelTCP(ctx context.Context, tunnelID, address string) (net.Conn, error) {

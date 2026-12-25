@@ -116,7 +116,7 @@ test('登录页和主界面右上角入口适配浅深主题与窄屏', async ({
   await expect(page.getByRole('heading', { name: /Port forwarding/ })).toBeVisible()
 })
 
-test('独立机器页切换保留终端、笔记草稿与原始输出', async ({ page }) => {
+test('独立机器页切换保留终端、看板草稿与原始输出', async ({ page }) => {
   const data = fixture()
   let connections = 0
   page.on('websocket', socket => { if (socket.url().includes('/terminal')) connections++ })
@@ -130,7 +130,7 @@ test('独立机器页切换保留终端、笔记草稿与原始输出', async ({
   await terminal.locator('.xterm-helper-textarea').press('Enter')
   await expect.poll(() => terminal.locator('.xterm-screen').innerText()).toContain('locale-session-alive')
   await page.evaluate(() => { (window as any).languageSentinel = 42 })
-  await machine.getByRole('tab', { name: /Notes/ }).click()
+  await machine.getByRole('tab', { name: /Dashboard/ }).click()
   const editBtn = machine.locator('.preview-mode-btn[aria-pressed="true"]')
   if (await editBtn.isVisible()) await editBtn.click()
   const editor = machine.locator('.monaco-editor textarea').first()
@@ -170,7 +170,8 @@ test('复制说明本地化且用户内容及密码原样保留', async ({ page 
   await expect.poll(() => page.evaluate(() => ((window as any).copied || '').includes('Password:'))).toBe(true)
   const copied = await page.evaluate(() => (window as any).copied)
   expect(copied.split('\n')[0], 'Clipboard first line is Target name without target address').toBe(`Target name: ${fixture().target.name}`)
-  expect(copied.split('\n')[1]?.startsWith('Connection parameters: ssh -p '), 'Clipboard second line uses Connection parameters').toBe(true)
+  expect(copied.split('\n')[1], 'Clipboard second line explains relay IP restriction').toBe('Connection type: SSH relay connection (restricted to configured IPs, LAN by default)')
+  expect(copied.split('\n')[2]?.startsWith('Connection parameters: ssh -p '), 'Clipboard third line uses Connection parameters').toBe(true)
   expect(copied.includes('ssh-gateway:'), 'Clipboard excludes untranslated message keys').toBe(false)
   const password = copied.split('Password: ')[1].split('\n')[0]
   expect(copied.includes('Credential validity: No expiration'), 'Clipboard includes the validity information').toBe(true)
@@ -179,7 +180,8 @@ test('复制说明本地化且用户内容及密码原样保留', async ({ page 
   await expect.poll(async () => (await page.evaluate(() => (window as any).copied || '')).includes('密码：' + password)).toBe(true)
   const copiedZh = await page.evaluate(() => (window as any).copied)
   expect(copiedZh.split('\n')[0], 'Chinese clipboard first line is 目标名称 without target address').toBe(`目标名称：${fixture().target.name}`)
-  expect(copiedZh.split('\n')[1]?.startsWith('连接参数：ssh -p '), 'Chinese clipboard second line uses 连接参数').toBe(true)
+  expect(copiedZh.split('\n')[1], 'Chinese clipboard second line explains relay IP restriction').toBe('连接方式：SSH 中转连接（仅对设定的 IP 开放，默认局域网）')
+  expect(copiedZh.split('\n')[2]?.startsWith('连接参数：ssh -p '), 'Chinese clipboard third line uses 连接参数').toBe(true)
 })
 
 test('桌面桥接同步语言', async ({ page }) => {

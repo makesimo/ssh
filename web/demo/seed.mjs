@@ -31,7 +31,11 @@ export async function seedDemo(api, fixture) {
   for (const target of targets) {
     const path = `/targets/${target.id}/notes`;
     const note = await call(path, 'POST', { op: 'read' });
-    await call(path, 'POST', { op: 'write', version: note.version, content: `# ${target.name}\n\n## 用途\n用于演示 SSH Gateway的服务器管理与协作流程。\n\n## 运维记录\n- 所属团队：平台工程\n- 环境标签：${target.tags.join(' / ')}\n- 应用目录：/srv/app\n- 日志目录：/var/log/app\n\n## 交接清单\n1. 核对主机指纹和来源范围\n2. 使用独立中转凭证接入\n3. 完成排查后撤销临时授权\n\n所有内容均为虚构演示数据。` });
+    await call(path, 'POST', {
+      op: 'write',
+      version: note.version,
+      content: `Card(${JSON.stringify(target.name)}, [\n  Row([\n    Metric("运行状态", "正常", note: "Ubuntu 24.04 · 4C8G", tone: "good"),\n    Metric("CPU / 内存", "21% / 58%", note: "Load 0.36", tone: "info"),\n    Metric("服务端口", "2", note: "8080 / 22", tone: "good")\n  ]),\n  Tabs(\n    ["系统概览", "服务与端口 (2)", "路径与配置"],\n    [\n      Stack([\n        KeyValue({"所属团队": "平台工程", "环境标签": ${JSON.stringify(target.tags.join(' / '))}, "数据说明": "虚构演示状态看板"})\n      ]),\n      Stack([\n        Table(["服务", "监听地址", "状态"], [\n          ["gateway-demo", "127.0.0.1:8080", Badge("active", tone: "good")],\n          ["sshd", "0.0.0.0:22", Badge("active", tone: "good")]\n        ])\n      ]),\n      Stack([\n        KeyValue({"应用目录": "/srv/app", "日志目录": "/var/log/app", "接入策略": "独立中转凭证"})\n      ])\n    ]\n  )\n])`,
+    });
   }
   const filesPath = `/targets/${primary.id}/files`;
   const home = await call(filesPath, 'POST', { op: 'list', path: '' });

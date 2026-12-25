@@ -1,8 +1,8 @@
 import { onBeforeUnmount, reactive } from 'vue'
 import { api } from './api'
-import { confirmAction } from './confirm'
+import { confirmAction, confirmActionWithCheckbox } from './confirm'
 import { display, msg, type MessageKey } from './i18n'
-import type { Tunnel, TunnelCreateResult, TunnelInstallVNCResult } from './tunnels'
+import type { Tunnel, TunnelCreateResult, TunnelInstallVNCResult, TunnelUninstallAgentResult } from './tunnels'
 
 // Shared tunnel operations for the tunnel workspace and the quick-manage dialog.
 // Callers own their busy flags and where notices or errors are shown.
@@ -27,6 +27,19 @@ export function confirmDeleteTunnel(item: Tunnel) {
   return confirmAction(display(msg('tunnel.deleteConfirm', [item.name])), { danger: true })
 }
 
+export async function confirmUninstallTunnelAgent(item: Tunnel): Promise<{ confirmed: boolean; uninstallVNC: boolean }> {
+  if (item.os_type === 'windows') {
+    const res = await confirmActionWithCheckbox(display(msg('tunnel.uninstallAgentConfirm', [item.name])), {
+      danger: true,
+      checkboxLabel: display(msg('tunnel.uninstallAlsoRemoveVnc')),
+      checkboxDefault: true,
+    })
+    return { confirmed: res.confirmed, uninstallVNC: res.checked }
+  }
+  const confirmed = await confirmAction(display(msg('tunnel.uninstallAgentConfirm', [item.name])), { danger: true })
+  return { confirmed, uninstallVNC: false }
+}
+
 export function unbindTunnel(item: Tunnel) {
   return api<{ item: Tunnel }>(tunnelPath(item.id, '/unbind'), 'POST', {})
 }
@@ -37,6 +50,12 @@ export function rotateTunnelToken(item: Tunnel) {
 
 export function deleteTunnel(item: Tunnel) {
   return api(tunnelPath(item.id), 'DELETE')
+}
+
+export function uninstallTunnelAgent(item: Tunnel, uninstallVNC = true) {
+  return api<TunnelUninstallAgentResult>(tunnelPath(item.id, '/uninstall-agent'), 'POST', {
+    uninstall_vnc: uninstallVNC,
+  })
 }
 
 export function disconnectTunnel(item: Tunnel) {

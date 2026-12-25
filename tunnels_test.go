@@ -630,3 +630,84 @@ func TestTunnelForwardDynamicSyncTrafficAndRevocation(t *testing.T) {
 		t.Fatal("删除规则后不应继续监听本地端口")
 	}
 }
+
+func TestDeleteTunnelAllowsDisabledTargetReference(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+	res := f.request(t, "POST", "/api/tunnels", map[string]any{"name": "未启用终端解绑测试通道"}, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("创建通道失败：%d", res.StatusCode)
+	}
+	var created struct {
+		Item  Tunnel `json:"item"`
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&created); err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	targetInput := PutInput{
+		Target: Target{
+			ID:             "disabled-tunnel-target",
+			Name:           "未启用测试终端",
+			TunnelID:       created.Item.ID,
+			Host:           "127.0.0.1",
+			Port:           22,
+			User:           "ops",
+			AuthType:       "password",
+			RelayUser:      "relay-disabled-tunnel-target",
+			AllowedSources: []string{"127.0.0.1"},
+			SourceMode:     "private",
+			Enabled:        true,
+		},
+		TargetPassword: "secret-password",
+		RelayPassword:  "relay-disabled-1234",
+	}
+	if res := f.request(t, "POST", "/api/targets", targetInput, nil); res.StatusCode != 200 {
+		t.Fatalf("创建绑定终端失败：%d", res.StatusCode)
+	}
+
+	// 1. 终端已启用时：计入关联数且拒绝删除通道。
+	item, err := f.store.GetTunnel(context.Background(), created.Item.ID)
+	if err != nil {
+		t.Fatalf("读取通道失败：%v", err)
+	}
+	if item.TargetCount != 1 {
+		t.Fatalf("已启用终端应计入关联数，期望 1，实际 %d", item.TargetCount)
+	}
+	if res := f.request(t, "DELETE", "/api/tunnels/"+created.Item.ID, nil, nil); res.StatusCode != 409 {
+		t.Fatalf("已启用终端关联通道时删除期望 409，实际 %d", res.StatusCode)
+	}
+
+	// 2. 停用终端后：不计入关联数，允许删除通道，并自动清理悬空 tunnel_id。
+	cur, err := f.store.Get(context.Background(), targetInput.ID)
+	if err != nil {
+		t.Fatalf("读取绑定终端失败：%v", err)
+	}
+	updateInput := PutInput{Target: cur}
+	updateInput.Enabled = false
+	if res := f.request(t, "PUT", "/api/targets/"+targetInput.ID, updateInput, nil); res.StatusCode != 200 {
+		body, _ := io.ReadAll(res.Body)
+		t.Fatalf("停用终端失败：%d %s", res.StatusCode, string(body))
+	}
+	item, err = f.store.GetTunnel(context.Background(), created.Item.ID)
+	if err != nil {
+		t.Fatalf("读取通道失败：%v", err)
+	}
+	if item.TargetCount != 0 {
+		t.Fatalf("未启用终端不应计入关联数，期望 0，实际 %d", item.TargetCount)
+	}
+	if res := f.request(t, "DELETE", "/api/tunnels/"+created.Item.ID, nil, nil); res.StatusCode != 200 {
+		t.Fatalf("仅被未启用终端引用时应允许删除通道，实际 %d", res.StatusCode)
+	}
+
+	// 3. 删除后，原未启用终端的 tunnel_id 应已被清空。
+	rec, err := f.store.Get(context.Background(), targetInput.ID)
+	if err != nil {
+		t.Fatalf("读取停用终端失败：%v", err)
+	}
+	if rec.TunnelID != "" {
+		t.Fatalf("删除通道后停用终端的 tunnel_id 应已清空，实际=%q", rec.TunnelID)
+	}
+}

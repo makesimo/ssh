@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-// 笔记保存于 SSH 记录的 notes 字段，不依赖远程 SSH。
+// 看板保存于 SSH 记录的 notes 字段，不依赖远程 SSH。
 func (web *Web) notes(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !identifier.MatchString(id) {
@@ -30,15 +30,15 @@ func (web *Web) notes(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil || dec.Decode(new(any)) != io.EOF {
-		apiError(w, 400, "笔记请求无效")
+		apiError(w, 400, "看板请求无效")
 		return
 	}
 	if in.Op != "read" && in.Op != "write" {
-		apiError(w, 400, "未知笔记操作")
+		apiError(w, 400, "未知看板操作")
 		return
 	}
 	if len(in.Content) > noteLimit || !utf8.ValidString(in.Content) {
-		apiError(w, 413, "笔记必须是 2 MiB 以内的 UTF-8 文本")
+		apiError(w, 413, "看板内容必须是 2 MiB 以内的 UTF-8 文本")
 		return
 	}
 	// 请求体可能长时间未发送完；操作前重新检查登录与机器授权。
@@ -69,7 +69,7 @@ func (s *Store) recordNote(ctx context.Context, id, op, content, expected string
 	}
 	if op == "write" {
 		if !overwrite && expected != version([]byte(current)) {
-			return nil, fail(409, "笔记已修改，请刷新或确认覆盖")
+			return nil, fail(409, "看板已修改，请刷新或确认覆盖")
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE targets SET notes=? WHERE id=?`, content, id); err != nil {
 			return nil, err

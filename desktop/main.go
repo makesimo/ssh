@@ -402,7 +402,7 @@ func newDesktopApp(dir string) *App {
 	})
 	app.application.Window.OnCreate(attachWindowIcon)
 	window := app.application.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name: "main", Title: "SSH Gateway", Width: 1280, Height: 860, MinWidth: 800, MinHeight: 600,
+		Name: "main", Title: "SSH Gateway", Width: 1520, Height: 920, MinWidth: 800, MinHeight: 600,
 	})
 	app.mu.Lock()
 	app.window = window

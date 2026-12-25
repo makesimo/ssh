@@ -22,38 +22,49 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// TargetHardware 是最近一次采集并缓存的目标机器基础硬件摘要。
+type TargetHardware struct {
+	OS           string `json:"os,omitempty"`
+	Architecture string `json:"architecture,omitempty"`
+	LogicalCPUs  int    `json:"logical_cpus,omitempty"`
+	MemoryTotal  uint64 `json:"memory_total,omitempty"`
+	DiskTotal    uint64 `json:"disk_total,omitempty"`
+}
+
 // Target 是列表和网页共用的目标配置，不包含密码、私钥或私钥密码。
 type Target struct {
-	RelayExpiresAt  *time.Time    `json:"relay_expires_at,omitempty"`
-	Logins          []TargetLogin `json:"logins,omitempty"`
-	Relays          []TargetRelay `json:"relays,omitempty"`
-	DefaultLoginID  string        `json:"default_login_id,omitempty"`
-	Tags            []string      `json:"tags"`
-	ID              string        `json:"id"`
-	Name            string        `json:"name"`
-	Slug            string        `json:"slug,omitempty"`
-	Remark          string        `json:"remark,omitempty"`
-	JumpTargetID    string        `json:"jump_target_id,omitempty"`
-	TunnelID        string        `json:"tunnel_id,omitempty"`
-	Host            string        `json:"host"`
-	Port            int           `json:"port"`
-	User            string        `json:"user"`
-	AuthType        string        `json:"auth_type"`
-	HostFingerprint string        `json:"host_fingerprint"`
-	LegacySSH       bool          `json:"legacy_ssh,omitempty"`
-	RelayUser       string        `json:"relay_user"`
-	AllowedSources  []string      `json:"allowed_sources"`
-	SourceMode      string        `json:"source_mode"`
-	Enabled          bool          `json:"enabled"`
-	OSType           string        `json:"os_type,omitempty"`
-	VNCEnabled       bool          `json:"vnc_enabled,omitempty"`
-	VNCHost          string        `json:"vnc_host,omitempty"`
-	VNCPort          int           `json:"vnc_port,omitempty"`
-	HasVNCPassword   bool          `json:"has_vnc_password,omitempty"`
-	RootPasswordMode string        `json:"root_password_mode,omitempty"`
-	HasRootPassword  bool          `json:"has_root_password,omitempty"`
-	Revision         int64         `json:"revision"`
-	Seq              int64         `json:"seq,omitempty"`
+	RelayExpiresAt   *time.Time      `json:"relay_expires_at,omitempty"`
+	Logins           []TargetLogin   `json:"logins,omitempty"`
+	Relays           []TargetRelay   `json:"relays,omitempty"`
+	DefaultLoginID   string          `json:"default_login_id,omitempty"`
+	Tags             []string        `json:"tags"`
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	Slug             string          `json:"slug,omitempty"`
+	Remark           string          `json:"remark,omitempty"`
+	JumpTargetID     string          `json:"jump_target_id,omitempty"`
+	TunnelID         string          `json:"tunnel_id,omitempty"`
+	Host             string          `json:"host"`
+	Port             int             `json:"port"`
+	User             string          `json:"user"`
+	AuthType         string          `json:"auth_type"`
+	HostFingerprint  string          `json:"host_fingerprint"`
+	LegacySSH        bool            `json:"legacy_ssh,omitempty"`
+	RelayUser        string          `json:"relay_user"`
+	AllowedSources   []string        `json:"allowed_sources"`
+	SourceMode       string          `json:"source_mode"`
+	Enabled          bool            `json:"enabled"`
+	OSType           string          `json:"os_type,omitempty"`
+	VNCEnabled       bool            `json:"vnc_enabled,omitempty"`
+	VNCHost          string          `json:"vnc_host,omitempty"`
+	VNCPort          int             `json:"vnc_port,omitempty"`
+	HasVNCPassword   bool            `json:"has_vnc_password,omitempty"`
+	RootPasswordMode string          `json:"root_password_mode,omitempty"`
+	HasRootPassword  bool            `json:"has_root_password,omitempty"`
+	HasNote          bool            `json:"has_note,omitempty"`
+	Hardware         *TargetHardware `json:"hardware,omitempty"`
+	Revision         int64           `json:"revision"`
+	Seq              int64           `json:"seq,omitempty"`
 }
 
 // PutInput 更新时认证材料留空表示保留；替换私钥时必须同时提供该私钥的口令。
@@ -105,6 +116,8 @@ type Store struct {
 	dir                     string
 	mappingMu               sync.Mutex
 	mappings                *MappingManager
+	securityMu              sync.Mutex
+	security                *SecurityCenterManager
 	tunnelMu                sync.Mutex
 	tunnels                 *tunnelHub
 	tunnelHeartbeatInterval time.Duration
@@ -248,6 +261,10 @@ CREATE TABLE IF NOT EXISTS events (
 		db.Close()
 		return nil, err
 	}
+	if err := s.migrateSecurityCenter(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if aead != nil {
 		if err := s.migrateRelayPasswords(aead); err != nil {
 			db.Close()
@@ -268,6 +285,12 @@ func (s *Store) Close() error {
 	s.mappingMu.Unlock()
 	if m != nil {
 		m.Close()
+	}
+	s.securityMu.Lock()
+	sc := s.security
+	s.securityMu.Unlock()
+	if sc != nil {
+		sc.Close()
 	}
 	s.tunnelMu.Lock()
 	th := s.tunnels
@@ -454,6 +477,8 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 		in.HasVNCPassword = !creating && old.HasVNCPassword
 	}
 	in.Revision = 0
+	in.HasNote = false
+	in.Hardware = nil
 	config, err := json.Marshal(in.Target)
 	if err != nil {
 		return PutResult{}, err
@@ -602,6 +627,37 @@ func (s *Store) PutTarget(ctx context.Context, in PutInput) (result PutResult, e
 		result.Target = &in.Target
 	}
 	return result, nil
+}
+
+func (s *Store) SaveTargetHardware(ctx context.Context, id string, hw TargetHardware) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	if hw.OS == "" && hw.Architecture == "" && hw.LogicalCPUs <= 0 && hw.MemoryTotal == 0 && hw.DiskTotal == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(hw)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE targets SET hardware_info=? WHERE id=?`, string(raw), id)
+	return err
+}
+
+func decodeTargetHardware(raw string) *TargetHardware {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var hw TargetHardware
+	if err := json.Unmarshal([]byte(raw), &hw); err != nil {
+		return nil
+	}
+	if hw.OS == "" && hw.Architecture == "" && hw.LogicalCPUs <= 0 && hw.MemoryTotal == 0 && hw.DiskTotal == 0 {
+		return nil
+	}
+	return &hw
 }
 
 func (s *Store) getRaw(ctx context.Context, column, value string) (record, error) {

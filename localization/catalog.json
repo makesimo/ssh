@@ -1918,6 +1918,24 @@
     "en": "This reverse tunnel is used by machines; remove references first",
     "prefix": false
   },
+  "backend.tunnel.onlineCannotDelete": {
+    "source": "该反连通道客户端当前仍在线，请先执行「删除运行进程」待客户端断开下线后再删除通道记录",
+    "zh-CN": "该反连通道客户端当前仍在线，请先执行「删除运行进程」待客户端断开下线后再删除通道记录",
+    "en": "This tunnel client is still online; run \"Remove running process\" first and delete the record after it disconnects",
+    "prefix": false
+  },
+  "backend.tunnel.agentNotOnline": {
+    "source": "该通道当前未在线，客户端进程未连接，可直接删除通道记录",
+    "zh-CN": "该通道当前未在线，客户端进程未连接，可直接删除通道记录",
+    "en": "This tunnel is currently offline; no running client is connected, so you can delete the record directly",
+    "prefix": false
+  },
+  "backend.tunnel.uninstallUnsupported": {
+    "source": "当前连接的旧版客户端不支持远程删除进程指令（且未开启内置 SSH），请在终端机器本地停止或卸载",
+    "zh-CN": "当前连接的旧版客户端不支持远程删除进程指令（且未开启内置 SSH），请在终端机器本地停止或卸载",
+    "en": "The connected legacy client does not support remote process removal (and built-in SSH is disabled); stop or uninstall it locally on the client host",
+    "prefix": false
+  },
   "backend.tunnel.authRateLimit": {
     "source": "通道认证尝试过多，请稍后再试",
     "zh-CN": "通道认证尝试过多，请稍后再试",
@@ -2006,6 +2024,126 @@
     "source": "单个反连通道的下发端口规则数量已达上限",
     "zh-CN": "单个反连通道的下发端口规则数量已达上限",
     "en": "Maximum number of forwarded port rules reached for this reverse tunnel",
+    "prefix": false
+  },
+  "backend.securityCenter.confirmRequired": {
+    "source": "自动修复必须经过人工明确确认",
+    "zh-CN": "自动修复必须经过人工明确确认",
+    "en": "Auto-remediation requires explicit human confirmation",
+    "prefix": false
+  },
+  "backend.securityCenter.batchConfirmRequired": {
+    "source": "批量自动修复必须经过人工明确确认",
+    "zh-CN": "批量自动修复必须经过人工明确确认",
+    "en": "Batch auto-remediation requires explicit human confirmation",
+    "prefix": false
+  },
+  "backend.securityCenter.sourceNotFound": {
+    "source": "安全漏洞源不存在",
+    "zh-CN": "安全漏洞源不存在",
+    "en": "Vulnerability source not found",
+    "prefix": false
+  },
+  "backend.securityCenter.builtinSourceCannotDelete": {
+    "source": "内置安全漏洞源不支持删除，可将其停用",
+    "zh-CN": "内置安全漏洞源不支持删除，可将其停用",
+    "en": "Built-in vulnerability sources cannot be deleted; disable them instead",
+    "prefix": false
+  },
+  "backend.securityCenter.policyNotFound": {
+    "source": "巡检策略不存在",
+    "zh-CN": "巡检策略不存在",
+    "en": "Inspection policy not found",
+    "prefix": false
+  },
+  "backend.securityCenter.defaultPolicyCannotDelete": {
+    "source": "默认巡检策略不支持删除，可修改或停用",
+    "zh-CN": "默认巡检策略不支持删除，可修改或停用",
+    "en": "The default inspection policy cannot be deleted; edit or disable it instead",
+    "prefix": false
+  },
+  "backend.securityCenter.findingNotFound": {
+    "source": "安全风险项不存在",
+    "zh-CN": "安全风险项不存在",
+    "en": "Security finding not found",
+    "prefix": false
+  },
+  "backend.securityCenter.alreadyRunning": {
+    "source": "已有安全巡检任务正在执行，请稍候",
+    "zh-CN": "已有安全巡检任务正在执行，请稍候",
+    "en": "A security inspection is already running; please wait",
+    "prefix": false
+  },
+  "backend.securityCenter.noAIModel": {
+    "source": "尚未在系统全局设置中配置 AI 模型",
+    "zh-CN": "尚未在系统全局设置中配置 AI 模型",
+    "en": "No AI model is configured in system AI settings",
+    "prefix": false
+  },
+  "backend.securityCenter.webhookURLRequired": {
+    "source": "启用 Webhook 通知时必须填写有效的 Webhook URL",
+    "zh-CN": "启用 Webhook 通知时必须填写有效的 Webhook URL",
+    "en": "A valid Webhook URL is required when Webhook notifications are enabled",
+    "prefix": false
+  },
+  "backend.securityCenter.smtpHostRequired": {
+    "source": "启用 SMTP 邮件通知时必须填写 SMTP 服务器地址",
+    "zh-CN": "启用 SMTP 邮件通知时必须填写 SMTP 服务器地址",
+    "en": "An SMTP server host is required when SMTP email notifications are enabled",
+    "prefix": false
+  },
+  "backend.securityCenter.smtpFromRequired": {
+    "source": "启用 SMTP 邮件通知时必须填写发件人邮箱",
+    "zh-CN": "启用 SMTP 邮件通知时必须填写发件人邮箱",
+    "en": "A sender email address is required when SMTP email notifications are enabled",
+    "prefix": false
+  },
+  "backend.securityCenter.smtpToRequired": {
+    "source": "启用 SMTP 邮件通知时请至少填写一个收件人邮箱",
+    "zh-CN": "启用 SMTP 邮件通知时请至少填写一个收件人邮箱",
+    "en": "At least one recipient email address is required when SMTP email notifications are enabled",
+    "prefix": false
+  },
+  "backend.securityCenter.noNotifyChannelEnabled": {
+    "source": "请先启用并配置至少一个通知渠道（Webhook 或 SMTP 邮件）",
+    "zh-CN": "请先启用并配置至少一个通知渠道（Webhook 或 SMTP 邮件）",
+    "en": "Enable and configure at least one notification channel (Webhook or SMTP email) first",
+    "prefix": false
+  },
+  "backend.securityCenter.scopeRequired": {
+    "source": "尚未设置巡检目标范围，请先手动指定要巡检的资产范围",
+    "zh-CN": "尚未设置巡检目标范围，请先手动指定要巡检的资产范围",
+    "en": "Inspection target scope is not configured; select the target assets first",
+    "prefix": false
+  },
+  "backend.securityCenter.checkScopeEmpty": {
+    "source": "漏洞检测范围至少需要勾选一项检测类别",
+    "zh-CN": "漏洞检测范围至少需要勾选一项检测类别",
+    "en": "Select at least one vulnerability check category",
+    "prefix": false
+  },
+  "backend.apiKeys.dashboardInvalidRequest": {
+    "source": "看板请求无效",
+    "zh-CN": "看板请求无效",
+    "en": "Invalid dashboard request",
+    "prefix": false
+  },
+  "backend.apiKeys.dashboardUnknownOp": {
+    "source": "未知看板操作",
+    "zh-CN": "未知看板操作",
+    "en": "Unknown dashboard operation",
+    "prefix": false
+  },
+  "backend.apiKeys.dashboardTooLarge": {
+    "source": "看板内容必须是 2 MiB 以内的 UTF-8 文本",
+    "zh-CN": "看板内容必须是 2 MiB 以内的 UTF-8 文本",
+    "en": "Dashboard content must be UTF-8 text no larger than 2 MiB",
+    "prefix": false
+  },
+  "backend.apiKeys.dashboardChanged": {
+    "source": "看板已修改，请刷新或确认覆盖",
+    "zh-CN": "看板已修改，请刷新或确认覆盖",
+    "en": "Dashboard changed. Refresh or confirm overwrite.",
     "prefix": false
   }
 }

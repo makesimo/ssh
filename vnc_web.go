@@ -40,6 +40,9 @@ func (s *Store) dialTargetVNC(ctx context.Context, r record) (net.Conn, func(), 
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	if r.TunnelID != "" {
 		conn, err := s.dialTunnelTCP(ctx, r.TunnelID, address)
+		if err != nil && strings.EqualFold(host, TunnelAgentSSHHost) {
+			conn, err = s.dialTunnelTCP(ctx, r.TunnelID, net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -228,6 +231,9 @@ func (web *Web) tunnelVNC(w http.ResponseWriter, r *http.Request) {
 	address := net.JoinHostPort(TunnelAgentSSHHost, strconv.Itoa(TunnelAgentVNCPort))
 	dialCtx, dialCancel := context.WithTimeout(ctx, handshakeTimeout)
 	vncConn, err := web.store.dialTunnelTCP(dialCtx, item.ID, address)
+	if err != nil {
+		vncConn, err = web.store.dialTunnelTCP(dialCtx, item.ID, net.JoinHostPort("127.0.0.1", strconv.Itoa(TunnelAgentVNCPort)))
+	}
 	dialCancel()
 	if err != nil {
 		_ = ws.Close(websocket.StatusInternalError, fmt.Sprintf("连接远程桌面失败：%v", err))

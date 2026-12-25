@@ -133,6 +133,9 @@ func main() {
 		VNCBinary:          *vncBinary,
 		InsecureSkipVerify: *insecureTLS,
 		DialTimeout:        *dialTimeout,
+		OnUninstallWithOptions: func(opts gateway.TunnelAgentUninstallOptions) {
+			triggerPlatformSelfUninstall(*serviceName, *envFile, opts.UninstallVNC)
+		},
 	}
 
 	run := func(ctx context.Context) error {

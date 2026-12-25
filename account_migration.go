@@ -41,6 +41,7 @@ func (s *Store) migrateAccountsAndNotes() error {
 		return err
 	}
 	hasNotes := false
+	hasHardwareInfo := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, kind string
@@ -52,6 +53,9 @@ func (s *Store) migrateAccountsAndNotes() error {
 		if name == "notes" {
 			hasNotes = true
 		}
+		if name == "hardware_info" {
+			hasHardwareInfo = true
+		}
 	}
 	err = rows.Err()
 	rows.Close()
@@ -60,6 +64,11 @@ func (s *Store) migrateAccountsAndNotes() error {
 	}
 	if !hasNotes {
 		if _, err = tx.Exec(`ALTER TABLE targets ADD COLUMN notes TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasHardwareInfo {
+		if _, err = tx.Exec(`ALTER TABLE targets ADD COLUMN hardware_info TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}

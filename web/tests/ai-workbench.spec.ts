@@ -5,6 +5,7 @@ import http from 'node:http'
 function startMockOpenAIServer() {
   let receivedBody: Record<string, unknown> | null = null
   let releaseSlowChunkFn: (() => void) | null = null
+  let slowChunkPendingRelease = false
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', c => chunks.push(c))
@@ -102,6 +103,11 @@ function startMockOpenAIServer() {
           releaseSlowChunkFn = null
           if (timer) clearTimeout(timer)
         })
+        if (slowChunkPendingRelease) {
+          slowChunkPendingRelease = false
+          releaseSlowChunkFn()
+          releaseSlowChunkFn = null
+        }
         return
       }
       if (text.includes('LONG_STREAM_SCROLL')) {
@@ -202,8 +208,12 @@ function startMockOpenAIServer() {
         close: () => new Promise<void>(done => server.close(() => done())),
         lastBody: () => receivedBody,
         releaseSlowChunk: () => {
-          releaseSlowChunkFn?.()
-          releaseSlowChunkFn = null
+          if (releaseSlowChunkFn) {
+            releaseSlowChunkFn()
+            releaseSlowChunkFn = null
+          } else {
+            slowChunkPendingRelease = true
+          }
         },
       })
     })

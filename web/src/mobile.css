@@ -1,0 +1,498 @@
+/* ==========================================================================
+   Unified Mobile Shell & Cross-Page Primitives
+   Scoped exclusively under html.mobile-shell (device-width mobile layout).
+   Desktop layout and WebSSH/VNC (html.mobile-desktop-mode) remain untouched.
+   ========================================================================== */
+
+html.mobile-shell,
+html.mobile-shell body,
+html.mobile-shell #app {
+  max-width: 100vw;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+}
+
+/* 1. Shell & Layout Modes (Flow Management Pages vs Full-Height App Pages) */
+
+html.mobile-shell .app-layout {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  position: relative;
+}
+
+html.mobile-shell .app-layout.mobile-page-flow {
+  min-height: 100dvh;
+}
+
+html.mobile-shell .app-layout.mobile-page-app {
+  height: 100dvh;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+
+html.mobile-shell .app-layout .workspace {
+  width: 100% !important;
+  margin: 0 !important;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+html.mobile-shell .app-layout.mobile-page-app .workspace {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+html.mobile-shell .app-layout .workspace-scroll {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+html.mobile-shell .app-layout.mobile-page-app .workspace-scroll {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+html.mobile-shell #app .app-layout.mobile-page-flow .content {
+  padding: 12px 12px max(24px, env(safe-area-inset-bottom)) !important;
+  max-width: 100% !important;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+html.mobile-shell #app .app-layout.mobile-page-app .content {
+  padding: 0 !important;
+  max-width: 100% !important;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Unified Mobile Topbar */
+
+html.mobile-shell #app .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: auto;
+  min-height: calc(48px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) 10px 0 !important;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+html.mobile-shell #app .topbar .sidebar-toggle-button {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 !important;
+  flex-shrink: 0;
+}
+
+html.mobile-shell #app .topbar .topbar-breadcrumb {
+  flex: 1 1 auto !important;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.mobile-shell #app .topbar .topbar-breadcrumb-root {
+  display: none;
+}
+
+html.mobile-shell #app .topbar .admin-menu {
+  flex: 0 0 auto !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+html.mobile-shell #app .topbar .admin-menu .language-theme-controls {
+  position: static !important;
+  top: auto;
+  right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+html.mobile-shell #app .topbar .topbar-refresh-button {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html.mobile-shell #app .topbar .topbar-refresh-button span {
+  display: none;
+}
+
+html.mobile-shell #app .topbar .theme-toggle {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 8px !important;
+  font-size: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html.mobile-shell #app .topbar .theme-toggle > span {
+  font-size: 15px;
+}
+
+html.mobile-shell #app .topbar .avatar,
+html.mobile-shell #app .topbar .topbar-user-name,
+html.mobile-shell #app .topbar .topbar-logout-btn {
+  display: none;
+}
+
+/* Unified Global Navigation Drawer (#workspace-sidebar) */
+
+html.mobile-shell .mobile-nav-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.44);
+  z-index: 45;
+}
+
+html.mobile-shell #app #workspace-sidebar.sidebar {
+  position: fixed !important;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(290px, 84vw) !important;
+  min-width: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 4px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: calc(10px + env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom)) !important;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 0;
+  box-shadow: 10px 0 30px rgba(15, 23, 42, 0.24);
+  transform: translateX(-100%);
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 180ms ease, visibility 180ms ease;
+}
+
+html.mobile-shell #app .app-layout.mobile-nav-open #workspace-sidebar.sidebar {
+  transform: translateX(0);
+  visibility: visible;
+  pointer-events: auto;
+}
+
+html.mobile-shell #app #workspace-sidebar .brand {
+  padding: 0 0 10px !important;
+  margin: 0 0 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+html.mobile-shell #app #workspace-sidebar .brand > div:not(.brand-symbol),
+html.mobile-shell #app #workspace-sidebar .nav-label,
+html.mobile-shell #app #workspace-sidebar .nav-text,
+html.mobile-shell #app #workspace-sidebar .nav-count,
+html.mobile-shell #app #workspace-sidebar .nav-chevron,
+html.mobile-shell #app #workspace-sidebar .sidebar-bottom {
+  display: flex !important;
+}
+
+html.mobile-shell #app #workspace-sidebar .brand > div:not(.brand-symbol) {
+  flex-direction: column;
+  min-width: 0;
+}
+
+html.mobile-shell #app #workspace-sidebar .brand small {
+  display: block;
+}
+
+html.mobile-shell #app #workspace-sidebar .mobile-drawer-close {
+  margin-left: auto;
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 !important;
+  font-size: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+html.mobile-shell #app #workspace-sidebar .nav-item {
+  width: 100%;
+  justify-content: flex-start;
+  min-height: 40px;
+  padding: 8px 10px !important;
+  font-size: 14px !important;
+  gap: 10px;
+}
+
+html.mobile-shell #app #workspace-sidebar .nav-count {
+  margin-left: auto;
+  display: inline-flex !important;
+}
+
+html.mobile-shell #app #workspace-sidebar .nav-chevron {
+  margin-left: auto;
+  transform: none;
+}
+
+html.mobile-shell #app #workspace-sidebar .nav-divider {
+  display: block;
+  margin: 6px 0;
+}
+
+html.mobile-shell #app #workspace-sidebar .mobile-sidebar-actions {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+html.mobile-shell #app #workspace-sidebar .sidebar-bottom {
+  margin-top: auto;
+  padding-top: 12px;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Universal Secondary Sub-Drawer Primitive (AI Sessions / API Key List) */
+
+html.mobile-shell .mobile-subdrawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.42);
+  z-index: 25;
+}
+
+html.mobile-shell .mobile-subdrawer {
+  position: absolute !important;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(300px, 84vw) !important;
+  z-index: 30;
+  background: var(--bg-surface, var(--panel, #fff));
+  border-right: 1px solid var(--border-subtle, var(--border));
+  box-shadow: 8px 0 28px rgba(15, 23, 42, 0.22);
+  padding-bottom: env(safe-area-inset-bottom);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Login / Setup / Vault Unlock Page */
+
+html.mobile-shell .login-page {
+  min-height: 100dvh;
+  padding: max(20px, env(safe-area-inset-top)) 14px max(24px, env(safe-area-inset-bottom));
+}
+
+html.mobile-shell .login-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 22px 18px;
+}
+
+html.mobile-shell .login-button {
+  min-height: 44px;
+  font-size: 15px !important;
+}
+
+/* 2. Touch Controls & Anti-Zoom Inputs */
+
+html.mobile-shell #app :is(input:not([type=checkbox]):not([type=radio]), select, textarea):not(.genui-block *) {
+  font-size: 16px;
+}
+
+/* 3. Page Headings, Toolbars, Filters & Horizontal Sub-Tabs */
+
+html.mobile-shell .page-heading {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+html.mobile-shell .page-heading h1 {
+  font-size: 19px;
+}
+
+html.mobile-shell .page-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-start;
+  width: 100%;
+}
+
+html.mobile-shell .list-toolbar,
+html.mobile-shell .tunnel-list-toolbar,
+html.mobile-shell .sec-toolbar {
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+}
+
+html.mobile-shell .connection-filters,
+html.mobile-shell .sec-toolbar-left,
+html.mobile-shell .sec-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+html.mobile-shell .connection-filters .search,
+html.mobile-shell .list-toolbar input[type='search'],
+html.mobile-shell .list-toolbar .search {
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+html.mobile-shell .connection-filters .polished-select {
+  flex: 1 1 calc(50% - 6px);
+  min-width: 110px;
+}
+
+html.mobile-shell .sec-subtabs,
+html.mobile-shell .tunnel-platform-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  max-width: 100%;
+  gap: 6px;
+}
+
+html.mobile-shell .sec-subtabs::-webkit-scrollbar,
+html.mobile-shell .tunnel-platform-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+html.mobile-shell .sec-subtabs > button,
+html.mobile-shell .tunnel-platform-tabs > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* 4. Stats Cards & Form Grids */
+
+html.mobile-shell .security-stats,
+html.mobile-shell .sec-intel-stats,
+html.mobile-shell .sec-plan-summary-strip,
+html.mobile-shell .sec-asset-summary-grid,
+html.mobile-shell .mapping-stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px !important;
+}
+
+html.mobile-shell .form-grid,
+html.mobile-shell .sec-notify-channels-grid,
+html.mobile-shell .sec-trigger-checks,
+html.mobile-shell .apikey-field-row,
+html.mobile-shell .two-columns,
+html.mobile-shell .mapping-form-grid {
+  grid-template-columns: 1fr !important;
+}
+
+/* 5. Contained Horizontal Table Scroll (Zero Page-Level Horizontal Overflow) */
+
+html.mobile-shell .table-scroll,
+html.mobile-shell .mapping-table-scroll,
+html.mobile-shell .genui-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.mobile-shell .row-actions,
+html.mobile-shell .mapping-actions {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+/* 6. Universal Mobile Dialogs (<dialog> & Modals) */
+
+html.mobile-shell dialog[open] {
+  width: calc(100vw - 16px) !important;
+  max-width: calc(100vw - 16px) !important;
+  max-height: calc(100dvh - 24px) !important;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+html.mobile-shell dialog[open] > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+}
+
+html.mobile-shell dialog[open] .dialog-heading,
+html.mobile-shell dialog[open] .dialog-footer,
+html.mobile-shell dialog[open] .mapping-dialog-header,
+html.mobile-shell dialog[open] .mapping-dialog-footer,
+html.mobile-shell dialog[open] .mapping-form-footer {
+  flex-shrink: 0;
+}
+
+html.mobile-shell dialog[open] .dialog-content,
+html.mobile-shell dialog[open] .mapping-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.mobile-shell dialog[open] .dialog-footer {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+html.mobile-shell .workspace-footer {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}

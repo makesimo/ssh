@@ -740,6 +740,52 @@ label {
   color: var(--accent-text);
 }
 
+.nav-count.nav-count-danger,
+.nav-item.active .nav-count.nav-count-danger {
+  background: rgba(220, 38, 38, 0.16);
+  color: #dc2626;
+  font-weight: 700;
+}
+
+:root[data-theme='dark'] .nav-count.nav-count-danger,
+:root[data-theme='dark'] .nav-item.active .nav-count.nav-count-danger {
+  background: rgba(248, 113, 113, 0.22);
+  color: #fca5a5;
+}
+
+.nav-count.nav-count-warn,
+.nav-item.active .nav-count.nav-count-warn {
+  background: rgba(217, 119, 6, 0.16);
+  color: #d97706;
+  font-weight: 700;
+}
+
+:root[data-theme='dark'] .nav-count.nav-count-warn,
+:root[data-theme='dark'] .nav-item.active .nav-count.nav-count-warn {
+  background: rgba(251, 191, 36, 0.2);
+  color: #fcd34d;
+}
+
+.nav-icon {
+  position: relative;
+}
+
+.nav-risk-dot {
+  display: none;
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #d97706;
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+}
+
+.nav-risk-dot.urgent {
+  background: #dc2626;
+}
+
 .nav-divider {
   height: 1px;
   background: var(--border-subtle);
@@ -2642,20 +2688,20 @@ dialog::backdrop {
   font-size: 13.5px;
 }
 
-#app :is(.app-layout, .login-page) :is(button, input, select):not(.ai-workspace-shell *, .machine-ai-panel *) {
+#app :is(.app-layout, .login-page) :is(button, input, select):not(.ai-workspace-shell *, .apikey-workspace *, .machine-ai-panel *, .genui-block *) {
   font-size: 12.5px;
 }
 
-#app :is(.app-layout, .login-page) button:not(.ai-workspace-shell *, .machine-ai-panel *) {
+#app :is(.app-layout, .login-page) button:not(.ai-workspace-shell *, .apikey-workspace *, .machine-ai-panel *, .genui-block *) {
   padding: 6px 12px;
 }
 
-#app :is(.app-layout, .login-page) :is(input:not([type=checkbox]):not([type=radio]), select):not(.ai-workspace-shell *, .machine-ai-panel *) {
+#app :is(.app-layout, .login-page) :is(input:not([type=checkbox]):not([type=radio]), select):not(.ai-workspace-shell *, .apikey-workspace *, .machine-ai-panel *, .genui-block *) {
   padding: 7px 11px;
   min-height: 32px;
 }
 
-#app :is(.app-layout, .login-page) textarea {
+#app :is(.app-layout, .login-page) textarea:not(.apikey-workspace *, .genui-block *) {
   padding: 8px 11px;
   font-size: 12.5px;
 }
@@ -3098,6 +3144,10 @@ dialog::backdrop {
   display: none;
 }
 
+#app .sidebar-collapsed .sidebar .nav-risk-dot {
+  display: block;
+}
+
 #app .sidebar-bottom .sidebar-external-relay {
   margin-top: 2px;
   font-family: var(--font-mono);
@@ -3503,24 +3553,130 @@ table tbody tr:hover td {
   background: var(--danger-bg);
 }
 
-.ssh-connections-table .row-actions {
+.ssh-connections-table .spec-heading,
+.ssh-connections-table .spec-cell {
+  white-space: nowrap;
+  min-width: 152px;
+}
+
+#app .ssh-connections-table .target-spec-button {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 8px;
+  margin: -4px -8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+#app .ssh-connections-table .target-spec-button:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-subtle);
+}
+
+#app .ssh-connections-table .target-spec-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ssh-connections-table .target-spec-os {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  font-size: var(--font-size-sm);
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.ssh-connections-table .target-spec-button.empty .target-spec-os {
+  color: var(--text-muted, var(--muted));
+  font-weight: 450;
+}
+
+.ssh-connections-table .target-spec-hw {
+  font-size: var(--font-size-xs);
+  line-height: 1.3;
+  color: var(--text-secondary, var(--muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.ssh-connections-table .target-spec-button.empty:not(.has-note) .target-spec-hw {
+  color: var(--text-muted, var(--muted));
+}
+
+.ssh-connections-table .target-spec-os .dashboard-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+:root[data-theme="dark"] .ssh-connections-table .target-spec-os .dashboard-dot {
+  background: #34d399;
+}
+
+.ssh-connections-table .actions-heading {
+  text-align: left;
+}
+
+.ssh-connections-table .row-actions {
+  gap: 4px;
   flex-wrap: nowrap;
+  justify-content: flex-start;
 }
 
 #app .ssh-connections-table .row-actions button {
-  padding: 4px 10px;
+  padding: 4px 9px;
   font-size: var(--font-size-md);
   min-height: 30px;
   line-height: 1.35;
   border-radius: 6px;
 }
 
+#app .ssh-connections-table .row-actions .copy-connect-button,
+#app .ssh-connections-table .row-actions .edit-target-button,
 #app .ssh-connections-table .row-actions .row-more-button {
-  min-width: 30px;
-  padding: 4px 8px;
-  letter-spacing: 1px;
+  border-color: transparent;
+  background: transparent;
   color: var(--text-secondary, var(--muted));
+}
+
+#app .ssh-connections-table .row-actions .copy-connect-button:hover:not(:disabled),
+#app .ssh-connections-table .row-actions .edit-target-button:hover:not(:disabled),
+#app .ssh-connections-table .row-actions .row-more-button:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+#app .ssh-connections-table .row-actions .vnc-window-button {
+  border-color: var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary, var(--muted));
+  font-weight: 500;
+}
+
+#app .ssh-connections-table .row-actions .vnc-window-button:hover:not(:disabled) {
+  border-color: var(--border-strong, var(--border-default));
+  background: var(--bg-hover, var(--bg-subtle));
+  color: var(--text-primary);
+}
+
+#app .ssh-connections-table .row-actions .row-more-button {
+  min-width: 28px;
+  padding: 4px 7px;
+  letter-spacing: 1px;
 }
 
 .row-action-menu {
@@ -3634,6 +3790,7 @@ table tbody tr:hover td {
 
   .connection-list .ssh-connections-table th:nth-child(4) {
     width: 1%;
+    min-width: 152px;
   }
 
   .connection-list .ssh-connections-table th:nth-child(5) {
@@ -3644,7 +3801,11 @@ table tbody tr:hover td {
     width: 1%;
   }
 
-  #app .connection-list .ssh-connections-table th:nth-child(7) {
+  .connection-list .ssh-connections-table th:nth-child(7) {
+    width: 1%;
+  }
+
+  #app .connection-list .ssh-connections-table th:nth-child(8) {
     width: 1%;
   }
 
@@ -3759,7 +3920,7 @@ table tbody tr:hover td {
     padding-right: 156px;
   }
 
-  #app :is(.app-layout, .login-page) :is(button, input:not([type=checkbox]):not([type=radio]), select) {
+  #app :is(.app-layout, .login-page) :is(button, input:not([type=checkbox]):not([type=radio]), select):not(.ai-workspace-shell *, .apikey-workspace *, .machine-ai-panel *, .genui-block *) {
     min-height: 32px;
   }
 
@@ -3770,169 +3931,8 @@ table tbody tr:hover td {
   }
 }
 
-/* Mobile phone: keep PC pages as desktop layout, prompt to jump to mobile-adapted AI Assistant */
-html.mobile-ai-mode,
-html.mobile-ai-mode body,
-html.mobile-ai-mode #app {
-  height: 100dvh;
-  min-height: 100dvh;
-  overflow: hidden;
-  overscroll-behavior: none;
-}
-
-.app-layout.mobile-ai-layout {
-  height: 100dvh;
-  min-height: 100dvh;
-  overflow: hidden;
-}
-
-.app-layout.mobile-ai-layout .sidebar,
-.app-layout.mobile-ai-layout .topbar {
-  display: none !important;
-}
-
-.app-layout.mobile-ai-layout .workspace {
-  margin: 0 !important;
-  width: 100% !important;
-  height: 100dvh !important;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.app-layout.mobile-ai-layout .workspace-scroll-ai {
-  flex: 1;
-  min-height: 0;
-  height: 100%;
-  overflow: hidden;
-}
-
-.app-layout.mobile-ai-layout .content-ai {
-  padding: 0 !important;
-  max-width: none !important;
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.mobile-ai-prompt-dialog {
-  width: min(380px, calc(100vw - 32px));
-  max-width: calc(100vw - 32px);
-  padding: 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
-  overflow: hidden;
-}
-
-.mobile-ai-prompt-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.56);
-  backdrop-filter: blur(3px);
-}
-
-.mobile-ai-prompt-body {
-  padding: 24px 20px 20px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 12px;
-}
-
-.mobile-ai-prompt-icon {
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  display: grid;
-  place-items: center;
-}
-
-.mobile-ai-prompt-body h2 {
-  margin: 0;
-  font-size: 18px;
-  line-height: 1.35;
-  color: var(--text-primary);
-}
-
-.mobile-ai-prompt-desc {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--text-secondary);
-}
-
-.mobile-ai-prompt-actions {
-  width: 100%;
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.mobile-ai-prompt-actions button {
-  width: 100%;
-  min-height: 44px;
-  font-size: 15px;
-  font-weight: 600;
-  border-radius: 10px;
-  justify-content: center;
-}
-
-.mobile-ai-prompt-secondary {
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
-}
-
+/* Mobile phone: desktop-mode floating return button scaling when viewport=1280 */
 @media (min-width: 900px) {
-  html.mobile-desktop-mode .mobile-ai-prompt-dialog {
-    width: min(940px, 86vw);
-    max-width: 88vw;
-    border-radius: 36px;
-  }
-
-  html.mobile-desktop-mode .mobile-ai-prompt-body {
-    padding: 56px 48px 48px;
-    gap: 26px;
-  }
-
-  html.mobile-desktop-mode .mobile-ai-prompt-icon {
-    width: 112px;
-    height: 112px;
-    border-radius: 28px;
-  }
-
-  html.mobile-desktop-mode .mobile-ai-prompt-icon svg {
-    width: 60px;
-    height: 60px;
-  }
-
-  html.mobile-desktop-mode .mobile-ai-prompt-body h2 {
-    font-size: 44px;
-  }
-
-  html.mobile-desktop-mode .mobile-ai-prompt-desc {
-    font-size: 32px;
-    line-height: 1.55;
-  }
-
-  html.mobile-desktop-mode .mobile-ai-prompt-actions {
-    margin-top: 16px;
-    gap: 22px;
-  }
-
-  html.mobile-desktop-mode #app .mobile-ai-prompt-actions button {
-    min-height: 104px;
-    font-size: 34px;
-    border-radius: 22px;
-    padding: 0 32px;
-  }
-
   html.mobile-desktop-mode #app .app-layout .ai-floating-fab {
     right: 36px;
     bottom: 36px;

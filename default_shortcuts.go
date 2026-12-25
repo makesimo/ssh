@@ -8,9 +8,9 @@ type defaultAIShortcut struct {
 
 var defaultAIShortcuts = []defaultAIShortcut{
 	{
-		name:     "写笔记",
-		category: "笔记",
-		prompt:   "把上面内容整理后与原笔记合并",
+		name:     "更新看板",
+		category: "看板",
+		prompt:   "请先读取当前机器看板，结合已知或只读核实的最新服务器状态（系统与资源水位、服务与监听端口、存储挂载、容器与环境、关键路径与安全配置、异常告警），用 Tabs 按分类与数量原地更新状态看板（只记当前状态，不记排查过程）。",
 	},
 	{
 		name:     "安全体检",
@@ -93,8 +93,25 @@ func (s *Store) seedDefaultShortcuts() error {
 	} else if n > 0 {
 		noteItem := defaultAIShortcuts[0]
 		_, err = tx.Exec(
-			"INSERT INTO shortcuts(id,name,command,target_id,kind,category) SELECT lower(hex(randomblob(16))),?,?,'*','ai_prompt',? WHERE NOT EXISTS (SELECT 1 FROM shortcuts WHERE name=? AND target_id='*' AND kind='ai_prompt')",
+			"INSERT INTO shortcuts(id,name,command,target_id,kind,category) SELECT lower(hex(randomblob(16))),?,?,'*','ai_prompt',? WHERE NOT EXISTS (SELECT 1 FROM shortcuts WHERE name IN (?,'写笔记') AND target_id='*' AND kind='ai_prompt')",
 			noteItem.name, noteItem.prompt, noteItem.category, noteItem.name,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	aiDashRes, err := tx.Exec("INSERT INTO settings(name,value) VALUES('default_ai_shortcuts_v3','1') ON CONFLICT(name) DO NOTHING")
+	if err != nil {
+		return err
+	}
+	if n, err := aiDashRes.RowsAffected(); err != nil {
+		return err
+	} else if n > 0 {
+		dashItem := defaultAIShortcuts[0]
+		_, err = tx.Exec(
+			"UPDATE shortcuts SET name=?, command=?, category=? WHERE name='写笔记' AND command='把上面内容整理后与原笔记合并' AND target_id='*' AND kind='ai_prompt'",
+			dashItem.name, dashItem.prompt, dashItem.category,
 		)
 		if err != nil {
 			return err

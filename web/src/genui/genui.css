@@ -13,6 +13,7 @@
   background: var(--bg-surface, var(--surface));
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
   overflow: hidden;
+  max-width: 100%;
   min-width: 0;
   --genui-good: #0284c7;
   --genui-warn: #d97706;
@@ -135,23 +136,27 @@
   padding-bottom: 6px;
 }
 
-.machine-ai-panel .genui-tab-btn {
+.genui-block .genui-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 24px;
   height: 24px;
   padding: 0 9px;
   border-radius: 6px;
   font-size: 11.5px;
+  line-height: 1;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary, var(--muted));
 }
 
-.machine-ai-panel .genui-tab-btn:hover {
+.genui-block .genui-tab-btn:hover {
   background: var(--bg-hover, var(--tabs));
   color: var(--text-primary, var(--text));
 }
 
-.machine-ai-panel .genui-tab-btn.active {
+.genui-block .genui-tab-btn.active {
   background: var(--accent-soft, var(--selected));
   border-color: var(--accent-border, var(--accent));
   color: var(--accent-text, var(--accent));
@@ -397,7 +402,9 @@
 /* Table */
 .genui-table-wrap {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border-subtle, var(--border));
   border-radius: 8px;
 }
@@ -928,7 +935,7 @@
   flex-direction: column;
 }
 
-.machine-ai-panel .genui-choice-btn {
+.genui-block .genui-choice-btn {
   min-height: 26px;
   padding: 4px 9px;
   border-radius: 7px;
@@ -942,14 +949,14 @@
   text-align: left;
 }
 
-.machine-ai-panel .genui-choice-btn.active {
+.genui-block .genui-choice-btn.active {
   background: var(--accent-soft, var(--selected));
   border-color: var(--accent);
   color: var(--accent-text, var(--accent));
   font-weight: 600;
 }
 
-.machine-ai-panel .genui-choice-btn small {
+.genui-block .genui-choice-btn small {
   font-size: 11px;
   font-weight: 400;
   color: var(--text-muted, var(--muted));
@@ -979,16 +986,20 @@
   gap: 3px;
 }
 
-.machine-ai-panel .genui-star-btn {
+.genui-block .genui-star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 24px;
   padding: 0 4px;
   border: 0;
   background: transparent;
   color: var(--border-strong);
   font-size: 15px;
+  line-height: 1;
 }
 
-.machine-ai-panel .genui-star-btn.active {
+.genui-block .genui-star-btn.active {
   color: var(--genui-warn);
 }
 
@@ -1005,11 +1016,15 @@
   margin-top: 2px;
 }
 
-.machine-ai-panel .genui-btn {
+.genui-block .genui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 28px;
   padding: 4px 11px;
   border-radius: 7px;
   font-size: 12px;
+  line-height: 1.2;
   font-weight: 500;
   border: 1px solid var(--border);
   background: var(--bg-subtle, var(--subtle));
@@ -1017,40 +1032,44 @@
   align-self: flex-start;
 }
 
-.machine-ai-panel .genui-btn:hover:not(:disabled) {
+.genui-block .genui-btn:hover:not(:disabled) {
   background: var(--bg-hover, var(--tabs));
 }
 
-.machine-ai-panel .genui-btn.is-primary {
+.genui-block .genui-btn.is-primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #ffffff;
   font-weight: 600;
 }
 
-.machine-ai-panel .genui-btn.is-primary:hover:not(:disabled) {
+.genui-block .genui-btn.is-primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
 }
 
-.machine-ai-panel .genui-btn.is-destructive {
+.genui-block .genui-btn.is-destructive {
   background: var(--danger-bg);
   border-color: var(--danger-border);
   color: var(--danger-text);
 }
 
-.machine-ai-panel .genui-mini-btn {
+.genui-block .genui-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 20px;
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
   font-size: 11px;
+  line-height: 1;
   border: 1px solid var(--border);
   background: var(--bg-surface, var(--surface));
   color: var(--text-secondary, var(--muted));
 }
 
-.machine-ai-panel .genui-mini-btn:hover:not(:disabled) {
+.genui-block .genui-mini-btn:hover:not(:disabled) {
   background: var(--bg-hover, var(--tabs));
   color: var(--text-primary, var(--text));
 }
@@ -1061,11 +1080,14 @@
   gap: 6px;
 }
 
-.machine-ai-panel .genui-followup-chip {
+.genui-block .genui-followup-chip {
+  display: inline-flex;
+  align-items: center;
   min-height: 28px;
   padding: 4px 11px;
   border-radius: 9999px;
   font-size: 12px;
+  line-height: 1.2;
   border: 1px solid var(--border);
   background: var(--bg-surface, var(--surface));
   color: var(--text-secondary, var(--text));
@@ -1073,7 +1095,7 @@
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
-.machine-ai-panel .genui-followup-chip:hover:not(:disabled) {
+.genui-block .genui-followup-chip:hover:not(:disabled) {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent-text);

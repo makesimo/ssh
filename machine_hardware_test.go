@@ -159,3 +159,50 @@ func TestWindowsTargetHardwareAndResourcesEndpoints(t *testing.T) {
 		t.Fatalf("不应允许删除 Windows 盘符根目录：%d", del.StatusCode)
 	}
 }
+
+func TestTargetListIncludesCachedHardwareAndHasNote(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	// 采集一次硬件信息并写入看板
+	if r := f.request(t, "GET", "/api/targets/test/hardware", nil, nil); r.StatusCode != 200 {
+		t.Fatalf("硬件接口失败：%d", r.StatusCode)
+	}
+	noteRead := f.request(t, "POST", "/api/targets/test/notes", map[string]string{"op": "read"}, nil)
+	var readResp struct {
+		Version string `json:"version"`
+	}
+	json.NewDecoder(noteRead.Body).Decode(&readResp)
+	if r := f.request(t, "POST", "/api/targets/test/notes", map[string]string{"op": "write", "content": "Card(\"ok\", [])", "version": readResp.Version}, nil); r.StatusCode != 200 {
+		t.Fatalf("写入看板失败：%d", r.StatusCode)
+	}
+
+	// 编辑目标配置不应清空已缓存的硬件信息和看板标记
+	in := f.input
+	in.Remark = "updated"
+	in.Revision = 1
+	if _, err := f.store.Put(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+
+	res := f.request(t, "GET", "/api/targets", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("列表接口失败：%d", res.StatusCode)
+	}
+	var page struct {
+		Items []Target `json:"items"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("期望 1 条目标，实际 %d", len(page.Items))
+	}
+	got := page.Items[0]
+	if !got.HasNote {
+		t.Fatalf("期望 has_note=true，实际 false")
+	}
+	if got.Hardware == nil || got.Hardware.OS != "测试 Linux 1.0" || got.Hardware.Architecture != "x86_64" || got.Hardware.LogicalCPUs != 2 || got.Hardware.MemoryTotal != 16<<30 || got.Hardware.DiskTotal != 100<<30 {
+		t.Fatalf("期望缓存的硬件摘要一致，实际 %+v", got.Hardware)
+	}
+}

@@ -167,6 +167,7 @@ func (web *Web) installTunnelVNC(w http.ResponseWriter, r *http.Request) {
 
 	// 4. 探测 VNC 端口（优先 agent.internal:<port>，回退 127.0.0.1:<port>）。
 	vncReady := web.probeTunnelVNCReady(ctx, id, port)
+	web.store.SetTunnelVNCInstalled(r.Context(), id, true)
 	web.store.logEvent(id, sourceIP(r), fmt.Sprintf("已通过通道远程安装 TightVNC：%s（端口 %d，就绪=%v）", tunnel.Name, port, vncReady))
 
 	msg := fmt.Sprintf("TightVNC 已安装并加固为仅本机回环（127.0.0.1:%d），已自动设置并加密托管 VNC 密码，VNC 服务已就绪", port)
@@ -258,6 +259,7 @@ func (web *Web) uninstallTunnelVNC(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = web.store.SetTunnelVNCPassword(r.Context(), id, "")
+	web.store.SetTunnelVNCInstalled(r.Context(), id, false)
 	web.store.logEvent(id, sourceIP(r), "已通过通道远程卸载 TightVNC："+tunnel.Name)
 	jsonResponse(w, 200, tunnelInstallVNCResponse{
 		OK:       true,

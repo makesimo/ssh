@@ -71,9 +71,10 @@ test('连接列表精简操作，编辑详情内确认删除，取消保留编�
     await expect(row).toHaveClass(/\bis-selected\b/)
     await expect(row).toHaveAttribute('aria-selected', 'true')
     await expect(dataRows.nth(1)).not.toHaveClass(/\bis-selected\b/)
-    for (const name of ['连接参数', '禁用', '测试', '删除', '笔记', '复制']) {
+    for (const name of ['连接参数', '禁用', '测试', '删除', '看板', '复制']) {
       await expect(row.getByRole('button', { name, exact: true })).toHaveCount(0)
     }
+    await expect(row.locator('.target-spec-button')).toBeVisible()
     const copyBtn = row.getByRole('button', { name: '复制连接信息', exact: true })
     await expect(copyBtn).toBeVisible()
     await expect(copyBtn).not.toHaveClass(/\bprimary\b/)
@@ -87,7 +88,7 @@ test('连接列表精简操作，编辑详情内确认删除，取消保留编�
     await page.screenshot({ path: 'test-results/compact-list-dark.png' })
     await row.getByRole('button', { name: '更多操作', exact: true }).click()
     const menu = page.getByRole('menu', { name: '更多操作', exact: true })
-    await expect(menu.getByRole('menuitem', { name: '笔记', exact: true })).toBeVisible()
+    await expect(menu.getByRole('menuitem', { name: '看板', exact: true })).toBeVisible()
     await expect(menu.getByRole('menuitem', { name: '复制', exact: true })).toBeVisible()
     await expect(menu.getByRole('menuitem', { name: '删除', exact: true })).toBeVisible()
     await page.keyboard.press('Escape')

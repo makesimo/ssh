@@ -341,7 +341,7 @@ func TestWebFaviconAssets(t *testing.T) {
 	if err != nil || index.StatusCode != 200 {
 		t.Fatalf("首页加载失败：%d %v", index.StatusCode, err)
 	}
-	for _, needle := range []string{`href="/favicon.ico"`, `href="/icon.svg"`, `href="/icon.png"`} {
+	for _, needle := range []string{`href="/favicon.ico`, `href="/icon.svg`, `href="/icon.png`} {
 		if !strings.Contains(string(indexBody), needle) {
 			t.Fatalf("首页缺少图标声明 %s", needle)
 		}
@@ -427,7 +427,7 @@ func TestWebPWAAssets(t *testing.T) {
 	if err := json.Unmarshal(body, &manifest); err != nil {
 		t.Fatalf("manifest JSON 无效：%v", err)
 	}
-	if manifest.Name != "SSH Gateway" || manifest.Display != "standalone" || manifest.Start != "/" || manifest.Scope != "/" {
+	if manifest.Name != "H" || manifest.Display != "standalone" || manifest.Start != "/" || manifest.Scope != "/" {
 		t.Fatalf("manifest 配置不符合预期：%+v", manifest)
 	}
 	if len(manifest.Icons) < 2 {

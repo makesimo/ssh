@@ -264,7 +264,7 @@ test('保存期间的新编辑保留、冲突取消和收藏持久化', async ({
   await leaveMachine(page)
 })
 
-test('笔记默认打开、记录持久化、单行操作与刷新保护', async ({ page }) => {
+test('看板默认打开、记录持久化、单行操作与刷新保护', async ({ page }) => {
   const fixture = JSON.parse(
     readFileSync('.test-fixture/connection.json', 'utf8'),
   )
@@ -276,7 +276,7 @@ test('笔记默认打开、记录持久化、单行操作与刷新保护', async
   await page.goto('/?window=1&machine=' + encodeURIComponent(fixture.target.id))
   const machine = page.getByRole('main', { name: '终端机器页面' })
   const tabs = machine.getByRole('tablist', { name: '文件标签' })
-  const local = tabs.getByRole('tab', { name: /笔记/ })
+  const local = tabs.getByRole('tab', { name: /看板/ })
   const refresh = machine.getByRole('button', {
     name: '刷新当前文档',
     exact: true,
@@ -286,14 +286,16 @@ test('笔记默认打开、记录持久化、单行操作与刷新保护', async
   await expect(refresh).toBeEnabled()
   await expect(save).toHaveCount(0)
   await expect(
-    machine.getByRole('button', { name: '关闭文件 笔记' }),
+    machine.getByRole('button', { name: '关闭文件 看板' }),
   ).toHaveCount(0)
   await local.click()
+  const editBtn = machine.locator('.preview-mode-btn[aria-pressed="true"]')
+  if (await editBtn.isVisible()) await editBtn.click()
   const editor = machine.locator('.monaco-editor textarea').first()
   await expect(editor).toBeVisible()
   await editor.focus()
   await page.keyboard.press('Control+A')
-  await page.keyboard.type('# Local note persistence')
+  await page.keyboard.type('Card("Local dashboard", [Text("ok")])')
   await expect(save).toBeVisible()
   const tabBox = (await local.boundingBox())!,
     refreshBox = (await refresh.boundingBox())!,
@@ -306,18 +308,21 @@ test('笔记默认打开、记录持久化、单行操作与刷新保护', async
   let stored = await (
     await page.request.post(url, { data: { op: 'read' } })
   ).json()
-  expect(stored.content).toBe('# Local note persistence')
+  expect(stored.content).toBe('Card("Local dashboard", [Text("ok")])')
   expect(stored.path).toBeUndefined()
+  if (await machine.locator('.machine-grid.hide-tree').count()) {
+    await machine.locator('button.sidebar-toggle').first().click()
+  }
   await machine.getByRole('button', { name: '定位家目录' }).click()
   await machine
     .getByRole('tree')
     .getByText('app.yaml', { exact: true })
     .dblclick()
-  await expect(tabs.getByRole('tab').nth(0)).toContainText('笔记')
+  await expect(tabs.getByRole('tab').nth(0)).toContainText('看板')
   await expect(tabs.getByRole('tab').nth(1)).toContainText('app.yaml')
   await local.click()
   await expect(machine.locator('.view-lines')).toContainText(
-    'Local note persistence',
+    'Local dashboard',
   )
   await editor.focus()
   await page.keyboard.press('Control+End')
@@ -740,7 +745,9 @@ test('独立窗口：登录复用、会话隔离和退出保护', async ({ page 
   await expect(machine.locator('.xterm-screen')).not.toContainText(
     'popup-only-session',
   )
-  await detached.getByRole('tab', { name: /笔记/ }).click()
+  await detached.getByRole('tab', { name: /看板/ }).click()
+  const detachedEditBtn = detached.locator('.preview-mode-btn[aria-pressed="true"]')
+  if (await detachedEditBtn.isVisible()) await detachedEditBtn.click()
   const editor = detached.locator('.monaco-editor textarea').first()
   await expect(editor).toBeVisible()
   await editor.focus()

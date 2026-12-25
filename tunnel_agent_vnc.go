@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,25 @@ import (
 
 // TunnelAgentVNCPort 是经由反连通道访问 Agent 本机回环 VNC 服务的约定虚拟端口（agent.internal:5900）。
 const TunnelAgentVNCPort = 5900
+
+func probeLocalVNCInstalled(cfg TunnelAgentConfig, agentVNC *agentVNCManager) bool {
+	if agentVNC != nil {
+		return agentVNC.isListening(250 * time.Millisecond)
+	}
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	port := cfg.VNCPort
+	if port <= 0 || port > 65535 {
+		port = TunnelAgentVNCPort
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 250*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
 
 type agentVNCManager struct {
 	port       int
