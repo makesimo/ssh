@@ -18,6 +18,7 @@ const props = defineProps<{
   complete: boolean
   stateKey: string
   disabled?: boolean
+  variant?: 'chat' | 'dashboard'
 }>()
 
 const emit = defineEmits<{
@@ -166,7 +167,7 @@ provide(genUIRuntimeKey, {
 </script>
 
 <template>
-  <div class="genui-block" :class="{ 'is-streaming': !complete }">
+  <div class="genui-block" :class="{ 'is-streaming': !complete, 'is-dashboard': variant === 'dashboard' }">
     <template v-if="showSource">
       <pre class="genui-code-pre genui-source-pre"><code>{{ code }}</code></pre>
     </template>
@@ -196,7 +197,7 @@ provide(genUIRuntimeKey, {
     </template>
 
     <div class="genui-block-footer">
-      <span v-if="!complete" class="genui-block-tag">✦ {{ t('ai.genuiStreaming') }}</span>
+      <span v-if="!complete" class="genui-block-tag">{{ t('ai.genuiStreaming') }}</span>
       <span v-if="feedback" class="genui-block-toast" role="status">{{ feedback }}</span>
       <button
         type="button"

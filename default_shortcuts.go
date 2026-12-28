@@ -6,11 +6,13 @@ type defaultAIShortcut struct {
 	prompt   string
 }
 
+const legacyUpdateDashboardPrompt = "请先读取当前机器看板，结合已知或只读核实的最新服务器状态（系统与资源水位、服务与监听端口、存储挂载、容器与环境、关键路径与安全配置、异常告警），用 Tabs 按分类与数量原地更新状态看板（只记当前状态，不记排查过程）。"
+
 var defaultAIShortcuts = []defaultAIShortcut{
 	{
 		name:     "更新看板",
 		category: "看板",
-		prompt:   "请先读取当前机器看板，结合已知或只读核实的最新服务器状态（系统与资源水位、服务与监听端口、存储挂载、容器与环境、关键路径与安全配置、异常告警），用 Tabs 按分类与数量原地更新状态看板（只记当前状态，不记排查过程）。",
+		prompt:   "请先读取当前机器看板，结合已知或只读核实的最新服务器状态（系统与资源水位、服务与监听端口、存储挂载、容器与环境、关键路径与安全配置、异常告警），用 Tabs 按分类与数量原地更新状态看板（只记当前状态，不记排查过程）。本次只需要更新看板，回复尽量简短（一句话说明结果即可，不要在对话中重复输出看板详情）。",
 	},
 	{
 		name:     "安全体检",
@@ -112,6 +114,22 @@ func (s *Store) seedDefaultShortcuts() error {
 		_, err = tx.Exec(
 			"UPDATE shortcuts SET name=?, command=?, category=? WHERE name='写笔记' AND command='把上面内容整理后与原笔记合并' AND target_id='*' AND kind='ai_prompt'",
 			dashItem.name, dashItem.prompt, dashItem.category,
+		)
+		if err != nil {
+			return err
+		}
+	}
+	aiDashBriefRes, err := tx.Exec("INSERT INTO settings(name,value) VALUES('default_ai_shortcuts_v4','1') ON CONFLICT(name) DO NOTHING")
+	if err != nil {
+		return err
+	}
+	if n, err := aiDashBriefRes.RowsAffected(); err != nil {
+		return err
+	} else if n > 0 {
+		dashItem := defaultAIShortcuts[0]
+		_, err = tx.Exec(
+			"UPDATE shortcuts SET command=? WHERE name='更新看板' AND command=? AND target_id='*' AND kind='ai_prompt'",
+			dashItem.prompt, legacyUpdateDashboardPrompt,
 		)
 		if err != nil {
 			return err

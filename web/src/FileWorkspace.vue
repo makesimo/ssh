@@ -104,7 +104,7 @@ const error = ref(''),
 const tabMenu = ref<{ x: number; y: number; kind: 'doc' | 'preview'; path: string; isNote: boolean } | null>(null)
 const menuElement = ref<HTMLElement>()
 const tabMenuElement = ref<HTMLElement>()
-const favoritesExpanded = ref(true)
+const favoritesExpanded = ref(false)
 const favorites = ref<FileEntry[]>([]),
   favoriteKey = `ssh-gateway:favorites:${props.target.id}`
 const uploadDialogOpen = ref(false),
@@ -1604,6 +1604,7 @@ onBeforeUnmount(() => {
           <GenUIBlock
             :code="activeLocalDashboardCode"
             :complete="true"
+            variant="dashboard"
             :state-key="`machine-dashboard:${target.id}`"
             @send="emit('dashboardSend', $event)"
             @fill-terminal="emit('dashboardFillTerminal', $event)"
@@ -1616,7 +1617,7 @@ onBeforeUnmount(() => {
               type="button"
               class="primary"
               @click="emit('dashboardSend', t('machineDashboard.generatePrompt'))"
-            >✦ {{ display(t('machineDashboard.generateBtn')) }}</button>
+            >{{ display(t('machineDashboard.generateBtn')) }}</button>
             <button
               type="button"
               @click="toggleTextPreview"

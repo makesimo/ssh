@@ -117,13 +117,13 @@ defineExpose({ show })
           v-else-if="dashboardCode"
           :code="dashboardCode"
           :complete="true"
+          variant="dashboard"
           :state-key="`dialog-dashboard:${target?.id || ''}`"
           @send="handlePreviewSend"
         />
         <div v-else class="note-dialog-empty">
           <p>{{ t('machineDashboard.emptyDialogHint') }}</p>
           <div class="note-dialog-empty-actions">
-            <button type="button" class="primary" :disabled="!target" @click="jumpToTerminal">{{ t('machineDashboard.openTerminalBtn') }}</button>
             <button type="button" @click="mode = 'edit'">{{ t('machineDashboard.editSource') }}</button>
           </div>
         </div>
@@ -135,21 +135,21 @@ defineExpose({ show })
       <button v-if="target" type="button" :disabled="busy" @click="jumpToTerminal">{{ t('machineDashboard.openTerminalBtn') }}</button>
       <button type="button" :disabled="busy" @click="read">{{ t('text.df7392cc96be') }}</button>
       <button type="button" :disabled="busy" @click="close">{{ t('text.3fd47edce45b') }}</button>
-      <button type="button" class="primary" :disabled="busy || !loaded || !dirty" @click="save">{{ t('text.b3e264887d50') }}</button>
+      <button v-if="mode === 'edit'" type="button" class="primary" :disabled="busy || !loaded || !dirty" @click="save">{{ t('text.b3e264887d50') }}</button>
     </div>
   </dialog>
 </template>
 
 <style scoped>
 .note-dialog {
-  --note-dash-bg: #eef2fa;
-  --note-dash-border: #ccd7ec;
+  --note-dash-bg: #f6f8fc;
+  --note-dash-border: #dce3f0;
   width: min(880px, calc(100vw - 28px));
 }
 
 :root[data-theme='dark'] .note-dialog {
-  --note-dash-bg: #131b2e;
-  --note-dash-border: #2a3b5e;
+  --note-dash-bg: #161d2b;
+  --note-dash-border: #2e384b;
 }
 
 .note-dialog-head-controls {
@@ -181,67 +181,15 @@ defineExpose({ show })
 .note-mode-btn.active {
   background: var(--bg-surface, var(--surface));
   color: var(--text-primary, var(--ink));
-  font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 .note-dialog-preview-wrap {
   min-height: 240px;
-  max-height: 56vh;
+  max-height: 58vh;
   overflow: auto;
-  border: 1px solid var(--note-dash-border);
-  border-radius: 8px;
-  padding: 14px 16px;
-  background: var(--note-dash-bg);
-}
-
-.note-dialog-preview-wrap :deep(.genui-block) {
+  padding: 6px 4px 10px;
   background: transparent;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-}
-
-.note-dialog-preview-wrap :deep(.genui-roots) {
-  padding: 0 0 8px;
-}
-
-.note-dialog-preview-wrap :deep(.genui-block-footer) {
-  padding: 4px 0 0;
-}
-
-.note-dialog-preview-wrap :deep(.genui-metric),
-.note-dialog-preview-wrap :deep(.genui-kv),
-.note-dialog-preview-wrap :deep(.genui-table-wrap),
-.note-dialog-preview-wrap :deep(.genui-table th),
-.note-dialog-preview-wrap :deep(.genui-details),
-.note-dialog-preview-wrap :deep(.genui-list-item),
-.note-dialog-preview-wrap :deep(.genui-finding-item),
-.note-dialog-preview-wrap :deep(.genui-status-row),
-.note-dialog-preview-wrap :deep(.genui-gauge),
-.note-dialog-preview-wrap :deep(.genui-code),
-.note-dialog-preview-wrap :deep(.genui-logs),
-.note-dialog-preview-wrap :deep(.genui-draft),
-.note-dialog-preview-wrap :deep(.genui-source-pre),
-.note-dialog-preview-wrap :deep(.genui-callout:not(.is-warn):not(.is-bad):not(.is-good):not(.is-info)),
-.note-dialog-preview-wrap :deep(.genui-text.tone-info),
-.note-dialog-preview-wrap :deep(.genui-mini-btn),
-.note-dialog-preview-wrap :deep(.genui-btn:not(.is-primary):not(.is-destructive)),
-.note-dialog-preview-wrap :deep(.genui-choice-btn:not(.active)),
-.note-dialog-preview-wrap :deep(.genui-followup-chip) {
-  background: transparent;
-  border-color: var(--note-dash-border);
-}
-
-.note-dialog-preview-wrap :deep(.genui-tabs-bar),
-.note-dialog-preview-wrap :deep(.genui-kv-row),
-.note-dialog-preview-wrap :deep(.genui-table th),
-.note-dialog-preview-wrap :deep(.genui-table td),
-.note-dialog-preview-wrap :deep(.genui-details-body),
-.note-dialog-preview-wrap :deep(.genui-code-head),
-.note-dialog-preview-wrap :deep(.genui-draft-head),
-.note-dialog-preview-wrap :deep(.genui-divider) {
-  border-color: var(--note-dash-border);
 }
 
 .note-dialog-empty {

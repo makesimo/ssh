@@ -437,12 +437,12 @@ defineExpose({ reconnect: connect })
   border-color: var(--border-strong);
 }
 .vnc-btn[aria-pressed='true'] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
 }
 .vnc-btn[aria-pressed='true']:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--accent-soft-hover);
   border-color: var(--accent-hover);
 }
 .vnc-btn.vnc-recording {

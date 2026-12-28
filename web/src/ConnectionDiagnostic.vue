@@ -76,18 +76,15 @@ defineExpose({show})
 .diagnostic-steps li {
   padding: 9px 12px;
   border-radius: 8px;
-  border: 1px solid var(--border, #e1e7ef);
   background: var(--subtle, #f6faf8);
 }
 
 .diagnostic-steps li.passed {
-  border-color: rgba(2, 132, 199, 0.28);
   background: rgba(2, 132, 199, 0.06);
 }
 
 .diagnostic-steps li.failed {
-  border-color: rgba(225, 29, 72, 0.32);
-  background: rgba(225, 29, 72, 0.07);
+  background: rgba(225, 29, 72, 0.08);
 }
 
 .diagnostic-badge {

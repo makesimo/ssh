@@ -19,24 +19,24 @@ test('网页模式下标题随菜单与语言切换，且不以 SSH Gateway 开�
 
   await page.goto('/?lang=zh-CN')
   await expect(page.locator('#app-window-titlebar')).toHaveCount(0)
-  await expect(page).toHaveTitle('登录中转台 · SSH网关')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '登录中转台 · SSH网关')
+  await expect(page).toHaveTitle('登录中转台 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '登录中转台 · SSH Gateway')
 
   await login(page, 'zh-CN')
-  await expect(page).toHaveTitle('SSH 连接 · SSH网关')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', 'SSH 连接 · SSH网关')
+  await expect(page).toHaveTitle('SSH 连接 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', 'SSH 连接 · SSH Gateway')
 
   await page.locator('#workspace-sidebar .nav-item[aria-label="端口映射"]').click()
-  await expect(page).toHaveTitle('端口映射 · SSH网关')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '端口映射 · SSH网关')
+  await expect(page).toHaveTitle('端口映射 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '端口映射 · SSH Gateway')
 
-  await page.locator('#workspace-sidebar .nav-item[aria-label="帐号管理"]').click()
-  await expect(page).toHaveTitle('帐号管理 · SSH网关')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '帐号管理 · SSH网关')
+  await page.locator('#workspace-sidebar .nav-item[aria-label="账号管理"]').click()
+  await expect(page).toHaveTitle('账号管理 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '账号管理 · SSH Gateway')
 
   await page.locator('#workspace-sidebar .nav-item[aria-label="穿透/Win通道"]').click()
-  await expect(page).toHaveTitle('穿透/Win通道 · SSH网关')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '穿透/Win通道 · SSH网关')
+  await expect(page).toHaveTitle('穿透/Win通道 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '穿透/Win通道 · SSH Gateway')
 
   // 切换为英文后标题同步更新
   await page.locator('.language-trigger').click()
@@ -80,17 +80,17 @@ test('已安装 PWA 模式下同步任务栏标题与窗口标题栏', async ({ 
 
   await login(page, 'zh-CN')
   await expect(page.locator('#app-window-titlebar')).toBeVisible()
-  await expect(page.locator('#app-window-title')).toHaveText('SSH 连接 · SSH网关')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', 'SSH 连接 · SSH网关')
+  await expect(page.locator('#app-window-title')).toHaveText('SSH 连接 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', 'SSH 连接 · SSH Gateway')
   await expect(page).toHaveTitle('H - SSH 连接')
 
   await page.locator('#workspace-sidebar .nav-item[aria-label="端口映射"]').click()
-  await expect(page.locator('#app-window-title')).toHaveText('端口映射 · SSH网关')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '端口映射 · SSH网关')
+  await expect(page.locator('#app-window-title')).toHaveText('端口映射 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '端口映射 · SSH Gateway')
   await expect(page).toHaveTitle('H - 端口映射')
 
   await page.locator('#workspace-sidebar .nav-item[aria-label="穿透/Win通道"]').click()
-  await expect(page.locator('#app-window-title')).toHaveText('穿透/Win通道 · SSH网关')
-  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '穿透/Win通道 · SSH网关')
+  await expect(page.locator('#app-window-title')).toHaveText('穿透/Win通道 · SSH Gateway')
+  await expect(page.locator('meta[name="application-title"]')).toHaveAttribute('content', '穿透/Win通道 · SSH Gateway')
   await expect(page).toHaveTitle('H - 穿透/Win通道')
 })

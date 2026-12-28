@@ -114,7 +114,7 @@ test('Unified mobile shell adapts login, all management pages, dialogs, AI chat,
     }
 
     // 4. Navigate across all flow management pages via unified global drawer and assert zero horizontal overflow
-    for (const navName of ['端口映射', '穿透/Win通道', '安全中心', '帐号管理']) {
+    for (const navName of ['端口映射', '穿透/Win通道', '安全中心', '账号管理']) {
       await navigateMobileDrawer(page, navName)
       await expect(page.locator('.topbar-breadcrumb')).toContainText(navName)
       await expectNoHorizontalOverflow(page, navName)

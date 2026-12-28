@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { readQueryParam, writeQueryParams } from './url-query'
 import { api } from './api'
 import { display, formatDate, msg, t } from './i18n'
 import { confirmAction } from './confirm'
@@ -64,9 +65,22 @@ const createDialog = ref<HTMLDialogElement>()
 const createError = ref('')
 const form = reactive({ name: '', remark: '', os_type: 'linux' as 'linux' | 'windows' })
 
-const searchQuery = ref('')
-const filterOS = ref<'all' | 'linux' | 'windows'>('all')
-const filterStatus = ref<'all' | 'online' | 'pending' | 'offline' | 'disabled'>('all')
+const initialTunnelOS = readQueryParam('tos')
+const initialTunnelStatus = readQueryParam('tst')
+const searchQuery = ref(readQueryParam('tq'))
+const filterOS = ref<'all' | 'linux' | 'windows'>(initialTunnelOS === 'linux' || initialTunnelOS === 'windows' ? initialTunnelOS : 'all')
+const filterStatus = ref<'all' | 'online' | 'pending' | 'offline' | 'disabled'>(
+  initialTunnelStatus === 'online' || initialTunnelStatus === 'pending' || initialTunnelStatus === 'offline' || initialTunnelStatus === 'disabled'
+    ? initialTunnelStatus
+    : 'all',
+)
+watch([searchQuery, filterOS, filterStatus], ([tq, tos, tst]) => {
+  writeQueryParams({
+    tq,
+    tos: tos === 'all' ? '' : tos,
+    tst: tst === 'all' ? '' : tst,
+  })
+})
 
 const installDialog = ref<HTMLDialogElement>()
 const selectedID = ref('')
@@ -822,7 +836,6 @@ defineExpose({ close, refresh })
     <div class="page-heading">
       <div>
         <h1>{{ t('tunnel.nav') }}</h1>
-        <p class="muted">{{ t('tunnel.subtitle') }}</p>
       </div>
       <div class="page-heading-actions">
         <button class="primary" :disabled="!!busy" data-open-create-tunnel @click="openCreateDialog">
@@ -932,7 +945,7 @@ defineExpose({ close, refresh })
                 <span v-else class="muted">—</span>
               </td>
               <td>
-                <span class="badge">{{ display(item.target_count) }}</span>
+                <span class="muted">{{ display(item.target_count) }}</span>
               </td>
               <td>
                 <button type="button" class="inline-link" :disabled="!!busy" @click="openForwards(item)">
@@ -954,7 +967,6 @@ defineExpose({ close, refresh })
                     </button>
                     <button
                       type="button"
-                      class="primary"
                       :disabled="!!busy"
                       data-open-tunnel-manage
                       @click="quickManageDialog?.show(item.id)"
@@ -1311,7 +1323,7 @@ defineExpose({ close, refresh })
         <p v-if="dialogError" class="error" role="alert">{{ display(dialogError) }}</p>
       </div>
       <div class="dialog-footer">
-        <button type="button" @click="refresh()">{{ t('text.42cd98937e2d') }}</button>
+        <button type="button" @click="refresh()">{{ t('layout.refresh') }}</button>
         <button type="button" @click="closeInstallDialog">{{ t('text.3fd47edce45b') }}</button>
       </div>
     </dialog>
@@ -1464,7 +1476,7 @@ defineExpose({ close, refresh })
         </div>
       </div>
       <div class="dialog-footer">
-        <button type="button" :disabled="forwardsLoading" @click="loadForwards(forwardsTunnelID)">{{ t('text.42cd98937e2d') }}</button>
+        <button type="button" :disabled="forwardsLoading" @click="loadForwards(forwardsTunnelID)">{{ t('layout.refresh') }}</button>
         <button type="button" @click="closeForwardsDialog">{{ t('text.3fd47edce45b') }}</button>
       </div>
     </dialog>
@@ -2004,7 +2016,6 @@ defineExpose({ close, refresh })
 .tunnel-shell-tabs button.active {
   background: var(--panel, var(--bg-surface, #fff));
   color: var(--accent, #2563eb);
-  font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
@@ -2233,7 +2244,6 @@ defineExpose({ close, refresh })
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-family: var(--font-mono);
   font-size: 12px;
 }
 </style>

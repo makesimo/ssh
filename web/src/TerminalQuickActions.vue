@@ -194,7 +194,7 @@ defineExpose({ manage })
             >
               <td :title="display(item.name)">
                 <span>{{ display(item.name) }}</span>
-                <span v-if="item.kind === 'ai_prompt'" class="shortcut-badge is-ai">✦ {{ t('shortcut.kindAI') }}</span>
+                <span v-if="item.kind === 'ai_prompt'" class="shortcut-badge is-ai">{{ t('shortcut.kindAI') }}</span>
                 <span v-else-if="item.auto_enter" class="shortcut-badge is-enter">↵ {{ t('shortcut.autoEnterBadge') }}</span>
                 <span v-if="item.category" class="shortcut-badge">{{ display(item.category) }}</span>
               </td>
@@ -218,7 +218,7 @@ defineExpose({ manage })
                 </button>
               </td>
             </tr>
-            <tr v-if="!list.items.length">
+            <tr v-if="list.loaded && !list.items.length">
               <td colspan="4" class="shortcut-no-results">
                 {{
                   display(search || scopeFilter || tagFilter ? t('text.556513743902') : t('text.018b8ef076a5'))

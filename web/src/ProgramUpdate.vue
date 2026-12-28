@@ -546,7 +546,6 @@ onBeforeUnmount(() => {
 
 .update-meta-card {
   padding: 10px 12px;
-  border: 1px solid var(--border-default);
   border-radius: var(--radius-md, 8px);
   background: var(--bg-subtle);
   display: flex;

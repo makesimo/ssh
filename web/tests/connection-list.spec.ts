@@ -81,7 +81,7 @@ test('连接列表精简操作，编辑详情内确认删除，取消保留编�
     await expect(row.getByRole('button', { name: '连接终端', exact: true })).toBeVisible()
     await expect(row.getByRole('button', { name: '编辑', exact: true })).toBeVisible()
     await expect(row.locator('.connection-account-select')).toBeVisible()
-    await expect(row.locator('.connection-account-select')).toContainText('原始凭证 ·')
+    await expect(row.locator('.connection-account-select')).toContainText('原始凭证')
     await expect(row.locator('.connection-channel-select')).toBeVisible()
     await page.screenshot({ path: 'test-results/compact-list-light.png' })
     await page.getByRole('button', { name: /切换深色主题/ }).click()

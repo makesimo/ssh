@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { readQueryParam, writeQueryParams } from './url-query'
 import { display, formatDate, locale, msg, t } from './i18n'
 import { confirmAction } from './confirm'
 import Pagination from './Pagination.vue'
@@ -62,7 +63,15 @@ const emit = defineEmits<{
   (e: 'overview-change', overview: SecurityOverview): void
 }>()
 
-const subTab = ref<'findings' | 'sources' | 'policies' | 'notifications'>('findings')
+const initialSecTab = readQueryParam('sec_tab')
+const subTab = ref<'findings' | 'sources' | 'policies' | 'notifications'>(
+  initialSecTab === 'sources' || initialSecTab === 'policies' || initialSecTab === 'notifications'
+    ? initialSecTab
+    : 'findings',
+)
+watch(subTab, value => {
+  writeQueryParams({ sec_tab: value === 'findings' ? '' : value })
+})
 const loading = ref(false)
 const loaded = ref(false)
 const busy = ref('')
@@ -92,7 +101,7 @@ const overview = ref<SecurityOverview>({
 
 const liveProgress = ref<SecurityInspectProgress | null>(null)
 const showProgressLogs = ref(false)
-const showAssetSummary = ref(true)
+const showAssetSummary = ref(false)
 let progressTimer: ReturnType<typeof setInterval> | undefined
 
 function stopProgressPolling() {
@@ -1875,7 +1884,6 @@ defineExpose({ refresh })
     <div class="page-heading">
       <div>
         <h1>{{ t('securityCenter.title') }}</h1>
-        <p class="muted">{{ t('securityCenter.subtitle') }}</p>
       </div>
       <div class="page-heading-actions">
         <button
@@ -2163,7 +2171,7 @@ defineExpose({ refresh })
             data-toggle-asset-summary
             @click="showAssetSummary = !showAssetSummary"
           >
-            {{ t('securityCenter.assetSummaryTitle') }} ({{ display(assetSummaries.length) }}) · {{ showAssetSummary ? t('securityCenter.collapseBtn') : t('securityCenter.expandBtn') }}
+            {{ t('securityCenter.assetSummaryTitle') }} ({{ display(assetSummaries.length) }}) {{ showAssetSummary ? '▴' : '▾' }}
           </button>
           <button
             v-if="selectedFindingIDs.length > 0"
@@ -2413,7 +2421,6 @@ defineExpose({ refresh })
                         <button
                           v-if="row.actionableIDs.length > 0"
                           type="button"
-                          class="primary"
                           data-upgrade-pkg-group
                           :disabled="!!busy || consolidatedBusy"
                           @click="openConsolidatedPlanDialog(row.actionableIDs)"
@@ -2532,7 +2539,6 @@ defineExpose({ refresh })
                       <button
                         v-if="(row.finding.status === 'open' || row.finding.status === 'failed') && row.finding.fix_kind !== 'gateway_setting'"
                         type="button"
-                        class="primary"
                         data-remediate-finding
                         :disabled="!!busy"
                         @click="openFindingDialog(row.finding, true)"
@@ -2658,7 +2664,6 @@ defineExpose({ refresh })
                   <button
                     v-if="(item.status === 'open' || item.status === 'failed') && item.fix_kind !== 'gateway_setting'"
                     type="button"
-                    class="primary"
                     data-remediate-finding
                     :disabled="!!busy"
                     @click="openFindingDialog(item, true)"
@@ -3005,7 +3010,8 @@ defineExpose({ refresh })
             <span class="badge">{{ display(runs.length) }}</span>
           </div>
         </div>
-        <div v-if="runs.length === 0" class="empty-state">
+        <div v-if="!loaded && runs.length === 0" class="table-skeleton" aria-busy="true"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
+        <div v-else-if="runs.length === 0" class="empty-state">
           <p class="muted">{{ t('securityCenter.noRunsYet') }}</p>
         </div>
         <div v-else class="table-scroll">
@@ -3268,7 +3274,8 @@ defineExpose({ refresh })
             <span class="badge">{{ display(notifyHistory.length) }}</span>
           </div>
         </div>
-        <div v-if="notifyHistory.length === 0" class="empty-state">
+        <div v-if="!loaded && notifyHistory.length === 0" class="table-skeleton" aria-busy="true"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
+        <div v-else-if="notifyHistory.length === 0" class="empty-state">
           <p class="muted">{{ t('securityCenter.notifyHistoryEmpty') }}</p>
         </div>
         <div v-else class="table-scroll">
@@ -3285,7 +3292,7 @@ defineExpose({ refresh })
             <tbody>
               <tr v-for="rec in notifyHistory" :key="rec.id" :data-notify-record="rec.channel">
                 <td>{{ display(formatDate(rec.created_at)) }}</td>
-                <td><span class="badge">{{ notifyChannelLabel(rec.channel) }}</span></td>
+                <td>{{ notifyChannelLabel(rec.channel) }}</td>
                 <td>{{ notifyEventLabel(rec.event_type) }}</td>
                 <td>
                   <span class="status-pill" :class="rec.status === 'sent' ? 'sec-st-fixed' : 'sec-st-failed'">
@@ -3632,33 +3639,6 @@ defineExpose({ refresh })
               />
               <span>{{ display(tun.name) }}</span>
             </label>
-          </div>
-
-          <div class="sec-concurrency-row">
-            <label class="sec-concurrency-field">
-              <span>{{ t('securityCenter.scopeConcurrencyLabel') }}</span>
-              <input
-                v-model.number="scopeForm.concurrency"
-                type="number"
-                min="1"
-                max="20"
-                step="1"
-                data-scope-concurrency
-              />
-            </label>
-            <div class="sec-concurrency-presets" role="group" :aria-label="t('securityCenter.scopeConcurrencyLabel')">
-              <button
-                v-for="n in [1, 4, 8, 12]"
-                :key="n"
-                type="button"
-                class="sec-cat-pill"
-                :class="{ active: scopeForm.concurrency === n }"
-                @click="scopeForm.concurrency = n"
-              >
-                {{ display(n) }}
-              </button>
-            </div>
-            <span class="hint">{{ t('securityCenter.scopeConcurrencyHint') }}</span>
           </div>
         </div>
 
@@ -4318,7 +4298,6 @@ defineExpose({ refresh })
   background: var(--accent-soft, rgba(37, 99, 235, 0.12));
   border-color: var(--accent, #2563eb);
   color: var(--accent-text, var(--accent, #2563eb));
-  font-weight: 650;
   box-shadow: inset 0 -2px 0 var(--accent, #2563eb);
 }
 

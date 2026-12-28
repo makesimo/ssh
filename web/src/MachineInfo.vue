@@ -161,6 +161,13 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <aside class="machine-info">
+    <section v-if="!sharedID()" class="machine-card resource-card" :aria-label="t('text.90c12f0b00b7')">
+      <div class="resource-disconnected">
+        <small>{{ t('text.01f6e4f38c77') }}</small>
+        <button v-if="target.enabled" type="button" class="resource-connect-btn" @click="emit('openTerminal')">＋ {{ t('text.14ee5380fc86') }}</button>
+      </div>
+    </section>
+    <template v-else>
     <section
       class="machine-card config-card hardware-card"
       :aria-label="t('text.c2537bf08a1f')"
@@ -220,11 +227,8 @@ onBeforeUnmount(() => {
         <div><dt>{{ t('text.ace212ad8fd3') }}</dt><dd>{{ display(error || stale || memory === null ? '—' : formatNumber(memory, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%') }}</dd></div>
         <div><dt :title="t('text.eab0148ab060')">{{ t('text.681378c55ba5') }}</dt><dd>{{ display(!error && !stale && current?.disk_ready ? formatNumber(current.disk_usage, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%' : '—') }}</dd></div>
       </dl>
-      <div v-if="!sharedID()" class="resource-disconnected">
-        <small>{{ t('text.01f6e4f38c77') }}</small>
-        <button v-if="target.enabled" type="button" class="resource-connect-btn" @click="emit('openTerminal')">＋ {{ t('text.14ee5380fc86') }}</button>
-      </div>
-      <small v-else>{{ display((error ? (connectionErrors ? t('text.f36cac96220b') : error) : '') || (stale ? t('text.380088fe1757') : !current ? t('text.54a5daf5fbc2') : t('text.76162dd1852c'))) }}</small>
+      <small v-if="error || stale || !current">{{ display((error ? (connectionErrors ? t('text.f36cac96220b') : error) : '') || (stale ? t('text.380088fe1757') : t('text.54a5daf5fbc2'))) }}</small>
     </section>
+    </template>
   </aside>
 </template>

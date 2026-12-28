@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { readQueryParam, writeQueryParams } from './url-query'
 import { msg, t, display } from './i18n'
 import {
   createUnifiedAISession,
@@ -69,7 +70,10 @@ function saveFloatingSize(size: { width: number; height: number }) {
 }
 
 const sessions = ref<AISession[]>([])
-const activeSessionId = ref('')
+const activeSessionId = ref(readQueryParam('session'))
+watch(activeSessionId, session => {
+  if (!props.floating) writeQueryParams({ session })
+})
 const loadingList = ref(false)
 const hasLoaded = ref(false)
 const creating = ref(false)
@@ -389,7 +393,6 @@ defineExpose({ refresh: () => loadSessions() })
           </div>
           <div class="ai-session-card-meta">
             <span class="ai-session-card-badges">
-              <span class="ai-scope-badge system">{{ t('ai.scopeSystem') }}</span>
               <span
                 v-if="item.run_status && item.run_status !== 'idle'"
                 class="ai-run-status-pill"
@@ -465,6 +468,9 @@ defineExpose({ refresh: () => loadSessions() })
           @session-updated="handleSessionUpdated"
           @system-changed="emit('systemChanged')"
         />
+      </div>
+      <div v-else-if="!hasLoaded" class="ai-workspace-empty" aria-busy="true">
+        <div class="table-skeleton"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
       </div>
       <div v-else class="ai-workspace-empty">
         <h2>{{ t('ai.emptyWorkspaceTitle') }}</h2>
@@ -641,17 +647,12 @@ defineExpose({ refresh: () => loadSessions() })
 }
 .ai-status-dot.running {
   background: var(--accent);
-  animation: ai-pulse 1.3s ease-in-out infinite;
 }
 .ai-status-dot.waiting_approval {
   background: #d97706;
 }
 .ai-status-dot.error {
   background: var(--danger-text);
-}
-@keyframes ai-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.82); }
 }
 .ai-session-card-badges {
   display: inline-flex;

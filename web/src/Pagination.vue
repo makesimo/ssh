@@ -58,7 +58,6 @@ function go(page: number, pageSize = props.pageSize) {
 }
 
 .pagination label,
-.pagination-jump,
 .pagination-pages {
   display: flex;
   flex-direction: row;
@@ -71,7 +70,6 @@ function go(page: number, pageSize = props.pageSize) {
 }
 
 .pagination button,
-.pagination input,
 .pagination select {
   font: inherit;
   color: var(--text-primary, inherit);
@@ -88,16 +86,12 @@ function go(page: number, pageSize = props.pageSize) {
     color 140ms ease;
 }
 
-.pagination input {
-  width: 60px;
-  min-width: 0;
-  text-align: center;
-}
-
 .pagination button {
   cursor: pointer;
   min-width: 30px;
   justify-content: center;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .pagination button:hover:not(:disabled):not([aria-current="page"]) {
@@ -109,11 +103,9 @@ function go(page: number, pageSize = props.pageSize) {
   background: var(--accent, #3b5bfd);
   border-color: var(--accent, #3b5bfd);
   color: #ffffff;
-  font-weight: 600;
 }
 
-.pagination button:disabled,
-.pagination input:disabled {
+.pagination button:disabled {
   opacity: 0.45;
   cursor: default;
 }

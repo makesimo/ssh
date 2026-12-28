@@ -159,7 +159,6 @@ defineExpose({ show })
   padding: 6px 9px;
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
   font-size: 12px;
   color: var(--text-muted);
   min-width: 0;

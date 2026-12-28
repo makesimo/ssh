@@ -2,6 +2,7 @@
 import { msg, t, display } from './i18n'
 import { confirmAction } from './confirm'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
+import { readQueryParam, writeQueryParams } from './url-query'
 import { api, type TargetOption } from './api'
 import MappingOpenLink from './MappingOpenLink.vue'
 import MappingHelp from './MappingHelp.vue'
@@ -36,7 +37,10 @@ const quickPortNumber = computed(() => {
   const n = Number(raw)
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 0
 })
-const targetFilter = ref(''), directionFilter = ref(''), scopeFilter = ref(''), statusFilter = ref('')
+const targetFilter = ref(readQueryParam('mt')), directionFilter = ref(readQueryParam('md')), scopeFilter = ref(readQueryParam('ms')), statusFilter = ref(readQueryParam('mst'))
+watch([targetFilter, directionFilter, scopeFilter, statusFilter], ([mt, md, ms, mst]) => {
+  writeQueryParams({ mt, md, ms, mst })
+})
 const drawer = ref<HTMLDialogElement>(), editing = ref(false), currentTarget = ref(''), globalCreate = ref(false)
 const form = reactive<Mapping>({ id: '', target_id: '', name: '', direction: 'local', service_host: '127.0.0.1', service_port: 3000, listen_port: 3000, scope: 'loopback', auto_start: false, revision: 0 })
 const localSide = computed(() => localDesktop.value ? msg('text.37a2af4ddf5d') : msg('text.b6ad41550214'))
@@ -167,7 +171,7 @@ defineExpose({ show, refresh, counts })
         <select v-model="quickTarget" class="mapping-quick-target" :aria-label="t('mapping.quickTarget')" :disabled="!!busy || !loaded"><option v-for="item in targets" :key="item.id" :value="display(item.id)">{{ display(item.name) }}</option></select>
         <input v-model="quickPort" class="mapping-quick-port" type="number" min="1" max="65535" step="1" inputmode="numeric" :disabled="!!busy || !loaded" :aria-label="t('mapping.quickPort')" :placeholder="t('mapping.quickPortPlaceholder')" @input="quickError = ''">
         <select v-model="quickScope" class="mapping-quick-scope" :aria-label="t('mapping.quickScope')" :disabled="!!busy || !loaded"><option value="loopback">{{ t('text.e2d4c5024c7e') }}</option><option value="shared">{{ t('text.aecac45b6906') }}</option></select>
-        <button type="submit" class="primary" :disabled="!!busy || !loaded">{{ display(busy === 'quick' ? t('mapping.quickBusy') : t('mapping.quickSubmit')) }}</button>
+        <button type="submit" :disabled="!!busy || !loaded">{{ display(busy === 'quick' ? t('mapping.quickBusy') : t('mapping.quickSubmit')) }}</button>
       </div>
       <p v-if="quickError" class="mapping-error mapping-quick-error" role="alert">{{ display(quickError) }}</p>
     </form>
@@ -312,31 +316,35 @@ defineExpose({ show, refresh, counts })
 }
 
 .mapping-stats {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
-  margin-bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  margin-bottom: 12px;
+  padding: 6px 2px;
+  font-size: 13px;
+  color: var(--mp-muted);
 }
 
 .mapping-stats > div {
-  padding: 14px 16px;
-  border: 1px solid var(--mp-border);
-  background: var(--mp-card);
-  border-radius: var(--radius-md, 10px);
-  box-shadow: var(--shadow-xs);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
 }
 
 .mapping-stats strong {
-  display: block;
-  font-size: 24px;
-  font-weight: 700;
+  display: inline;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mp-ink);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
 }
 
 .mapping-stats strong small {
-  margin-left: 8px;
+  margin-left: 3px;
   font-weight: 400;
+  font-size: 12px;
+  color: var(--mp-muted);
 }
 
 .mapping-panel {
@@ -860,8 +868,7 @@ defineExpose({ show, refresh, counts })
 }
 
 .mapping-entry {
-  border-top: 3px solid var(--accent, #0c796d);
-  padding-top: 12px;
+  padding-top: 14px;
 }
 
 .mapping-editor .mapping-endpoint h4 {
@@ -904,10 +911,9 @@ defineExpose({ show, refresh, counts })
 }
 
 .mapping-preview {
-  border-left: 3px solid var(--accent, #0c796d);
   padding: 11px 14px;
   background: var(--mp-tint);
-  border-radius: 0 var(--radius-sm, 7px) var(--radius-sm, 7px) 0;
+  border-radius: var(--radius-sm, 7px);
   line-height: 1.75;
   overflow-wrap: anywhere;
 }

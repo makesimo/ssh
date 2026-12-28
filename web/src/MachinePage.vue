@@ -654,7 +654,7 @@ defineExpose({ leave })
           :aria-pressed="showInfo && rightTab === 'ai'"
           :title="t('ai.toggleButton')"
           @click="toggleAI"
-        >✦ {{ t('ai.toggleShort') }}</button
+        >{{ t('ai.toggleShort') }}</button
         ><button
           class="sidebar-toggle info-toggle-button"
           :aria-pressed="showInfo && rightTab === 'info'"
@@ -926,7 +926,7 @@ defineExpose({ leave })
       </FileWorkspace>
       <aside v-show="isMobile ? mobilePane === 'right' : showInfo" class="machine-right-drawer" :aria-label="rightTab === 'ai' ? t('ai.panelLabel') : t('text.d6cef07740ed')">
         <div v-if="isMobile" class="right-drawer-tabs" role="tablist">
-          <button type="button" role="tab" :aria-selected="rightTab === 'ai'" :class="{ active: rightTab === 'ai' }" @click="setRightTab('ai')">✦ {{ t('ai.tabLabel') }}</button>
+          <button type="button" role="tab" :aria-selected="rightTab === 'ai'" :class="{ active: rightTab === 'ai' }" @click="setRightTab('ai')">{{ t('ai.tabLabel') }}</button>
           <button type="button" role="tab" :aria-selected="rightTab === 'info'" :class="{ active: rightTab === 'info' }" @click="setRightTab('info')">{{ t('ai.infoTabLabel') }}</button>
         </div>
         <MachineAIPanel

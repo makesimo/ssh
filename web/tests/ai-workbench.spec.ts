@@ -333,7 +333,7 @@ test('Global AI settings, categorized AI shortcuts, per-machine chat model/think
 
     // 6. Switch to Full access mode and verify direct write execution without approval card, plus interleaved text -> tool -> text order.
     await aiPanel.getByLabel('执行权限模式').selectOption('full')
-    await expect(aiPanel.getByText('全放开 · 允许自由读写')).toBeVisible()
+    await expect(aiPanel.getByText('全放开模式（允许直接读写）')).toBeVisible()
     await aiPanel.getByLabel('向 AI 提问').fill('FIX_ACTION direct full run')
     await aiPanel.getByRole('button', { name: '发送', exact: true }).click()
     const fullMsg = aiPanel.locator('.ai-msg-assistant').last()

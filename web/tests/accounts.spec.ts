@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
-test('帐号管理、标签授权、普通用户机器页与撤权', async ({ page, browser }) => {
+test('账号管理、标签授权、普通用户机器页与撤权', async ({ page, browser }) => {
   const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
   await page.goto('/')
   await page.getByLabel('管理员密码').fill(fixture.admin_password)
@@ -16,14 +16,14 @@ test('帐号管理、标签授权、普通用户机器页与撤权', async ({ pa
   await expect(row).toContainText('开发')
   await page.locator('.content').getByLabel('筛选机器标签').selectOption('开发')
   await expect(row).toBeVisible()
-  await page.getByRole('button', { name: '帐号管理' }).click()
-  await page.getByRole('button', { name: '添加帐号' }).click()
-  const editor = page.locator('dialog[open]').filter({ has: page.getByRole('heading', { name: '添加帐号' }) })
+  await page.getByRole('button', { name: '账号管理' }).click()
+  await page.getByRole('button', { name: '添加账号' }).click()
+  const editor = page.locator('dialog[open]').filter({ has: page.getByRole('heading', { name: '添加账号' }) })
   const username = `user-${Date.now()}`
   await editor.getByLabel('用户名', { exact: true }).fill(username)
   await editor.getByLabel('初始密码').fill('browser-user-password')
   await editor.getByLabel('开发', { exact: true }).check()
-  await editor.getByRole('button', { name: '保存帐号' }).click()
+  await editor.getByRole('button', { name: '保存账号' }).click()
   const userRow = page.getByRole('row').filter({ hasText: username })
   await expect(userRow).toContainText('开发')
   const { items: users } = await (await page.request.get('/api/users')).json()
@@ -37,7 +37,7 @@ test('帐号管理、标签授权、普通用户机器页与撤权', async ({ pa
     await userPage.getByRole('button', { name: '进入中转台' }).click()
     const visibleRow = userPage.getByRole('row').filter({ hasText: fixture.target.name })
     await expect(visibleRow).toBeVisible()
-    await expect(userPage.getByRole('button', { name: '帐号管理' })).toHaveCount(0)
+    await expect(userPage.getByRole('button', { name: '账号管理' })).toHaveCount(0)
     await expect(userPage.getByRole('button', { name: '连接日志' })).toHaveCount(0)
     await expect(userPage.getByRole('button', { name: '快捷指令' })).toHaveCount(0)
     await expect(visibleRow.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)

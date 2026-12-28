@@ -1223,7 +1223,7 @@ defineExpose({ submitPrompt, refreshModels, resync: () => (activeSessionId.value
 
     <div class="ai-stream-wrap">
       <div ref="streamEl" class="ai-chat-stream" @scroll="updateScrollState">
-        <div v-if="!models.length" class="ai-empty-state">
+        <div v-if="!models.length && !loading" class="ai-empty-state">
         <p>{{ t('ai.noGlobalModel') }}</p>
         <small>{{ display(canManage ? t('ai.noGlobalModelAdminHint') : t('ai.noGlobalModelUserHint')) }}</small>
       </div>
@@ -1234,7 +1234,7 @@ defineExpose({ submitPrompt, refreshModels, resync: () => (activeSessionId.value
 
       <article v-for="m in messages" :key="m.id" class="ai-msg" :class="m.role === 'user' ? 'ai-msg-user' : 'ai-msg-assistant'">
         <div v-if="m.role === 'assistant'" class="ai-msg-meta">
-          <span>✦ {{ display(messageMeta(m)) }}</span>
+          <span>{{ display(messageMeta(m)) }}</span>
           <span>{{ display(formatTime(m.created_at)) }}</span>
         </div>
 
@@ -1398,7 +1398,7 @@ defineExpose({ submitPrompt, refreshModels, resync: () => (activeSessionId.value
 
       <article v-if="streamingMsg" class="ai-msg ai-msg-assistant ai-msg-streaming">
         <div class="ai-msg-meta">
-          <span>✦ {{ display(messageMeta(streamingMsg)) }}</span>
+          <span>{{ display(messageMeta(streamingMsg)) }}</span>
           <span v-if="streamingBlocks.length">{{ t('ai.analyzing') }}</span>
         </div>
         <div class="ai-msg-bubble">
@@ -1539,7 +1539,7 @@ defineExpose({ submitPrompt, refreshModels, resync: () => (activeSessionId.value
             :title="display(item.command)"
             :disabled="sending"
             @click="triggerShortcut(item)"
-          >✦ {{ display(item.name) }}</button>
+          >{{ display(item.name) }}</button>
           <div v-if="overflowAIShortcuts.length" class="ai-more-wrap">
             <button
               type="button"
@@ -1559,7 +1559,7 @@ defineExpose({ submitPrompt, refreshModels, resync: () => (activeSessionId.value
                 :disabled="sending"
                 @click="triggerShortcut(item)"
               >
-                <span>✦ {{ display(item.name) }}</span>
+                <span>{{ display(item.name) }}</span>
                 <small v-if="item.category">{{ display(item.category) }}</small>
               </button>
             </div>
@@ -1645,7 +1645,7 @@ defineExpose({ submitPrompt, refreshModels, resync: () => (activeSessionId.value
               :title="display(genui ? t('ai.genuiToggleHintOn') : t('ai.genuiToggleHintOff'))"
               :disabled="sending"
               @click="toggleGenUI"
-            >✦ {{ t('ai.genuiToggleBtn') }}</button>
+            >{{ t('ai.genuiToggleBtn') }}</button>
           </div>
           <div class="ai-composer-foot-actions">
             <input

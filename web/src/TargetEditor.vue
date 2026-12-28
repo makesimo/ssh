@@ -11,12 +11,12 @@ const emit = defineEmits<{ saved: [result: PutResult]; delete: [target: Target] 
 type Login = TargetLogin & { auth_mode: 'password' | 'private_key' | 'shared'; credential_target_id: string; credential_login_id: string; passwordVisible: boolean; revealedPassword: string; keyVisible: boolean; revealedKey: string; passphraseVisible: boolean; revealedPassphrase: string; target_password: string; target_private_key: string; target_key_passphrase: string; saved_type: string; importVersion: number }
 type Relay = TargetRelay & { password: string; automatic: boolean; saved: boolean; expires: string; expiryPreset: number | null }
 const dialog = ref<HTMLDialogElement>()
-const windowsGuideDialog = ref<HTMLDialogElement>()
+const windowsGuideOpen = ref(false)
 function openWindowsGuide() {
-  windowsGuideDialog.value?.showModal()
+  windowsGuideOpen.value = !windowsGuideOpen.value
 }
 function closeWindowsGuide() {
-  windowsGuideDialog.value?.close()
+  windowsGuideOpen.value = false
 }
 function applyWindowsPreset() {
   form.os_type = 'windows'
@@ -411,6 +411,33 @@ defineExpose({ show, duplicate, close })
                 </select>
               </div>
             </div>
+            <div v-if="form.os_type === 'windows' && windowsGuideOpen" class="windows-guide-inline" data-windows-guide-dialog aria-labelledby="windows-guide-title">
+              <div class="windows-guide-header">
+                <h3 id="windows-guide-title">{{ t('editor.windowsGuideTitle') }}</h3>
+                <button type="button" class="close-button" :aria-label="t('text.64280f0409a6')" @click="closeWindowsGuide">×</button>
+              </div>
+              <div class="windows-guide-body">
+                <p class="hint">{{ t('editor.windowsGuideIntro') }}</p>
+                <ol class="windows-guide-steps">
+                  <li>
+                    <strong>{{ t('editor.windowsStep1Title') }}</strong>
+                    <p>{{ t('editor.windowsStep1Desc') }}</p>
+                  </li>
+                  <li>
+                    <strong>{{ t('editor.windowsStep2Title') }}</strong>
+                    <p>{{ t('editor.windowsStep2Desc') }}</p>
+                  </li>
+                  <li>
+                    <strong>{{ t('editor.windowsStep3Title') }}</strong>
+                    <p>{{ t('editor.windowsStep3Desc') }}</p>
+                  </li>
+                </ol>
+              </div>
+              <div class="windows-guide-footer">
+                <button type="button" data-apply-windows-preset @click="applyWindowsPreset">{{ t('editor.windowsApplyPreset') }}</button>
+                <button type="button" @click="closeWindowsGuide">{{ t('feature.close') }}</button>
+              </div>
+            </div>
             <div class="editor-fields"><label>{{ t('text.9a2aca2f99cd') }}<input v-model="form.host" required :placeholder="t('text.99c485452eec')" @input="form.host_fingerprint = ''" /></label><label class="port-field">{{ t('text.1c22cc57aee8') }}<input v-model.number="form.port" type="number" min="1" max="65535" required @change="form.host_fingerprint = ''" /></label></div>
             <div class="editor-fields equal-fields route-fields" :class="{ 'single-route': form.os_type === 'windows' }">
               <div class="editor-field-cell">
@@ -654,33 +681,6 @@ defineExpose({ show, duplicate, close })
       <footer class="target-editor-footer"><p v-if="error" class="error" role="alert">{{ display(error) }}</p><p v-else-if="testNotice" class="test-success" role="status">{{ display(testNotice) }}</p><div class="editor-footer-row"><span>{{ t('text.aa8c7ac8293c') }}</span><button type="button" :disabled="busy || probing || testing || !form.host.trim()" @click="testConnection">{{ display(testing ? t('editor.testingConnection') : t('editor.testConnection')) }}</button><button type="button" :disabled="busy || testing" @click="close">{{ t('text.2cd0f3be8738') }}</button><button class="primary" :disabled="busy || probing || testing">{{ display(busy ? t('text.ff509c9ba052') : t('text.f5dede740ee0')) }}</button></div></footer>
     </form>
   </dialog>
-  <dialog ref="windowsGuideDialog" class="windows-guide-dialog" data-windows-guide-dialog aria-labelledby="windows-guide-title">
-    <div class="windows-guide-header">
-      <h3 id="windows-guide-title">{{ t('editor.windowsGuideTitle') }}</h3>
-      <button type="button" class="close-button" :aria-label="t('text.64280f0409a6')" @click="closeWindowsGuide">×</button>
-    </div>
-    <div class="windows-guide-body">
-      <p class="hint">{{ t('editor.windowsGuideIntro') }}</p>
-      <ol class="windows-guide-steps">
-        <li>
-          <strong>{{ t('editor.windowsStep1Title') }}</strong>
-          <p>{{ t('editor.windowsStep1Desc') }}</p>
-        </li>
-        <li>
-          <strong>{{ t('editor.windowsStep2Title') }}</strong>
-          <p>{{ t('editor.windowsStep2Desc') }}</p>
-        </li>
-        <li>
-          <strong>{{ t('editor.windowsStep3Title') }}</strong>
-          <p>{{ t('editor.windowsStep3Desc') }}</p>
-        </li>
-      </ol>
-    </div>
-    <div class="windows-guide-footer">
-      <button type="button" class="primary" data-apply-windows-preset @click="applyWindowsPreset">{{ t('editor.windowsApplyPreset') }}</button>
-      <button type="button" @click="closeWindowsGuide">{{ t('feature.close') }}</button>
-    </div>
-  </dialog>
 </template>
 
 <style scoped>
@@ -712,7 +712,6 @@ defineExpose({ show, duplicate, close })
   padding: 16px 22px;
   border-bottom: 1px solid var(--editor-line);
   background: var(--editor-panel);
-  box-shadow: inset 0 3px 0 var(--editor-accent);
 }
 
 .target-editor-header h2 {
@@ -796,14 +795,6 @@ defineExpose({ show, duplicate, close })
   color: var(--editor-strong);
   font-size: 13.5px;
   font-weight: 650;
-}
-
-.editor-block > .editor-section-heading h3::before {
-  content: '';
-  width: 3px;
-  height: 14px;
-  border-radius: 2px;
-  background: var(--editor-accent);
 }
 
 .editor-section-heading small,
@@ -1183,7 +1174,6 @@ defineExpose({ show, duplicate, close })
 
 .target-editor .login-card-editor.is-active .login-toggle strong {
   color: var(--editor-strong);
-  font-weight: 650;
 }
 
 .target-editor .login-card-editor.is-active .login-avatar {
@@ -1362,7 +1352,6 @@ defineExpose({ show, duplicate, close })
   background: var(--editor-accent-soft);
   border-color: var(--editor-accent-line);
   color: var(--editor-strong);
-  font-weight: 600;
 }
 
 .relay-expiry-options button:focus-visible {
@@ -1508,19 +1497,11 @@ defineExpose({ show, duplicate, close })
   white-space: nowrap;
 }
 
-.windows-guide-dialog {
-  width: min(560px, calc(100vw - 24px));
-  max-height: calc(100vh - 32px);
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--panel, #fff);
+.windows-guide-inline {
+  margin: 8px 0 10px;
+  border-radius: var(--radius-sm);
+  background: var(--editor-surface);
   color: var(--text);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
-}
-
-.windows-guide-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.55);
 }
 
 .windows-guide-header {

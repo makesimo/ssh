@@ -146,7 +146,7 @@ const csvRows = computed(() => {
 .md-preview :deep(blockquote) {
   margin: 8px 0;
   padding: 6px 12px;
-  border-left: 3px solid var(--accent);
+  border-left: 2px solid var(--border-strong, var(--border));
   background: var(--subtle);
   color: var(--muted);
 }

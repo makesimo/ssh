@@ -257,14 +257,9 @@ function confirm() {
           </div>
         </div>
 
-        <div class="upload-queue-toolbar">
-          <span>{{
-            queue.length
-              ? display(t('files.uploadQueueSummary', [queue.length, formatSize(totalSize)]))
-              : t('files.uploadQueueEmptyLabel')
-          }}</span>
+        <div v-if="queue.length > 0" class="upload-queue-toolbar">
+          <span>{{ display(t('files.uploadQueueSummary', [queue.length, formatSize(totalSize)])) }}</span>
           <button
-            v-if="queue.length > 0"
             type="button"
             class="upload-clear-btn"
             @click="clearQueue"
@@ -273,18 +268,15 @@ function confirm() {
           </button>
         </div>
 
-        <div class="upload-queue-list">
-          <p v-if="queue.length === 0" class="upload-queue-empty">
-            {{ t('files.uploadQueueEmptyHint') }}
-          </p>
-          <ul v-else class="upload-queue-items">
+        <div v-if="queue.length > 0" class="upload-queue-list">
+          <ul class="upload-queue-items">
             <li v-for="file in queue" :key="file.name" class="upload-queue-item">
               <div class="upload-item-main">
                 <span class="upload-item-name" :title="file.name">{{ file.name }}</span>
                 <span class="upload-item-size">{{ formatSize(file.size) }}</span>
               </div>
               <div class="upload-item-side">
-                <span class="upload-item-badge" :class="`is-${statusOf(file).kind}`">
+                <span v-if="statusOf(file).kind !== 'neutral'" class="upload-item-badge" :class="`is-${statusOf(file).kind}`">
                   {{ display(statusOf(file).label) }}
                 </span>
                 <button
@@ -303,11 +295,7 @@ function confirm() {
 
       <footer class="file-upload-footer">
         <span class="file-upload-hint">
-          {{
-            queue.length > 0 && runnableFiles.length === 0
-              ? t('files.uploadNoRunnableFiles')
-              : t('files.uploadConfirmHint')
-          }}
+          {{ queue.length > 0 && runnableFiles.length === 0 ? t('files.uploadNoRunnableFiles') : '' }}
         </span>
         <div class="file-upload-actions">
           <button type="button" @click="close">{{ t('text.2cd0f3be8738') }}</button>

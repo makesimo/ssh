@@ -250,7 +250,7 @@ test('Security Center: feeds sync, scheduled policy, notifications (Webhook/SMTP
     await page.goto('/?lang=zh-CN')
     await page.locator('#workspace-sidebar .nav-item[aria-label="安全中心"]').click()
     await expect(page.getByRole('heading', { name: '安全中心', exact: true })).toBeVisible()
-    await expect(page).toHaveTitle('安全中心 · SSH网关')
+    await expect(page).toHaveTitle('安全中心 · SSH Gateway')
 
     // 0. Before target scope is configured, unconfigured prompt banner MUST be shown and clicking Inspect Now opens Scope dialog
     await expect(page.locator('[data-scope-unconfigured-banner]')).toBeVisible()
@@ -457,7 +457,9 @@ test('Security Center: feeds sync, scheduled policy, notifications (Webhook/SMTP
     await page.locator('[data-stat-kev]').click()
     await expect(page.locator('tr[data-vuln-id="SSH-BASE-EMPTY-PASS"]')).toBeVisible()
 
-    // Verify per-asset vulnerability breakdown section is compact, collapsible, & click category to filter
+    // Verify per-asset vulnerability breakdown section is collapsed by default (keeps primary table above the fold), expandable, compact, & click category to filter
+    await expect(page.locator('[data-asset-summary-section]')).toHaveCount(0)
+    await page.locator('[data-toggle-asset-summary]').click()
     await expect(page.locator('[data-asset-summary-section]')).toBeVisible()
     const assetCardBox = await page.locator(`[data-asset-summary-card="${fixture.target.id}"]`).boundingBox()
     expect(assetCardBox!.height).toBeLessThanOrEqual(80)
@@ -510,10 +512,10 @@ test('Security Center: feeds sync, scheduled policy, notifications (Webhook/SMTP
     await execBtn.click()
 
     await expect(detailDialog.locator('[data-remediate-output]')).toContainText('自动复检通过')
-    await expect(detailDialog).toContainText('已修复·已复检')
+    await expect(detailDialog).toContainText('已修复')
     await page.screenshot({ path: 'test-results/security-center-remediate-verified.png' })
     await detailDialog.locator('.close-button').click()
-    await expect(kevVulnRow).toContainText('已修复·已复检')
+    await expect(kevVulnRow).toContainText('已修复')
     await expect(kevVulnRow.locator('[data-finding-fixed]')).toContainText('修复：')
 
     // Sidebar pending risk badge count MUST decrement immediately after confirmed remediation!

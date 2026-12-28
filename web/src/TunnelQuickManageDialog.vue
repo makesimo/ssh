@@ -884,7 +884,6 @@ defineExpose({ show, close })
   border: 1px solid var(--border-default);
   background: var(--bg-surface);
   color: var(--text-primary);
-  font-family: var(--font-mono);
   font-size: 12px;
 }
 .tqm-cmd-block {
@@ -925,7 +924,6 @@ defineExpose({ show, close })
 .tqm-cmd-tab.active {
   color: var(--accent-text);
   background: var(--bg-subtle);
-  font-weight: 600;
 }
 .tqm-cmd-block code {
   display: block;

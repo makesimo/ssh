@@ -142,9 +142,9 @@ test('Sidebar AI Chat menu lists system & SSH sessions and supports system ops a
     // Verify only top 3 quick prompts are shown directly and the rest collapse into one overflow menu
     const visibleChips = workspace.locator('.ai-quick-prompts > .ai-quick-chip.is-prompt')
     await expect(visibleChips).toHaveCount(3)
-    await expect(visibleChips.nth(0)).toHaveText('✦ 主机总览')
-    await expect(visibleChips.nth(1)).toHaveText('✦ 端口映射')
-    await expect(visibleChips.nth(2)).toHaveText('✦ API Key 总览')
+    await expect(visibleChips.nth(0)).toHaveText('主机总览')
+    await expect(visibleChips.nth(1)).toHaveText('端口映射')
+    await expect(visibleChips.nth(2)).toHaveText('API Key 总览')
 
     const moreBtn = workspace.locator('.ai-more-trigger')
     await expect(moreBtn).toBeVisible()
@@ -153,21 +153,21 @@ test('Sidebar AI Chat menu lists system & SSH sessions and supports system ops a
     await expect(workspace.locator('.ai-more-menu .ai-more-item').filter({ hasText: '连接终端' })).toBeVisible()
     await workspace.locator('.ai-more-menu .ai-more-item').filter({ hasText: '连接终端' }).click()
     await expect(workspace.locator('textarea')).toHaveValue(/帮我连接主机 .*SSH 终端/)
-    await expect(visibleChips.nth(0)).toHaveText('✦ 连接终端')
+    await expect(visibleChips.nth(0)).toHaveText('连接终端')
 
     await moreBtn.click()
     await workspace.locator('.ai-more-menu .ai-more-item').filter({ hasText: '新增 API Key' }).click()
     await expect(workspace.locator('textarea')).toHaveValue(/帮我新增一个 API Key/)
     // Clicking an overflow prompt increments its usage and promotes it to the front
-    await expect(visibleChips.nth(0)).toHaveText('✦ 新增 API Key')
+    await expect(visibleChips.nth(0)).toHaveText('新增 API Key')
 
     // Click '新增 SSH' twice so higher usage ranks ahead of '新增 API Key'
     await moreBtn.click()
     await workspace.locator('.ai-more-menu .ai-more-item').filter({ hasText: '新增 SSH' }).click()
     await expect(workspace.locator('textarea')).toHaveValue(/帮我新增一台 SSH 主机/)
-    await workspace.getByRole('button', { name: '✦ 新增 SSH' }).click()
-    await expect(visibleChips.nth(0)).toHaveText('✦ 新增 SSH')
-    await expect(visibleChips.nth(1)).toHaveText('✦ 新增 API Key')
+    await workspace.getByRole('button', { name: '新增 SSH' }).click()
+    await expect(visibleChips.nth(0)).toHaveText('新增 SSH')
+    await expect(visibleChips.nth(1)).toHaveText('新增 API Key')
 
     // Send prompt to add SSH host -> verify approval card appears and password is redacted
     const input = workspace.locator('textarea')
@@ -262,12 +262,12 @@ test('Floating AI assistant stays global across tabs, remembers dragged size, an
   await composer.fill('全局浮窗草稿 floating-persist-check')
 
   // Switch across multiple sidebar tabs; floating assistant remains open and untouched
-  await page.getByRole('button', { name: '端口映射', exact: true }).click()
+  await page.locator('#workspace-sidebar').getByRole('button', { name: '端口映射', exact: true }).click()
   await expect(workspace).toBeVisible()
   await expect(workspace).toHaveClass(/is-floating/)
   await expect(composer).toHaveValue('全局浮窗草稿 floating-persist-check')
 
-  await page.getByRole('button', { name: '帐号管理', exact: true }).click()
+  await page.getByRole('button', { name: '账号管理', exact: true }).click()
   await expect(workspace).toBeVisible()
   await expect(workspace).toHaveClass(/is-floating/)
   await expect(composer).toHaveValue('全局浮窗草稿 floating-persist-check')

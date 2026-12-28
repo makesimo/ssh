@@ -314,10 +314,12 @@ defineExpose({ show })
             <div v-for="item in models" :key="item.id" class="ai-model-item">
               <div class="ai-model-meta">
                 <strong>{{ display(item.name) }}</strong>
-                <span class="badge">{{ display(protocolLabel(item.protocol)) }}</span>
-                <span v-if="item.supports_thinking" class="badge">{{ t('ai.thinkingBadge') }}</span>
-                <span v-if="item.has_api_key" class="badge">{{ t('ai.keySavedBadge') }}</span>
-                <small class="muted">{{ display(item.model) }} · {{ display(item.api_url || t('ai.defaultEndpoint')) }}</small>
+                <small class="muted">
+                  {{ display(protocolLabel(item.protocol)) }}
+                  <template v-if="item.supports_thinking"> / {{ t('ai.thinkingBadge') }}</template>
+                  <template v-if="item.has_api_key"> / {{ t('ai.keySavedBadge') }}</template>
+                </small>
+                <small class="muted">{{ display(item.model) }} ({{ display(item.api_url || t('ai.defaultEndpoint')) }})</small>
               </div>
               <div class="row-actions">
                 <button type="button" :disabled="busy" @click="editModel(item)">{{ t('text.051836569928') }}</button>
@@ -325,7 +327,7 @@ defineExpose({ show })
               </div>
             </div>
           </div>
-          <p v-else class="hint ai-empty-hint">{{ t('ai.noModelsYet') }}</p>
+          <p v-else-if="loaded" class="hint ai-empty-hint">{{ t('ai.noModelsYet') }}</p>
         </section>
 
         <section class="ai-section-card">
@@ -473,7 +475,6 @@ defineExpose({ show })
 
 .ai-section-card {
   padding: 12px 14px;
-  border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
   display: flex;

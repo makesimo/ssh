@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { readQueryParam, writeQueryParams } from './url-query'
 import { display, msg, t } from './i18n'
 import { confirmAction } from './confirm'
 import GenUIBlock from './genui/GenUIBlock.vue'
@@ -42,7 +43,7 @@ const selectorPanelStyle = ref<Record<string, string>>({})
 
 const items = ref<APIKeyItem[]>([])
 const keySessions = ref<AISession[]>([])
-const activeKeyId = ref('')
+const activeKeyId = ref(readQueryParam('key'))
 let statusStreamAbort: AbortController | null = null
 const search = ref('')
 const loadingList = ref(false)
@@ -50,7 +51,10 @@ const hasLoaded = ref(false)
 const listError = ref('')
 
 // Note state
-const noteMode = ref<'preview' | 'edit'>('preview')
+const noteMode = ref<'preview' | 'edit'>(readQueryParam('key_mode') === 'edit' ? 'edit' : 'preview')
+watch([activeKeyId, noteMode], ([key, mode]) => {
+  writeQueryParams({ key, key_mode: mode === 'edit' ? 'edit' : '' })
+})
 const noteContent = ref('')
 const noteSavedContent = ref('')
 const noteVersion = ref('')
@@ -343,6 +347,9 @@ async function loadKeys(selectFirstIfEmpty = false) {
       activeKeyId.value = items.value[0]?.id || ''
     } else if (selectFirstIfEmpty && !activeKeyId.value && items.value.length > 0) {
       activeKeyId.value = items.value[0].id
+    }
+    if (activeKeyId.value && !noteVersion.value && !noteLoading.value) {
+      void loadNote(activeKeyId.value)
     }
   } catch (e) {
     listError.value = e instanceof Error ? e.message : msg('apiKeys.loadFailed')
@@ -813,7 +820,6 @@ defineExpose({
         </div>
 
         <div v-if="activeKey" class="apikey-note-controls">
-          <span class="apikey-note-badge">{{ display(t('apiKeys.noteSuffix')) }}</span>
           <div class="apikey-mode-group" role="tablist">
             <button
               type="button"
@@ -846,9 +852,6 @@ defineExpose({
             @click="saveNote(false)"
           >{{ display(noteSaving ? t('apiKeys.saving') : t('apiKeys.saveNote')) }}</button>
         </div>
-        <div v-else-if="!mobile" class="apikey-note-controls">
-          <span class="apikey-note-badge">{{ display(t('apiKeys.noteSuffix')) }}</span>
-        </div>
       </div>
 
       <div v-if="listError && !selectorOpen" class="apikey-inline-error" role="alert">{{ display(listError) }}</div>
@@ -857,7 +860,7 @@ defineExpose({
         <div class="apikey-meta-bar">
           <span>{{ display(t('apiKeys.fingerprint')) }}: <code>{{ activeKey.masked_key || '-' }}</code></span>
           <span v-if="activeKey.base_url">{{ display(t('apiKeys.baseUrlLabel')) }}: <code>{{ activeKey.base_url }}</code></span>
-          <span class="apikey-egress-tag">{{ display(t('apiKeys.localEgressHint')) }}</span>
+          <span class="muted">{{ display(t('apiKeys.localEgressHint')) }}</span>
           <span v-if="noteStatus" class="apikey-note-status">{{ display(noteStatus) }}</span>
         </div>
 
@@ -878,16 +881,20 @@ defineExpose({
               v-if="noteGenUICode"
               :code="noteGenUICode"
               :complete="true"
+              variant="dashboard"
               :state-key="`apikey-note:${activeKey.id}`"
               @send="handleNoteAISend"
             />
-            <div v-else class="apikey-empty-stage">
+            <div v-else-if="!hasLoaded" class="apikey-empty-stage" aria-busy="true">
+        <div class="table-skeleton"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
+      </div>
+      <div v-else class="apikey-empty-stage">
               <p>{{ display(t('apiKeys.emptyNote')) }}</p>
               <button
                 type="button"
                 class="primary-button apikey-small-btn"
                 @click="handleNoteAISend(t('apiKeys.aiPromptStatusNoteCmd'))"
-              >✦ {{ display(t('apiKeys.aiPromptStatusNote')) }}</button>
+              >{{ display(t('apiKeys.aiPromptStatusNote')) }}</button>
             </div>
           </div>
           <div v-else class="apikey-note-editor-wrap">
@@ -900,6 +907,9 @@ defineExpose({
           </div>
         </div>
       </template>
+      <div v-else-if="!hasLoaded" class="apikey-empty-stage" aria-busy="true">
+        <div class="table-skeleton"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
+      </div>
       <div v-else class="apikey-empty-stage">
         <p>{{ display(t('apiKeys.selectOrCreate')) }}</p>
         <button v-if="canManage" type="button" class="primary-button apikey-empty-add-btn" @click="openCreateDialog">
@@ -935,6 +945,9 @@ defineExpose({
         @session-updated="handleKeySessionUpdated"
         @system-changed="handleNoteChangedFromAI"
       />
+      <div v-else-if="!hasLoaded" class="apikey-empty-stage" aria-busy="true">
+        <div class="table-skeleton"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
+      </div>
       <div v-else class="apikey-empty-stage">
         <p>{{ display(t('apiKeys.aiSelectHint')) }}</p>
       </div>
@@ -1010,12 +1023,12 @@ defineExpose({
   --muted: var(--text-muted, #64748b);
   --border: var(--border-default, #d5dbe8);
 
-  /* Dashboard distinctive tinted palette (Light: Cool Slate-Indigo vs crisp White AI pane) */
-  --apikey-dash-bg: #eef2fa;
+  /* Dashboard distinctive tinted palette (Light: Soft Whisper Slate vs crisp White AI pane) */
+  --apikey-dash-bg: #f6f8fc;
   --apikey-dash-head-bg: transparent;
   --apikey-dash-meta-bg: transparent;
-  --apikey-dash-border: #d0dbf0;
-  --apikey-dash-tile-border: #ccd7ec;
+  --apikey-dash-border: #e1e7f2;
+  --apikey-dash-tile-border: #dce3f0;
   --apikey-ai-surface: #ffffff;
   --apikey-ai-stream-bg: #fcfdff;
 
@@ -1033,20 +1046,20 @@ defineExpose({
 }
 
 :root[data-theme='dark'] .apikey-workspace {
-  --surface: var(--bg-surface, #111520);
-  --subtle: var(--bg-subtle, #151a27);
-  --text: var(--text-primary, #f1f5f9);
-  --muted: var(--text-muted, #76859f);
-  --border: var(--border-default, #293247);
+  --surface: var(--bg-surface, #171c28);
+  --subtle: var(--bg-subtle, #1e2535);
+  --text: var(--text-primary, #f5f7fb);
+  --muted: var(--text-muted, #7e8aa1);
+  --border: var(--border-default, #3e4451);
 
-  /* Dashboard distinctive tinted palette (Dark: Cool Midnight-Indigo Slate vs Deep Obsidian AI pane) */
-  --apikey-dash-bg: #131b2e;
+  /* Dashboard distinctive tinted palette (Unified Charcoal-Slate vs Deep Recessed AI stream) */
+  --apikey-dash-bg: #161d2b;
   --apikey-dash-head-bg: transparent;
   --apikey-dash-meta-bg: transparent;
-  --apikey-dash-border: #263656;
-  --apikey-dash-tile-border: #2a3b5e;
-  --apikey-ai-surface: #0e121b;
-  --apikey-ai-stream-bg: #090c12;
+  --apikey-dash-border: #2e384b;
+  --apikey-dash-tile-border: #364257;
+  --apikey-ai-surface: #12161f;
+  --apikey-ai-stream-bg: #0a0c11;
 }
 
 .apikey-workspace.is-resizing {
@@ -1457,7 +1470,6 @@ defineExpose({
 
 .apikey-status-dot.running {
   background: var(--accent);
-  animation: apikey-pulse 1.3s ease-in-out infinite;
 }
 
 .apikey-status-dot.waiting_approval {
@@ -1466,11 +1478,6 @@ defineExpose({
 
 .apikey-status-dot.error {
   background: var(--danger-text);
-}
-
-@keyframes apikey-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.82); }
 }
 
 .apikey-run-pill {
@@ -1626,7 +1633,6 @@ defineExpose({
 .apikey-mode-btn.active {
   background: var(--bg-surface);
   color: var(--accent-text);
-  font-weight: 600;
   box-shadow: var(--shadow-xs);
 }
 
@@ -1707,7 +1713,7 @@ defineExpose({
 .apikey-genui-preview {
   flex: 1;
   min-height: 0;
-  padding: 16px 18px;
+  padding: 20px 26px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1715,56 +1721,6 @@ defineExpose({
 
 .apikey-genui-preview :deep(.genui-root) {
   margin: 0;
-}
-
-/* Dashboard inner components blend seamlessly into the dashboard background */
-.apikey-genui-preview :deep(.genui-block) {
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-}
-
-.apikey-genui-preview :deep(.genui-roots) {
-  padding: 0 0 8px;
-}
-
-.apikey-genui-preview :deep(.genui-block-footer) {
-  padding: 4px 0 0;
-}
-
-.apikey-genui-preview :deep(.genui-metric),
-.apikey-genui-preview :deep(.genui-kv),
-.apikey-genui-preview :deep(.genui-table-wrap),
-.apikey-genui-preview :deep(.genui-table th),
-.apikey-genui-preview :deep(.genui-details),
-.apikey-genui-preview :deep(.genui-list-item),
-.apikey-genui-preview :deep(.genui-finding-item),
-.apikey-genui-preview :deep(.genui-status-row),
-.apikey-genui-preview :deep(.genui-gauge),
-.apikey-genui-preview :deep(.genui-code),
-.apikey-genui-preview :deep(.genui-logs),
-.apikey-genui-preview :deep(.genui-draft),
-.apikey-genui-preview :deep(.genui-source-pre),
-.apikey-genui-preview :deep(.genui-callout:not(.is-warn):not(.is-bad):not(.is-good):not(.is-info)),
-.apikey-genui-preview :deep(.genui-text.tone-info),
-.apikey-genui-preview :deep(.genui-mini-btn),
-.apikey-genui-preview :deep(.genui-btn:not(.is-primary):not(.is-destructive)),
-.apikey-genui-preview :deep(.genui-choice-btn:not(.active)),
-.apikey-genui-preview :deep(.genui-followup-chip) {
-  background: transparent;
-  border-color: var(--apikey-dash-tile-border);
-}
-
-.apikey-genui-preview :deep(.genui-tabs-bar),
-.apikey-genui-preview :deep(.genui-kv-row),
-.apikey-genui-preview :deep(.genui-table th),
-.apikey-genui-preview :deep(.genui-table td),
-.apikey-genui-preview :deep(.genui-details-body),
-.apikey-genui-preview :deep(.genui-code-head),
-.apikey-genui-preview :deep(.genui-draft-head),
-.apikey-genui-preview :deep(.genui-divider) {
-  border-color: var(--apikey-dash-tile-border);
 }
 
 .apikey-note-editor-wrap {
@@ -2083,7 +2039,6 @@ defineExpose({
   background: var(--bg-surface);
   border-color: var(--apikey-dash-border);
   color: var(--accent-text);
-  font-weight: 600;
   box-shadow: var(--shadow-xs);
 }
 

@@ -15,8 +15,6 @@ const props = defineProps<{
   selection?: string
 }>()
 
-const vncStatus = ref('')
-const vncConnected = ref(false)
 const actionError = ref('')
 
 const titleName = computed(() => props.target?.name || props.tunnel?.name || 'VNC')
@@ -64,7 +62,6 @@ async function openTerminalManagement() {
   <main class="vnc-window-page" :aria-label="t('vnc.windowAriaLabel')" data-vnc-window>
     <header class="vnc-window-header">
       <div class="vnc-window-title">
-        <span class="vnc-window-badge">VNC</span>
         <strong :title="display(titleName)">{{ display(titleName) }}</strong>
         <span v-if="subtitleText" class="vnc-window-subtitle">{{ display(subtitleText) }}</span>
       </div>
@@ -97,7 +94,6 @@ async function openTerminalManagement() {
         :selection="selection"
         :active="true"
         :theme="theme"
-        @status="(status, connected) => { vncStatus = status; vncConnected = connected }"
       />
       <VncPanel
         v-else-if="tunnel"
@@ -106,7 +102,6 @@ async function openTerminalManagement() {
         :record-prefix="tunnel.id"
         :active="true"
         :theme="theme"
-        @status="(status, connected) => { vncStatus = status; vncConnected = connected }"
       />
     </div>
   </main>

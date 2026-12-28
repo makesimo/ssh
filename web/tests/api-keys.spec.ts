@@ -246,7 +246,6 @@ test('API Keys two-column workspace: key selector, tinted dashboard, encrypted C
     expect(Math.abs(reloadedBox!.width - afterBox!.width)).toBeLessThanOrEqual(4)
 
     // Verify default dashboard renders state-dashboard Tabs and supports switching, with transparent block blending into dashboard background
-    await expect(ws.locator('.apikey-note-badge')).toHaveText('看板')
     const notePreview = ws.locator('.apikey-genui-preview')
     await expect(notePreview).toContainText('Demo OpenAI Key')
     const genuiBlockBg = await notePreview.locator('.genui-block').evaluate(el => getComputedStyle(el).backgroundColor)
@@ -259,7 +258,7 @@ test('API Keys two-column workspace: key selector, tinted dashboard, encrypted C
       const s = getComputedStyle(el)
       return { display: s.display, alignItems: s.alignItems, paddingTop: s.paddingTop, paddingBottom: s.paddingBottom, height: s.height }
     })
-    expect(tabMetrics).toEqual({ display: 'flex', alignItems: 'center', paddingTop: '0px', paddingBottom: '0px', height: '24px' })
+    expect(tabMetrics).toEqual({ display: 'flex', alignItems: 'center', paddingTop: '6px', paddingBottom: '9px', height: '32px' })
     const sourceBtnMetrics = await notePreview.locator('.genui-mini-btn').evaluate(el => {
       const s = getComputedStyle(el)
       return { display: s.display, alignItems: s.alignItems, paddingTop: s.paddingTop, paddingBottom: s.paddingBottom, height: s.height }
@@ -293,17 +292,17 @@ test('API Keys two-column workspace: key selector, tinted dashboard, encrypted C
     const bodyText = await page.locator('body').innerText()
     expect(bodyText).not.toContain(rawSecret)
 
-    // Create a second admin-only key, then assign ONLY the first key to a regular account via 帐号管理
+    // Create a second admin-only key, then assign ONLY the first key to a regular account via 账号管理
     await page.request.post('/api/keys', {
       data: { name: 'Admin Secret Key', tag: 'Private', key: 'sk-fictional-admin-only-556677' },
     })
-    await page.getByRole('button', { name: '帐号管理', exact: true }).click()
-    await page.getByRole('button', { name: '添加帐号' }).click()
+    await page.getByRole('button', { name: '账号管理', exact: true }).click()
+    await page.getByRole('button', { name: '添加账号' }).click()
     const userDialog = page.locator('dialog[open]')
     await userDialog.getByLabel('用户名', { exact: true }).fill('keyuser')
     await userDialog.getByLabel('初始密码').fill('fictional-keyuser-pass-123')
     await userDialog.getByLabel('Demo OpenAI Key').check()
-    await userDialog.getByRole('button', { name: '保存帐号', exact: true }).click()
+    await userDialog.getByRole('button', { name: '保存账号', exact: true }).click()
     await expect(userDialog).toHaveCount(0)
     await expect(page.getByRole('row').filter({ hasText: 'keyuser' })).toContainText('Demo OpenAI Key')
 
