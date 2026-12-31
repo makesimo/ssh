@@ -304,6 +304,41 @@ type TerminalSession = {
 const sessions = ref<TerminalSession[]>([]),
   activeID = ref(''),
   quickActionsOpen = ref(false)
+type TerminalRestoreState = { active: boolean }
+const terminalRestoreKey = computed(() =>
+  `ssh-gateway:terminal-restore:${JSON.stringify([props.userKey, props.target.id, props.selection || ''])}`,
+)
+let terminalRestoreReady = false
+function readTerminalRestoreState(): TerminalRestoreState | null {
+  try {
+    const raw = sessionStorage.getItem(terminalRestoreKey.value)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { active: parsed.active !== false }
+    }
+  } catch {}
+  return null
+}
+function syncTerminalRestoreState() {
+  if (!terminalRestoreReady) return
+  try {
+    if (sessions.value.length > 0) {
+      const state: TerminalRestoreState = { active: centerMode.value === 'terminal' }
+      sessionStorage.setItem(terminalRestoreKey.value, JSON.stringify(state))
+    } else {
+      sessionStorage.removeItem(terminalRestoreKey.value)
+    }
+  } catch {}
+}
+function clearTerminalRestoreState() {
+  try {
+    sessionStorage.removeItem(terminalRestoreKey.value)
+  } catch {}
+}
+watch([() => sessions.value.length, centerMode], () => {
+  syncTerminalRestoreState()
+})
 const terminalRefs = new Map<string, InstanceType<typeof TerminalPanel>>()
 const pendingTerminalCommands = new Map<string, string>()
 const currentConnection = computed(() => {
@@ -324,7 +359,7 @@ const connectedSession = computed(() =>
   sessions.value.find((s) => s.connected),
 )
 provide(machineConnectionKey, computed(() => connectedSession.value?.connection?.shared_id || ''))
-function addTerminal(initialDirectory?: string): string {
+function addTerminal(initialDirectory?: string, options?: { activate?: boolean }): string {
   if (!props.target.enabled) return ''
   const id = randomID()
   sessions.value.push({
@@ -335,8 +370,10 @@ function addTerminal(initialDirectory?: string): string {
     connected: false,
   })
   activeID.value = id
-  centerMode.value = 'terminal'
-  if (isMobile.value) mobilePane.value = 'terminal'
+  if (options?.activate !== false) {
+    centerMode.value = 'terminal'
+    if (isMobile.value) mobilePane.value = 'terminal'
+  }
   return id
 }
 function selectTerminalTab(id: string) {
@@ -549,6 +586,7 @@ async function leave(edit = false) {
       if (dirty.value && result.choice === 0 && !(await files.value?.saveAll()))
         return false
     }
+    clearTerminalRestoreState()
     if (edit) emit('edit')
     else emit('close')
     return true
@@ -575,6 +613,12 @@ function resize() {
   if (window.innerWidth < 1200) showInfo.value = false
 }
 onMounted(() => {
+  const restoreState = readTerminalRestoreState()
+  if (restoreState && !sessions.value.length && props.target.enabled) {
+    addTerminal(undefined, { activate: restoreState.active })
+  }
+  terminalRestoreReady = true
+  syncTerminalRestoreState()
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('resize', resize)
   window.addEventListener('click', closeTerminalTabMenu)

@@ -51,6 +51,7 @@ type apiKeyInput struct {
 	ClearSecret bool              `json:"clear_secret"`
 	Extra       map[string]string `json:"extra"`
 	Notes       *string           `json:"notes,omitempty"`
+	Locale      string            `json:"locale,omitempty"`
 }
 
 func (s *Store) migrateAPIKeys() error {
@@ -334,7 +335,7 @@ func (s *Store) saveAPIKey(ctx context.Context, id string, in apiKeyInput) (APIK
 			}
 			notes = *in.Notes
 		} else {
-			notes = defaultAPIKeyNote(name)
+			notes = defaultAPIKeyNoteForLocale(name, in.Locale)
 		}
 		sec.Key = strings.TrimSpace(in.Key)
 		sec.Secret = strings.TrimSpace(in.Secret)
@@ -421,6 +422,37 @@ func (s *Store) deleteAPIKey(ctx context.Context, id string) error {
 }
 
 func defaultAPIKeyNote(name string) string {
+	return defaultAPIKeyNoteForLocale(name, "")
+}
+
+func defaultAPIKeyNoteForLocale(name, locale string) string {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "en") {
+		return fmt.Sprintf(`Card(%s, [
+  Row([
+    Metric("Connectivity", "Pending", note: "Gateway host IP", tone: "neutral"),
+    Metric("Resources", "0", note: "Not synced")
+  ]),
+  Tabs(
+    ["Overview", "Resources (0)", "API & Config"],
+    [
+      Stack([
+        Callout("Status has not been synced yet. Use the button below to let the AI assistant inspect current status and update this tabbed dashboard in place.", tone: "info")
+      ]),
+      Stack([
+        Callout("No resource entries yet. After syncing, resources will be grouped by category and count.", tone: "neutral")
+      ]),
+      Stack([
+        KeyValue({"Outbound IP": "SSH Gateway host IP", "Credential placeholders": "{{key}} / {{secret}} / {{base_url}}"})
+      ])
+    ]
+  ),
+  Row([
+    Button("Sync status", Send("Read the current API Key info and dashboard, query its current service status, quota, and resources from this gateway IP, record only the latest state (without troubleshooting logs), and update the dashboard using Tabs grouped by category and count."), variant: "primary"),
+    Button("Test connectivity", Send("Run a read-only connectivity check with the current API Key to verify whether this gateway outbound IP is allowed, and update the latest connectivity status in the dashboard in place."), variant: "secondary")
+  ])
+])
+`, strconv.Quote(name))
+	}
 	return fmt.Sprintf(`Card(%s, [
   Row([
     Metric("连通状态", "待检测", note: "本机 IP 出网", tone: "neutral"),

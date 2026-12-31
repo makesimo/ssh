@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { readQueryParam, writeQueryParams } from './url-query'
-import { display, msg, t } from './i18n'
+import { display, locale, msg, t } from './i18n'
 import { confirmAction } from './confirm'
 import GenUIBlock from './genui/GenUIBlock.vue'
 import './genui/genui.css'
@@ -76,6 +76,19 @@ const formRemark = ref('')
 const formKey = ref('')
 const formSecret = ref('')
 const formClearSecret = ref(false)
+const formShowKey = ref(false)
+const formShowSecret = ref(false)
+
+const editingItem = computed(() => items.value.find(item => item.id === editingId.value) || null)
+
+function maskSecretPreview(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const chars = Array.from(trimmed)
+  if (chars.length <= 4) return '•'.repeat(chars.length)
+  if (chars.length <= 10) return `${chars.slice(0, 2).join('')}••••${chars.slice(-2).join('')}`
+  return `${chars.slice(0, 4).join('')}••••${chars.slice(-4).join('')}`
+}
 
 // Resizable AI column state (persisted)
 const AI_WIDTH_STORAGE_KEY = 'ssh-gateway:apikey-ai-width'
@@ -432,6 +445,8 @@ function openCreateDialog() {
   formKey.value = ''
   formSecret.value = ''
   formClearSecret.value = false
+  formShowKey.value = false
+  formShowSecret.value = false
   editorError.value = ''
   editorOpen.value = true
 }
@@ -447,6 +462,8 @@ function openEditDialog(item: APIKeyItem, event?: MouseEvent) {
   formKey.value = ''
   formSecret.value = ''
   formClearSecret.value = false
+  formShowKey.value = false
+  formShowSecret.value = false
   editorError.value = ''
   editorOpen.value = true
 }
@@ -469,6 +486,7 @@ async function submitKeyForm() {
       key: formKey.value.trim() || undefined,
       secret: formSecret.value.trim() || undefined,
       clear_secret: editingId.value ? formClearSecret.value : undefined,
+      locale: editingId.value ? undefined : locale.value,
     }
     const saved = editingId.value
       ? await updateAPIKey(editingId.value, payload)
@@ -978,21 +996,46 @@ defineExpose({
           </div>
           <label class="apikey-field">
             <span>{{ display(t('apiKeys.keySecretLabel')) }}</span>
-            <input
-              v-model="formKey"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="display(editingId ? t('apiKeys.keepExistingPlaceholder') : t('apiKeys.keyPlaceholder'))"
-            />
+            <div class="apikey-secret-input-row">
+              <input
+                v-model="formKey"
+                :type="formShowKey ? 'text' : 'password'"
+                autocomplete="new-password"
+                :placeholder="display(editingId ? t('apiKeys.keepExistingPlaceholder') : t('apiKeys.keyPlaceholder'))"
+              />
+              <button
+                type="button"
+                class="apikey-secret-toggle"
+                :disabled="!formKey"
+                @click="formShowKey = !formShowKey"
+              >{{ display(formShowKey ? t('setup.hidePassword') : t('setup.showPassword')) }}</button>
+            </div>
+            <small v-if="formKey.trim()" class="apikey-secret-preview">
+              {{ display(t('apiKeys.maskedPreview', [maskSecretPreview(formKey), String(Array.from(formKey.trim()).length)])) }}
+            </small>
+            <small v-else-if="editingItem?.masked_key" class="apikey-secret-preview">
+              {{ display(t('apiKeys.savedPreview', [editingItem.masked_key])) }}
+            </small>
           </label>
           <label class="apikey-field">
             <span>{{ display(t('apiKeys.secondSecretLabel')) }}</span>
-            <input
-              v-model="formSecret"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="display(editingId ? t('apiKeys.keepExistingPlaceholder') : t('apiKeys.secondSecretPlaceholder'))"
-            />
+            <div class="apikey-secret-input-row">
+              <input
+                v-model="formSecret"
+                :type="formShowSecret ? 'text' : 'password'"
+                autocomplete="new-password"
+                :placeholder="display(editingId ? t('apiKeys.keepExistingPlaceholder') : t('apiKeys.secondSecretPlaceholder'))"
+              />
+              <button
+                type="button"
+                class="apikey-secret-toggle"
+                :disabled="!formSecret"
+                @click="formShowSecret = !formShowSecret"
+              >{{ display(formShowSecret ? t('setup.hidePassword') : t('setup.showPassword')) }}</button>
+            </div>
+            <small v-if="formSecret.trim()" class="apikey-secret-preview">
+              {{ display(t('apiKeys.maskedPreview', [maskSecretPreview(formSecret), String(Array.from(formSecret.trim()).length)])) }}
+            </small>
           </label>
           <label v-if="editingId" class="apikey-checkbox-field">
             <input v-model="formClearSecret" type="checkbox" />
@@ -1843,6 +1886,42 @@ defineExpose({
 .apikey-modal-close:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.apikey-secret-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.apikey-secret-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.apikey-secret-toggle {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--subtle);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.apikey-secret-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.apikey-secret-preview {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--muted);
 }
 
 .apikey-modal-cancel,

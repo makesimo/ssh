@@ -8,6 +8,7 @@ const MachinePage = defineAsyncComponent(() => import('./MachinePage.vue'))
 const AIWorkspace = defineAsyncComponent(() => import('./AIWorkspace.vue'))
 const ApiKeyWorkspace = defineAsyncComponent(() => import('./ApiKeyWorkspace.vue'))
 const SecurityCenterWorkspace = defineAsyncComponent(() => import('./SecurityCenterWorkspace.vue'))
+const BatchExecWorkspace = defineAsyncComponent(() => import('./BatchExecWorkspace.vue'))
 const VncWindowPage = defineAsyncComponent(() => import('./VncWindowPage.vue'))
 import { native, onDesktopEvent, type DesktopInfo, type RemoteServerEntry } from './desktop'
 import { applyMobileViewportMode, isMobilePhone } from './mobile'
@@ -20,9 +21,11 @@ const accountWorkspace = ref<InstanceType<typeof AccountWorkspace>>()
 const aiWorkspace = ref<{ refresh?: () => Promise<void> }>()
 const apiKeyWorkspace = ref<{ refresh?: () => Promise<void> }>()
 const securityCenterWorkspace = ref<{ refresh?: () => Promise<void> }>()
+const batchExecWorkspace = ref<{ refresh?: () => Promise<void> }>()
 import TunnelWorkspace from './TunnelWorkspace.vue'
 import { canShowTargetVNC, type Tunnel, type TunnelOption } from './tunnels'
 import { getSecurityOverview, type SecurityOverview } from './security-center-api'
+import { getBatchExecSummary, type BatchExecSummary } from './batch-exec-api'
 const tunnelWorkspace = ref<InstanceType<typeof TunnelWorkspace>>()
 import { theme, changeTheme } from './theme'
 import { machineWindowTitle, openMachineWindow, openTargetVNCWindow } from './open-machine-window'
@@ -383,10 +386,10 @@ const targetList = useServerPage<Target>('/targets', () => {
 }, undefined, 50)
 const targets = computed(() => targetList.items)
 const targetScroll = ref<HTMLElement>(), globalScroll = ref<HTMLElement>()
-type WorkspaceTab = 'targets' | 'tunnels' | 'mappings' | 'apikeys' | 'ai' | 'security' | 'users'
+type WorkspaceTab = 'targets' | 'tunnels' | 'mappings' | 'batch' | 'apikeys' | 'ai' | 'security' | 'users'
 const activeTabStorageKey = 'ssh-gateway:active-tab'
 function parseWorkspaceTab(value?: string | null): WorkspaceTab | null {
-  if (value === 'targets' || value === 'tunnels' || value === 'mappings' || value === 'apikeys' || value === 'ai' || value === 'security' || value === 'users') return value
+  if (value === 'targets' || value === 'tunnels' || value === 'mappings' || value === 'batch' || value === 'apikeys' || value === 'ai' || value === 'security' || value === 'users') return value
   return null
 }
 function loadInitialTab(): WorkspaceTab {
@@ -422,6 +425,7 @@ const tab = ref<WorkspaceTab>(loadInitialTab())
 const aiWorkspaceMounted = ref(false)
 const apiKeyWorkspaceMounted = ref(false)
 const securityCenterMounted = ref(false)
+const batchExecMounted = ref(false)
 const aiFloatingOpenStorageKey = 'ssh-gateway:ai-floating-open'
 function loadAIFloatingOpen(): boolean {
   try {
@@ -485,17 +489,22 @@ function handleAISystemChanged() {
   else if (tab.value === 'mappings') void mappings.value?.refresh()
   else if (tab.value === 'apikeys') void apiKeyWorkspace.value?.refresh?.()
   else if (tab.value === 'security') void securityCenterWorkspace.value?.refresh?.()
+  else if (tab.value === 'batch') void batchExecWorkspace.value?.refresh?.()
 }
 watch([tab, aiFloatingOpen, () => me.value?.is_admin, () => me.value?.has_api_keys], ([nextTab, isFloatingOpen, isAdmin, hasAPIKeys]) => {
   if (!isAdmin) {
     aiWorkspaceMounted.value = false
     securityCenterMounted.value = false
+    batchExecMounted.value = false
   } else {
     if (nextTab === 'ai' || (!isMobileDevice && isFloatingOpen)) {
       aiWorkspaceMounted.value = true
     }
     if (nextTab === 'security') {
       securityCenterMounted.value = true
+    }
+    if (nextTab === 'batch') {
+      batchExecMounted.value = true
     }
   }
   if (!isAdmin && !hasAPIKeys) {
@@ -604,6 +613,8 @@ function showTargetVNC(target: Target) {
 const filtered = computed(() => targetList.items)
 const activeConnections = ref<number | null>(null)
 const securityOverview = ref<SecurityOverview | null>(null)
+const batchExecSummary = ref<BatchExecSummary | null>(null)
+const batchRunningCount = computed(() => batchExecSummary.value?.running_runs ?? 0)
 const securityOpenCount = computed(() => securityOverview.value?.open_total ?? 0)
 const securityUrgentCount = computed(
   () =>
@@ -697,17 +708,19 @@ async function refresh(page = targetList.page) {
     targetList.load(page),
     refreshGlobalSummary(),
     (async () => {
-      const [options, stats, summary, tunnelsRes, secOv] = await Promise.all([
+      const [options, stats, summary, tunnelsRes, secOv, batchSum] = await Promise.all([
         api<TargetOption[]>('/targets/options'), api<{ total: number; enabled: number; active: number }>('/targets/summary'),
         me.value?.is_admin ? api<MappingSummary>('/mappings/summary') : Promise.resolve(null),
         api<{ items: TunnelOption[] }>('/tunnels/options').catch(() => ({ items: [] as TunnelOption[] })),
         me.value?.is_admin ? getSecurityOverview().catch(() => null) : Promise.resolve(null),
+        me.value?.is_admin ? getBatchExecSummary().catch(() => null) : Promise.resolve(null),
       ])
       if (token !== contextGeneration || !me.value) return
       targetOptions.value = options; targetStats.value = stats; activeConnections.value = stats.active
       tunnelOptions.value = tunnelsRes.items || []
       if (summary) mappingSummary.value = summary
       if (secOv) securityOverview.value = secOv
+      if (batchSum) batchExecSummary.value = batchSum
     })(),
   ])
 }
@@ -724,6 +737,7 @@ async function refreshCurrentView() {
     else if (tab.value === 'ai') tasks.push(aiWorkspace.value?.refresh?.() ?? Promise.resolve())
     else if (tab.value === 'apikeys') tasks.push(apiKeyWorkspace.value?.refresh?.() ?? Promise.resolve())
     else if (tab.value === 'security') tasks.push(securityCenterWorkspace.value?.refresh?.() ?? Promise.resolve())
+    else if (tab.value === 'batch') tasks.push(batchExecWorkspace.value?.refresh?.() ?? Promise.resolve())
     await Promise.allSettled(tasks)
   } finally {
     const remaining = 320 - (Date.now() - started)
@@ -833,6 +847,7 @@ function clearSession() {
   me.value = null
   activeConnections.value = null
   securityOverview.value = null
+  batchExecSummary.value = null
   globalSummary.value = []
   tab.value = 'targets'
   mobileNavOpen.value = false
@@ -1113,7 +1128,9 @@ const pageTitle = computed(() => {
             ? t('apiKeys.nav')
             : tab.value === 'security'
               ? t('securityCenter.nav')
-              : t('text.7f4405d07770')
+              : tab.value === 'batch'
+                ? t('batchExec.nav')
+                : t('text.7f4405d07770')
   return formatSectionTitle(section, brand)
 })
 watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: true })
@@ -1191,6 +1208,7 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
       <button class="nav-item" :class="{ active: tab === 'targets' }" :aria-label="t('text.7f4405d07770')" :title="t('text.7f4405d07770')" @click="selectWorkspaceTab('targets')"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6.5" rx="2"/><rect x="3" y="13.5" width="18" height="6.5" rx="2"/><circle cx="7" cy="7.25" r="1" fill="currentColor" stroke="none"/><circle cx="7" cy="16.75" r="1" fill="currentColor" stroke="none"/></svg></span><span class="nav-text">{{ t('text.7f4405d07770') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'mappings' }" :aria-label="t('text.c263674112e4')" :title="t('text.c263674112e4')" @click="selectWorkspaceTab('mappings')"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m7 4-4 4 4 4"/><path d="M3 8h14a4 4 0 0 1 4 4"/><path d="m17 20 4-4-4-4"/><path d="M21 16H7a4 4 0 0 1-4-4"/></svg></span><span class="nav-text">{{ t('text.c263674112e4') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'tunnels' }" :aria-label="t('tunnel.nav')" :title="t('tunnel.nav')" @click="selectWorkspaceTab('tunnels')"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/><path d="M5 6v12"/></svg></span><span class="nav-text">{{ t('tunnel.nav') }}</span></button>
+      <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'batch' }" :aria-label="t('batchExec.nav')" :title="t('batchExec.nav')" data-nav-batch @click="selectWorkspaceTab('batch')"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span><span class="nav-text">{{ t('batchExec.nav') }}</span><span v-if="batchRunningCount > 0" class="nav-count nav-count-warn" data-batch-nav-badge>{{ display(batchRunningCount) }}</span></button>
       <button v-if="me.is_admin || me.has_api_keys" class="nav-item" :class="{ active: tab === 'apikeys' }" :aria-label="t('apiKeys.nav')" :title="t('apiKeys.nav')" @click="selectWorkspaceTab('apikeys')"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="M10.85 12.15 19 4"/><path d="m18 5 2 2"/><path d="m15 8 2 2"/></svg></span><span class="nav-text">{{ t('apiKeys.nav') }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'security' }" :aria-label="t('securityCenter.nav')" :title="t('securityCenter.nav')" @click="selectWorkspaceTab('security')"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 5 3.4 8.3 7 9.5 3.6-1.2 7-4.5 7-9.5V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg><span v-if="securityOpenCount > 0" class="nav-risk-dot" :class="{ urgent: securityUrgentCount > 0 }"></span></span><span class="nav-text">{{ t('securityCenter.nav') }}</span><span v-if="securityOpenCount > 0" class="nav-count" :class="securityUrgentCount > 0 ? 'nav-count-danger' : 'nav-count-warn'" data-security-nav-badge>{{ display(securityOpenCount) }}</span></button>
       <button v-if="me.is_admin" class="nav-item" :class="{ active: tab === 'ai' }" :aria-label="t('ai.nav')" :title="t('ai.nav')" @click="selectWorkspaceTab('ai')"><span class="nav-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="12" cy="3" r="1"/><circle cx="9.5" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="14" r="1" fill="currentColor" stroke="none"/></svg></span><span class="nav-text">{{ t('ai.nav') }}</span></button>
@@ -1226,7 +1244,7 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
       </div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><button class="text-button sidebar-toggle-button" aria-controls="workspace-sidebar" :aria-expanded="mobileShellMode ? mobileNavOpen : !sidebarCollapsed" :aria-label="t((mobileShellMode ? !mobileNavOpen : sidebarCollapsed) ? 'layout.expandMenu' : 'layout.collapseMenu')" :title="t((mobileShellMode ? !mobileNavOpen : sidebarCollapsed) ? 'layout.expandMenu' : 'layout.collapseMenu')" @click="toggleSidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span class="topbar-breadcrumb"><span class="topbar-breadcrumb-root">{{ t('text.6fed7e860168') }} <span class="separator">/</span> </span>{{ display(tab === 'targets' ? t('text.7f4405d07770') : tab === 'tunnels' ? t('tunnel.nav') : tab === 'mappings' ? t('text.c263674112e4') : tab === 'apikeys' ? t('apiKeys.nav') : tab === 'ai' ? t('ai.nav') : tab === 'security' ? t('securityCenter.nav') : t('text.44d36735fde5')) }}</span><div class="admin-menu"><button type="button" class="topbar-refresh-button" :class="{ refreshing }" :disabled="refreshing" :aria-busy="refreshing" :aria-label="t('layout.refreshTitle')" :title="t('layout.refreshTitle')" @click="refreshCurrentView"><svg class="topbar-refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>{{ t('layout.refresh') }}</span></button><div class="language-theme-controls"><button class="text-button theme-toggle" :aria-label="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" :title="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" @click="changeTheme"><span aria-hidden="true"><svg v-if="theme === 'light'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></span> {{ display(theme === 'light' ? t('text.ed7d2c54184b') : t('text.f56e7eff58bf')) }}</button><LanguageSwitcher v-if="!terminal" /></div><span v-if="!native" class="avatar">{{ display(me.is_admin ? t('text.0f9effe3a253') : t('text.04e45efb3be8')) }}</span><span v-if="!native" class="topbar-user-name">{{ display(me.is_admin ? t('text.e19796712f1c') : me.username) }}</span><div v-if="native" class="settings-menu">
+      <header class="topbar"><button class="text-button sidebar-toggle-button" aria-controls="workspace-sidebar" :aria-expanded="mobileShellMode ? mobileNavOpen : !sidebarCollapsed" :aria-label="t((mobileShellMode ? !mobileNavOpen : sidebarCollapsed) ? 'layout.expandMenu' : 'layout.collapseMenu')" :title="t((mobileShellMode ? !mobileNavOpen : sidebarCollapsed) ? 'layout.expandMenu' : 'layout.collapseMenu')" @click="toggleSidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><span class="topbar-breadcrumb"><span class="topbar-breadcrumb-root">{{ t('text.6fed7e860168') }} <span class="separator">/</span> </span>{{ display(tab === 'targets' ? t('text.7f4405d07770') : tab === 'tunnels' ? t('tunnel.nav') : tab === 'mappings' ? t('text.c263674112e4') : tab === 'batch' ? t('batchExec.nav') : tab === 'apikeys' ? t('apiKeys.nav') : tab === 'ai' ? t('ai.nav') : tab === 'security' ? t('securityCenter.nav') : t('text.44d36735fde5')) }}</span><div class="admin-menu"><button type="button" class="topbar-refresh-button" :class="{ refreshing }" :disabled="refreshing" :aria-busy="refreshing" :aria-label="t('layout.refreshTitle')" :title="t('layout.refreshTitle')" @click="refreshCurrentView"><svg class="topbar-refresh-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg><span>{{ t('layout.refresh') }}</span></button><div class="language-theme-controls"><button class="text-button theme-toggle" :aria-label="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" :title="display(theme === 'light' ? t('text.54e46b7d4249') : t('text.4c3a133c2cf9'))" @click="changeTheme"><span aria-hidden="true"><svg v-if="theme === 'light'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></span> {{ display(theme === 'light' ? t('text.ed7d2c54184b') : t('text.f56e7eff58bf')) }}</button><LanguageSwitcher v-if="!terminal" /></div><span v-if="!native" class="avatar">{{ display(me.is_admin ? t('text.0f9effe3a253') : t('text.04e45efb3be8')) }}</span><span v-if="!native" class="topbar-user-name">{{ display(me.is_admin ? t('text.e19796712f1c') : me.username) }}</span><div v-if="native" class="settings-menu">
 <button class="text-button menu-trigger" popovertarget="desktop-account-menu" @click="positionDesktopMenu"><span>{{ me.is_admin ? t('text.e19796712f1c') : me.username }}</span><svg class="menu-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
 <div id="desktop-account-menu" ref="desktopMenu" popover class="compact-menu" @click="desktopMenu?.hidePopover()">
 <button v-if="me.is_admin && !isRemoteActive" @click="openDesktopSettings">{{ t('text.108498328f97') }}</button><button class="desktop-session-action" @click="logout">{{ t('text.3ab8cc15939f') }}</button><button @click="native.Quit()">{{ t('text.b0d269c8707c') }}</button></div></div><button v-if="!native" class="text-button topbar-logout-btn" @click="logout">{{ t('text.498e1d59b4d7') }}</button></div></header>
@@ -1237,6 +1255,7 @@ watch([pageTitle, locale], ([title]) => { setPageTitle(title) }, { immediate: tr
         <TunnelWorkspace v-if="me.is_admin" ref="tunnelWorkspace" :active="tab === 'tunnels'" @copied="showCopyNotice" @updated="refreshTunnelOptions" />
         <MappingWorkspace v-if="me.is_admin" ref="mappings" :targets="targetOptions" :overview="tab === 'mappings' && !terminal" :summary-active="tab === 'targets' && !terminal" @change="mappingSummary = $event" />
         <SecurityCenterWorkspace v-if="me.is_admin && securityCenterMounted" ref="securityCenterWorkspace" :active="tab === 'security'" :targets="targetOptions" :tunnels="tunnelOptions" @overview-change="securityOverview = $event" />
+        <BatchExecWorkspace v-if="me.is_admin && batchExecMounted" ref="batchExecWorkspace" :active="tab === 'batch'" :targets="targetOptions" :tunnels="tunnelOptions" @summary-change="batchExecSummary = $event" />
         <ApiKeyWorkspace
           v-if="(me.is_admin || me.has_api_keys) && apiKeyWorkspaceMounted"
           v-show="tab === 'apikeys'"

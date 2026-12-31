@@ -13,9 +13,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,15 +31,20 @@ const (
 	TunnelAgentSSHHost = "agent.internal"
 	// TunnelAgentSSHPort 是 Agent 内置 Go SSH 服务的虚拟端口。
 	TunnelAgentSSHPort = 22
+
+	maxAgentSSHForwardListeners = 32
 )
 
 type agentSSHRuntime struct {
-	serverConfig *ssh.ServerConfig
-	hostKey      ssh.Signer
-	shell        string
+	serverConfig  *ssh.ServerConfig
+	hostKey       ssh.Signer
+	shell         string
+	dialTimeout   time.Duration
+	allowAll      bool
+	extraPrefixes []netip.Prefix
 }
 
-func newAgentSSHRuntime(cfg TunnelAgentConfig, fallbackHostKey ssh.Signer) (*agentSSHRuntime, error) {
+func newAgentSSHRuntime(cfg TunnelAgentConfig, fallbackHostKey ssh.Signer, extraPrefixes []netip.Prefix) (*agentSSHRuntime, error) {
 	if !cfg.EnableSSH {
 		return nil, nil
 	}
@@ -105,10 +112,17 @@ func newAgentSSHRuntime(cfg TunnelAgentConfig, fallbackHostKey ssh.Signer) (*age
 		}
 	}
 
+	dialTimeout := cfg.DialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = defaultAgentDialTimeout
+	}
 	return &agentSSHRuntime{
-		serverConfig: serverCfg,
-		hostKey:      hostKey,
-		shell:        strings.TrimSpace(cfg.SSHShell),
+		serverConfig:  serverCfg,
+		hostKey:       hostKey,
+		shell:         strings.TrimSpace(cfg.SSHShell),
+		dialTimeout:   dialTimeout,
+		allowAll:      cfg.AllowAll,
+		extraPrefixes: append([]netip.Prefix(nil), extraPrefixes...),
 	}, nil
 }
 
@@ -196,6 +210,54 @@ func (c *channelNetConn) SetDeadline(t time.Time) error      { return nil }
 func (c *channelNetConn) SetReadDeadline(t time.Time) error  { return nil }
 func (c *channelNetConn) SetWriteDeadline(t time.Time) error { return nil }
 
+type tcpipForwardPayload struct {
+	BindAddr string
+	BindPort uint32
+}
+
+type forwardedTCPIPPayload struct {
+	Addr       string
+	Port       uint32
+	OriginAddr string
+	OriginPort uint32
+}
+
+func resolveAgentSSHForwardBind(addr string) (network, bindHost string, ok bool) {
+	trimmed := strings.TrimSpace(addr)
+	switch {
+	case trimmed == "", trimmed == "0.0.0.0":
+		return "tcp4", "0.0.0.0", true
+	case strings.EqualFold(trimmed, "localhost"):
+		return "tcp4", "127.0.0.1", true
+	}
+	ip := net.ParseIP(trimmed)
+	if ip == nil {
+		return "", "", false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		return "tcp4", ip4.String(), true
+	}
+	return "tcp6", ip.String(), true
+}
+
+func handleAgentSSHDirectTCPIP(ctx context.Context, incoming ssh.NewChannel, runtimeCfg *agentSSHRuntime) {
+	var payload directTCPIPPayload
+	if err := ssh.Unmarshal(incoming.ExtraData(), &payload); err != nil {
+		_ = incoming.Reject(ssh.ConnectionFailed, "invalid direct-tcpip payload")
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(payload.DestAddr), TunnelAgentSSHHost) {
+		_ = incoming.Reject(ssh.Prohibited, "recursive agent internal dial is not permitted")
+		return
+	}
+	targetConn, err := dialAllowedLANTarget(ctx, payload.DestAddr, payload.DestPort, runtimeCfg.dialTimeout, runtimeCfg.allowAll, runtimeCfg.extraPrefixes)
+	if err != nil {
+		_ = incoming.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	bridgeDirectTCPIPChannel(ctx, incoming, targetConn)
+}
+
 func serveAgentSSHChannel(ctx context.Context, ch ssh.Channel, remoteAddr string, runtimeCfg *agentSSHRuntime) {
 	defer ch.Close()
 	conn := newChannelNetConn(ch, remoteAddr)
@@ -211,13 +273,174 @@ func serveAgentSSHChannel(ctx context.Context, ch ssh.Channel, remoteAddr string
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	var (
+		wg               sync.WaitGroup
+		reqsWG           sync.WaitGroup
+		forwardMu        sync.Mutex
+		forwardClosed    bool
+		forwardListeners = make(map[string]net.Listener)
+		streamSlots      = make(chan struct{}, maxAgentConcurrentStreams)
+	)
+
+	closeAllForwards := func() {
+		forwardMu.Lock()
+		forwardClosed = true
+		listeners := make([]net.Listener, 0, len(forwardListeners))
+		for k, ln := range forwardListeners {
+			listeners = append(listeners, ln)
+			delete(forwardListeners, k)
+		}
+		forwardMu.Unlock()
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+	}
+	defer closeAllForwards()
+	stopForwards := context.AfterFunc(connCtx, closeAllForwards)
+	defer stopForwards()
+
+	reqsWG.Add(1)
 	go func() {
+		defer reqsWG.Done()
 		for req := range reqs {
 			switch req.Type {
 			case "keepalive@openssh.com", tunnelKeepaliveRequest:
 				if req.WantReply {
 					_ = req.Reply(true, nil)
 				}
+			case "tcpip-forward":
+				var p tcpipForwardPayload
+				if err := ssh.Unmarshal(req.Payload, &p); err != nil || p.BindPort > 65535 {
+					if req.WantReply {
+						_ = req.Reply(false, nil)
+					}
+					continue
+				}
+				network, bindHost, valid := resolveAgentSSHForwardBind(p.BindAddr)
+				if !valid {
+					if req.WantReply {
+						_ = req.Reply(false, nil)
+					}
+					continue
+				}
+				ln, err := net.Listen(network, net.JoinHostPort(bindHost, strconv.FormatUint(uint64(p.BindPort), 10)))
+				if err != nil {
+					if req.WantReply {
+						_ = req.Reply(false, nil)
+					}
+					continue
+				}
+				actualPort := p.BindPort
+				if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 {
+					actualPort = uint32(tcpAddr.Port)
+				}
+				key := fmt.Sprintf("%s:%d", p.BindAddr, actualPort)
+				forwardMu.Lock()
+				if forwardClosed || len(forwardListeners) >= maxAgentSSHForwardListeners || forwardListeners[key] != nil {
+					forwardMu.Unlock()
+					_ = ln.Close()
+					if req.WantReply {
+						_ = req.Reply(false, nil)
+					}
+					continue
+				}
+				forwardListeners[key] = ln
+				forwardMu.Unlock()
+
+				if req.WantReply {
+					var replyPayload []byte
+					if p.BindPort == 0 {
+						replyPayload = ssh.Marshal(struct{ Port uint32 }{Port: actualPort})
+					}
+					_ = req.Reply(true, replyPayload)
+				}
+
+				wg.Add(1)
+				go func(listener net.Listener, reqAddr string, boundPort uint32) {
+					defer wg.Done()
+					var connWG sync.WaitGroup
+					defer connWG.Wait()
+					for {
+						c, acceptErr := listener.Accept()
+						if acceptErr != nil {
+							return
+						}
+						select {
+						case streamSlots <- struct{}{}:
+						default:
+							_ = c.Close()
+							continue
+						}
+						connWG.Add(1)
+						go func(localConn net.Conn) {
+							defer connWG.Done()
+							defer func() { <-streamSlots }()
+							defer localConn.Close()
+							stopConn := context.AfterFunc(connCtx, func() { _ = localConn.Close() })
+							defer stopConn()
+
+							originHost := "127.0.0.1"
+							var originPort uint32
+							if tcpAddr, ok := localConn.RemoteAddr().(*net.TCPAddr); ok && tcpAddr.IP != nil {
+								originHost = tcpAddr.IP.String()
+								originPort = uint32(tcpAddr.Port)
+							}
+							fwdPayload := forwardedTCPIPPayload{
+								Addr:       reqAddr,
+								Port:       boundPort,
+								OriginAddr: originHost,
+								OriginPort: originPort,
+							}
+							fwdCh, fwdReqs, openErr := sshConn.OpenChannel("forwarded-tcpip", ssh.Marshal(fwdPayload))
+							if openErr != nil {
+								return
+							}
+							defer fwdCh.Close()
+							go ssh.DiscardRequests(fwdReqs)
+							stopCh := context.AfterFunc(connCtx, func() { _ = fwdCh.Close() })
+							defer stopCh()
+
+							var copyWG sync.WaitGroup
+							copyWG.Add(2)
+							go func() {
+								defer copyWG.Done()
+								_, _ = io.Copy(fwdCh, localConn)
+								_ = fwdCh.CloseWrite()
+							}()
+							go func() {
+								defer copyWG.Done()
+								_, _ = io.Copy(localConn, fwdCh)
+								if tcp, ok := localConn.(*net.TCPConn); ok {
+									_ = tcp.CloseWrite()
+								}
+							}()
+							copyWG.Wait()
+						}(c)
+					}
+				}(ln, p.BindAddr, actualPort)
+
+			case "cancel-tcpip-forward":
+				var p tcpipForwardPayload
+				if err := ssh.Unmarshal(req.Payload, &p); err != nil {
+					if req.WantReply {
+						_ = req.Reply(false, nil)
+					}
+					continue
+				}
+				key := fmt.Sprintf("%s:%d", p.BindAddr, p.BindPort)
+				forwardMu.Lock()
+				ln := forwardListeners[key]
+				delete(forwardListeners, key)
+				forwardMu.Unlock()
+				if ln != nil {
+					_ = ln.Close()
+					if req.WantReply {
+						_ = req.Reply(true, nil)
+					}
+				} else if req.WantReply {
+					_ = req.Reply(false, nil)
+				}
+
 			default:
 				if req.WantReply {
 					_ = req.Reply(false, nil)
@@ -226,24 +449,39 @@ func serveAgentSSHChannel(ctx context.Context, ch ssh.Channel, remoteAddr string
 		}
 	}()
 
-	var wg sync.WaitGroup
 	for newChan := range chans {
-		if newChan.ChannelType() != "session" {
-			_ = newChan.Reject(ssh.Prohibited, "only session channel is permitted")
-			continue
+		switch newChan.ChannelType() {
+		case "session":
+			sessionChan, requests, err := newChan.Accept()
+			if err != nil {
+				continue
+			}
+			wg.Add(1)
+			go func(c ssh.Channel, in <-chan *ssh.Request) {
+				defer wg.Done()
+				handleAgentSSHSession(connCtx, c, in, runtimeCfg.shell)
+			}(sessionChan, requests)
+		case "direct-tcpip":
+			select {
+			case streamSlots <- struct{}{}:
+			default:
+				_ = newChan.Reject(ssh.ResourceShortage, "too many concurrent streams")
+				continue
+			}
+			wg.Add(1)
+			go func(incoming ssh.NewChannel) {
+				defer wg.Done()
+				defer func() { <-streamSlots }()
+				handleAgentSSHDirectTCPIP(connCtx, incoming, runtimeCfg)
+			}(newChan)
+		default:
+			_ = newChan.Reject(ssh.Prohibited, "unsupported channel type")
 		}
-		sessionChan, requests, err := newChan.Accept()
-		if err != nil {
-			continue
-		}
-		wg.Add(1)
-		go func(c ssh.Channel, in <-chan *ssh.Request) {
-			defer wg.Done()
-			handleAgentSSHSession(connCtx, c, in, runtimeCfg.shell)
-		}(sessionChan, requests)
 	}
 	_ = sshConn.Wait()
 	cancel()
+	closeAllForwards()
+	reqsWG.Wait()
 	wg.Wait()
 }
 

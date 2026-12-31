@@ -543,7 +543,7 @@ func (web *Web) ExecuteConsolidatedRemediation(ctx context.Context, actorSource 
 						summaryParts = append(summaryParts, fmt.Sprintf("合并升级失败：%v", execErr))
 					} else {
 						// Single re-verification pass for the entire asset!
-						verifyFindings, verifyErr := web.inspectSSHAsset(ctx, sc, asset.AssetType, asset.AssetID, asset.AssetName, osvSource, customSources, kevMap, defaultSecurityCheckScope())
+						verifyFindings, _, verifyErr := web.inspectSSHAsset(ctx, sc, asset.AssetType, asset.AssetID, asset.AssetName, osvSource, customSources, kevMap, defaultSecurityCheckScope())
 						verifyAt := time.Now().UTC().Format(time.RFC3339)
 						if verifyErr != nil {
 							warnLog := strings.TrimSpace(cleanOut + "\n\n[合并复检提示] 合并升级命令已执行成功，但统一复检采集未完成：" + verifyErr.Error())

@@ -138,3 +138,52 @@ test('Right drawer width, tab, and open state are cached per machine with half-w
     await page.request.delete(`/api/targets/${encodeURIComponent(peer.id)}`, { data: {} })
   }
 })
+
+test('Page reload restores at least one terminal when a terminal was open before reload', async ({ page }) => {
+  const fixture = JSON.parse(readFileSync('.test-fixture/connection.json', 'utf8'))
+  await page.request.post('/api/login', { data: { username: 'ssh-admin', password: fixture.admin_password } })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/?lang=en&window=1&machine=${encodeURIComponent(fixture.target.id)}`)
+
+  const machine = page.locator('.machine-page')
+  await expect(machine).toBeVisible()
+  await expect(machine.locator('.terminal-tab')).toHaveCount(0)
+
+  // Reload without any open terminal -> stays on Dashboard without opening a terminal.
+  await page.reload()
+  await expect(machine.locator('.terminal-tab')).toHaveCount(0)
+  await expect(machine.locator('.machine-dashboard-stage')).toBeVisible()
+
+  // Open two terminals while viewing terminal tab -> reload restores one active online terminal.
+  const newTermBtn = machine.locator('.new-terminal-tab-btn')
+  await newTermBtn.click()
+  await expect(machine.locator('.terminal-tab i.online')).toHaveCount(1)
+  await newTermBtn.click()
+  await expect(machine.locator('.terminal-tab i.online')).toHaveCount(2)
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.reload()
+  await expect(machine.locator('.terminal-tab')).toHaveCount(1)
+  await expect(machine.locator('.terminal-tab.active i.online')).toBeVisible()
+  await expect(machine.locator('.machine-terminal:visible')).toBeVisible()
+
+  // Switch back to Dashboard while terminal remains open -> reload still opens one terminal in background and keeps Dashboard active.
+  await machine.locator('.file-tab.is-dashboard button[role="tab"]').click()
+  await expect(machine.locator('.machine-dashboard-stage')).toBeVisible()
+  page.once('dialog', dialog => dialog.accept())
+  await page.reload()
+  await expect(machine.locator('.terminal-tab')).toHaveCount(1)
+  await expect(machine.locator('.terminal-tab i.online')).toHaveCount(1)
+  await expect(machine.locator('.machine-dashboard-stage')).toBeVisible()
+
+  // Close all terminals -> reload no longer auto-opens a terminal.
+  await machine.locator('.terminal-tab').click({ button: 'right' })
+  const termMenu = page.getByRole('menu', { name: 'Terminal tab menu', exact: true })
+  await expect(termMenu).toBeVisible()
+  await termMenu.getByRole('menuitem', { name: 'Close all terminals', exact: true }).click()
+  await expect(machine.locator('.terminal-tab')).toHaveCount(0)
+
+  await page.reload()
+  await expect(machine.locator('.terminal-tab')).toHaveCount(0)
+  await expect(machine.locator('.machine-dashboard-stage')).toBeVisible()
+})

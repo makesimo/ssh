@@ -8,9 +8,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -425,4 +430,201 @@ func TestTunnelAgentBuiltInSSHTokenFallbackAndPublicKeyAuth(t *testing.T) {
 
 	// 验证临时主机密钥文件权限正确（仅非 Windows 检查）。
 	_ = os.ErrNotExist
+}
+
+func freeTestTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func TestTunnelAgentBuiltInSSHPortMappingsAndForwarding(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	tun, tok := createTestTunnel(t, f, "内置 SSH 转发节点")
+	startTestTunnelAgent(t, f, tun.ID, TunnelAgentConfig{
+		Token:     tok,
+		EnableSSH: true,
+		SSHShell:  "/bin/sh",
+	})
+
+	targetInput := PutInput{
+		Target: Target{
+			ID:             "cswin-agent",
+			Name:           "cswin",
+			OSType:         "windows",
+			TunnelID:       tun.ID,
+			Host:           TunnelAgentSSHHost,
+			Port:           TunnelAgentSSHPort,
+			User:           "windows",
+			AuthType:       "password",
+			RelayUser:      "relay-cswin-agent",
+			AllowedSources: []string{"127.0.0.1"},
+			SourceMode:     "private",
+			Enabled:        true,
+		},
+		TargetPassword: "",
+		RelayPassword:  "relay-cswin-pass-1234",
+	}
+	if res := f.request(t, "POST", "/api/targets", targetInput, nil); res.StatusCode != 200 {
+		t.Fatalf("创建 agent.internal 目标失败：%d", res.StatusCode)
+	}
+
+	// 启动本地测试 HTTP 服务，模拟 Agent 所在机器上的 127.0.0.1:9010 服务。
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "agent-local-service-ok")
+	}))
+	defer upstream.Close()
+	_, upstreamPortStr, err := net.SplitHostPort(upstream.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamPort, err := strconv.Atoi(upstreamPortStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 端口映射（本地转发）+ Web 代理访问 /proxy/mappings/<id>/
+	localListenPort := freeTestTCPPort(t)
+	savedLocal, err := f.web.mappings.Save(context.Background(), Mapping{
+		TargetID:    "cswin-agent",
+		Name:        "端口 9010",
+		Direction:   "local",
+		ServiceHost: "127.0.0.1",
+		ServicePort: upstreamPort,
+		ListenPort:  localListenPort,
+		Scope:       "loopback",
+	}, "127.0.0.1", true)
+	if err != nil {
+		t.Fatalf("保存本地转发映射失败：%v", err)
+	}
+	if err := f.web.mappings.Start(context.Background(), savedLocal.ID, "127.0.0.1"); err != nil {
+		t.Fatalf("启动本地转发映射失败：%v", err)
+	}
+	t.Cleanup(func() { f.web.mappings.Stop(savedLocal.ID) })
+
+	waitMappingStatus := func(id, want string) MappingView {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			views, err := f.web.mappings.Views(context.Background())
+			if err == nil {
+				for _, v := range views {
+					if v.ID == id && v.Status == want {
+						return v
+					}
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatalf("等待映射 %s 进入状态 %s 超时", id, want)
+		return MappingView{}
+	}
+	waitMappingStatus(savedLocal.ID, "running")
+
+	// 直接访问本地转发入口。
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", localListenPort))
+	if err != nil {
+		t.Fatalf("访问本地转发入口失败：%v", err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || string(bodyBytes) != "agent-local-service-ok" {
+		t.Fatalf("本地转发响应异常：status=%d body=%q", resp.StatusCode, string(bodyBytes))
+	}
+
+	// 通过网关 /proxy/mappings/<id>/ 打开（复现截图中点击「打开」的场景）。
+	proxyRes := f.request(t, "GET", "/proxy/mappings/"+savedLocal.ID+"/", nil, nil)
+	proxyBody, _ := io.ReadAll(proxyRes.Body)
+	_ = proxyRes.Body.Close()
+	if proxyRes.StatusCode != 200 || string(proxyBody) != "agent-local-service-ok" {
+		t.Fatalf("通过映射代理访问失败：status=%d body=%q", proxyRes.StatusCode, string(proxyBody))
+	}
+	viewAfterLocal := waitMappingStatus(savedLocal.ID, "running")
+	if viewAfterLocal.LastError != "" {
+		t.Fatalf("本地转发后不应残留错误：%q", viewAfterLocal.LastError)
+	}
+
+	// 2. 端口映射（反向转发）：通过内置 SSH 的 tcpip-forward/forwarded-tcpip。
+	reverseListenPort := freeTestTCPPort(t)
+	savedReverse, err := f.web.mappings.Save(context.Background(), Mapping{
+		TargetID:    "cswin-agent",
+		Name:        "反向转发测试",
+		Direction:   "reverse",
+		ServiceHost: "127.0.0.1",
+		ServicePort: upstreamPort,
+		ListenPort:  reverseListenPort,
+		Scope:       "loopback",
+	}, "127.0.0.1", true)
+	if err != nil {
+		t.Fatalf("保存反向转发映射失败：%v", err)
+	}
+	if err := f.web.mappings.Start(context.Background(), savedReverse.ID, "127.0.0.1"); err != nil {
+		t.Fatalf("启动反向转发映射失败：%v", err)
+	}
+	waitMappingStatus(savedReverse.ID, "running")
+
+	revResp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", reverseListenPort))
+	if err != nil {
+		t.Fatalf("访问反向转发监听端口失败：%v", err)
+	}
+	revBody, _ := io.ReadAll(revResp.Body)
+	_ = revResp.Body.Close()
+	if revResp.StatusCode != 200 || string(revBody) != "agent-local-service-ok" {
+		t.Fatalf("反向转发响应异常：status=%d body=%q", revResp.StatusCode, string(revBody))
+	}
+	f.web.mappings.Stop(savedReverse.ID)
+
+	// 3. 直接在内置 SSH client 上发起 direct-tcpip 与边界检查（禁止递归拨号与越权公网 IP）。
+	rec, err := f.store.connectionRecord(context.Background(), "cswin-agent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshClient, err := f.store.dial(context.Background(), rec)
+	if err != nil {
+		t.Fatalf("dial 内置 SSH 失败：%v", err)
+	}
+	defer sshClient.Close()
+
+	directConn, err := sshClient.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", upstreamPort))
+	if err != nil {
+		t.Fatalf("内置 SSH direct-tcpip 拨号失败：%v", err)
+	}
+	_ = directConn.Close()
+
+	if badLoop, err := sshClient.Dial("tcp", "agent.internal:22"); err == nil {
+		_ = badLoop.Close()
+		t.Fatal("内置 SSH 应拒绝递归拨号 agent.internal:22")
+	}
+	if badPublic, err := sshClient.Dial("tcp", "93.184.216.34:80"); err == nil {
+		_ = badPublic.Close()
+		t.Fatal("未开启 AllowAll 时内置 SSH 应拒绝拨号公网 IP")
+	}
+
+	// 4. 两个不同反连通道下的 agent.internal 目标，反向映射使用相同监听端口不应冲突。
+	tun2, _ := createTestTunnel(t, f, "第二个内置 SSH 节点")
+	target2 := targetInput
+	target2.ID = "cswin-agent-2"
+	target2.Name = "cswin-2"
+	target2.TunnelID = tun2.ID
+	target2.RelayUser = "relay-cswin-agent-2"
+	if res := f.request(t, "POST", "/api/targets", target2, nil); res.StatusCode != 200 {
+		t.Fatalf("创建第二个 agent.internal 目标失败：%d", res.StatusCode)
+	}
+	if _, err := f.web.mappings.Save(context.Background(), Mapping{
+		TargetID:    "cswin-agent-2",
+		Name:        "第二个节点同端口反向转发",
+		Direction:   "reverse",
+		ServiceHost: "127.0.0.1",
+		ServicePort: upstreamPort,
+		ListenPort:  reverseListenPort,
+		Scope:       "loopback",
+	}, "127.0.0.1", true); err != nil {
+		t.Fatalf("不同通道的 agent.internal 反向映射同端口不应冲突：%v", err)
+	}
 }

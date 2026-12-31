@@ -185,6 +185,7 @@ type targetOption struct {
 	Host           string        `json:"host"`
 	Tags           []string      `json:"tags"`
 	Enabled        bool          `json:"enabled"`
+	OSType         string        `json:"os_type,omitempty"`
 	JumpTargetID   string        `json:"jump_target_id,omitempty"`
 	TunnelID       string        `json:"tunnel_id,omitempty"`
 	DefaultLoginID string        `json:"default_login_id,omitempty"`
@@ -225,6 +226,7 @@ func (web *Web) targetOptions(w http.ResponseWriter, r *http.Request) {
 			Host:           t.Host,
 			Tags:           t.Tags,
 			Enabled:        t.Enabled,
+			OSType:         t.OSType,
 			JumpTargetID:   t.JumpTargetID,
 			TunnelID:       t.TunnelID,
 			DefaultLoginID: defaultLoginID,

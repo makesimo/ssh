@@ -2145,5 +2145,227 @@
     "zh-CN": "看板已修改，请刷新或确认覆盖",
     "en": "Dashboard changed. Refresh or confirm overwrite.",
     "prefix": false
+  },
+  "backend.batchExec.nameRequired": {
+    "source": "批量任务名称不能为空",
+    "zh-CN": "批量任务名称不能为空",
+    "en": "Batch task name is required",
+    "prefix": false
+  },
+  "backend.batchExec.nameTooLong": {
+    "source": "批量任务名称不能超过 120 个字符",
+    "zh-CN": "批量任务名称不能超过 120 个字符",
+    "en": "Batch task name must be at most 120 characters",
+    "prefix": false
+  },
+  "backend.batchExec.descTooLong": {
+    "source": "批量任务说明不能超过 500 个字符",
+    "zh-CN": "批量任务说明不能超过 500 个字符",
+    "en": "Batch task description must be at most 500 characters",
+    "prefix": false
+  },
+  "backend.batchExec.invalidScriptType": {
+    "source": "脚本类型仅支持 sh、python 或 powershell",
+    "zh-CN": "脚本类型仅支持 sh、python 或 powershell",
+    "en": "Script type must be sh, python, or powershell",
+    "prefix": false
+  },
+  "backend.batchExec.scriptRequired": {
+    "source": "执行脚本内容不能为空",
+    "zh-CN": "执行脚本内容不能为空",
+    "en": "Script content is required",
+    "prefix": false
+  },
+  "backend.batchExec.scriptTooLarge": {
+    "source": "执行脚本内容不能超过 256 KB",
+    "zh-CN": "执行脚本内容不能超过 256 KB",
+    "en": "Script content must be at most 256 KB",
+    "prefix": false
+  },
+  "backend.batchExec.invalidTargetMode": {
+    "source": "目标机器范围无效",
+    "zh-CN": "目标机器范围无效",
+    "en": "Invalid target server scope",
+    "prefix": false
+  },
+  "backend.batchExec.tagsRequired": {
+    "source": "按标签执行时请至少选择一个标签",
+    "zh-CN": "按标签执行时请至少选择一个标签",
+    "en": "Select at least one tag",
+    "prefix": false
+  },
+  "backend.batchExec.targetsRequired": {
+    "source": "按指定机器执行时请至少选择一台机器",
+    "zh-CN": "按指定机器执行时请至少选择一台机器",
+    "en": "Select at least one server",
+    "prefix": false
+  },
+  "backend.batchExec.invalidTunnelMode": {
+    "source": "反连通道范围无效",
+    "zh-CN": "反连通道范围无效",
+    "en": "Invalid tunnel scope",
+    "prefix": false
+  },
+  "backend.batchExec.tunnelsRequired": {
+    "source": "按指定通道执行时请至少选择一个反连通道",
+    "zh-CN": "按指定通道执行时请至少选择一个反连通道",
+    "en": "Select at least one tunnel",
+    "prefix": false
+  },
+  "backend.batchExec.scopeRequired": {
+    "source": "请至少选择目标机器或反连通道",
+    "zh-CN": "请至少选择目标机器或反连通道",
+    "en": "Select at least one server or tunnel scope",
+    "prefix": false
+  },
+  "backend.batchExec.invalidScheduleKind": {
+    "source": "重复调度方式无效",
+    "zh-CN": "重复调度方式无效",
+    "en": "Invalid schedule mode",
+    "prefix": false
+  },
+  "backend.batchExec.cronRequired": {
+    "source": "请输入 Cron 表达式",
+    "zh-CN": "请输入 Cron 表达式",
+    "en": "Cron expression is required",
+    "prefix": false
+  },
+  "backend.batchExec.timeoutRange": {
+    "source": "单机超时时间需在 5 到 3600 秒之间",
+    "zh-CN": "单机超时时间需在 5 到 3600 秒之间",
+    "en": "Per-host timeout must be between 5 and 3600 seconds",
+    "prefix": false
+  },
+  "backend.batchExec.concurrencyRange": {
+    "source": "最大并发数需在 1 到 50 之间",
+    "zh-CN": "最大并发数需在 1 到 50 之间",
+    "en": "Max concurrency must be between 1 and 50",
+    "prefix": false
+  },
+  "backend.batchExec.jobNotFound": {
+    "source": "批量任务不存在",
+    "zh-CN": "批量任务不存在",
+    "en": "Batch task not found",
+    "prefix": false
+  },
+  "backend.batchExec.runNotFound": {
+    "source": "批量执行记录不存在",
+    "zh-CN": "批量执行记录不存在",
+    "en": "Batch execution record not found",
+    "prefix": false
+  },
+  "backend.batchExec.cannotDeleteRunning": {
+    "source": "正在执行中的记录不能删除，请先中止执行",
+    "zh-CN": "正在执行中的记录不能删除，请先中止执行",
+    "en": "Cannot delete a running execution; cancel it first",
+    "prefix": false
+  },
+  "backend.batchExec.noExecutableHosts": {
+    "source": "当前筛选范围下没有可执行的主机",
+    "zh-CN": "当前筛选范围下没有可执行的主机",
+    "en": "No executable hosts match the selected scope",
+    "prefix": false
+  },
+  "backend.batchExec.alreadyFinished": {
+    "source": "该执行记录已结束，无需中止",
+    "zh-CN": "该执行记录已结束，无需中止",
+    "en": "This execution has already finished",
+    "prefix": false
+  },
+  "backend.batchExec.serviceClosing": {
+    "source": "批量执行服务正在关闭",
+    "zh-CN": "批量执行服务正在关闭",
+    "en": "Batch execution service is shutting down",
+    "prefix": false
+  },
+  "backend.batchExec.windowsNoSh": {
+    "source": "Windows 主机不支持 sh 脚本，请使用 PowerShell 或 Python 脚本",
+    "zh-CN": "Windows 主机不支持 sh 脚本，请使用 PowerShell 或 Python 脚本",
+    "en": "Windows hosts do not support sh scripts; use PowerShell or Python instead",
+    "prefix": false
+  },
+  "backend.batchExec.cronFields": {
+    "source": "Cron 表达式必须包含 5 段（分 时 日 月 周）",
+    "zh-CN": "Cron 表达式必须包含 5 段（分 时 日 月 周）",
+    "en": "Cron expression must have 5 fields (min hour dom month dow)",
+    "prefix": false
+  },
+  "backend.batchExec.cronEmptyField": {
+    "source": "Cron 表达式字段不能为空",
+    "zh-CN": "Cron 表达式字段不能为空",
+    "en": "Cron expression field cannot be empty",
+    "prefix": false
+  },
+  "backend.batchExec.cronInvalidFormat": {
+    "source": "Cron 表达式格式无效",
+    "zh-CN": "Cron 表达式格式无效",
+    "en": "Invalid cron expression format",
+    "prefix": false
+  },
+  "backend.batchExec.cronInvalidStep": {
+    "source": "Cron 表达式步长格式无效",
+    "zh-CN": "Cron 表达式步长格式无效",
+    "en": "Invalid cron step syntax",
+    "prefix": false
+  },
+  "backend.batchExec.cronStepPositive": {
+    "source": "Cron 表达式步长必须是正整数",
+    "zh-CN": "Cron 表达式步长必须是正整数",
+    "en": "Cron step must be a positive integer",
+    "prefix": false
+  },
+  "backend.batchExec.cronInvalidRange": {
+    "source": "Cron 表达式范围格式无效",
+    "zh-CN": "Cron 表达式范围格式无效",
+    "en": "Invalid cron range syntax",
+    "prefix": false
+  },
+  "backend.batchExec.cronInvalidNumber": {
+    "source": "Cron 表达式数值无效",
+    "zh-CN": "Cron 表达式数值无效",
+    "en": "Invalid cron numeric value",
+    "prefix": false
+  },
+  "backend.batchExec.cronRangeOutOfBounds": {
+    "source": "Cron 表达式范围超出允许值",
+    "zh-CN": "Cron 表达式范围超出允许值",
+    "en": "Cron range is out of allowed bounds",
+    "prefix": false
+  },
+  "backend.batchExec.cronNumberOutOfBounds": {
+    "source": "Cron 表达式数值超出允许范围",
+    "zh-CN": "Cron 表达式数值超出允许范围",
+    "en": "Cron value is out of allowed bounds",
+    "prefix": false
+  },
+  "backend.batchExec.cronNoMatch": {
+    "source": "Cron 表达式没有可匹配的时间",
+    "zh-CN": "Cron 表达式没有可匹配的时间",
+    "en": "Cron expression matches no valid time",
+    "prefix": false
+  },
+  "backend.batchExec.cronNoTrigger": {
+    "source": "Cron 表达式在未来 4 年内没有可触发的时间",
+    "zh-CN": "Cron 表达式在未来 4 年内没有可触发的时间",
+    "en": "Cron expression has no trigger within the next 4 years",
+    "prefix": false
+  },
+  "backend.batchExec.intervalMin": {
+    "source": "重复间隔必须大于等于 1",
+    "zh-CN": "重复间隔必须大于等于 1",
+    "en": "Repeat interval must be at least 1",
+    "prefix": false
+  },
+  "backend.batchExec.intervalUnit": {
+    "source": "重复时间单位必须是 minute、hour 或 day",
+    "zh-CN": "重复时间单位必须是 minute、hour 或 day",
+    "en": "Repeat unit must be minute, hour, or day",
+    "prefix": false
+  },
+  "backend.batchExec.intervalMax": {
+    "source": "重复间隔不能超过 365 天",
+    "zh-CN": "重复间隔不能超过 365 天",
+    "en": "Repeat interval cannot exceed 365 days",
+    "prefix": false
   }
 }

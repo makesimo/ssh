@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { msg, t, display } from './i18n'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { native } from './desktop'
 import { copyText } from './relay-access'
 import {
@@ -33,7 +33,19 @@ const draftProtocol = ref<AIProtocol>('openai-compat')
 const draftModel = ref('')
 const draftURL = ref('')
 const draftKey = ref('')
+const draftShowKey = ref(false)
 const draftThinking = ref(true)
+
+const editingModel = computed(() => models.value.find(item => item.id === editingId.value) || null)
+
+function maskSecretPreview(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const chars = Array.from(trimmed)
+  if (chars.length <= 4) return '•'.repeat(chars.length)
+  if (chars.length <= 10) return `${chars.slice(0, 2).join('')}••••${chars.slice(-2).join('')}`
+  return `${chars.slice(0, 4).join('')}••••${chars.slice(-4).join('')}`
+}
 
 const busy = ref(false)
 const testing = ref(false)
@@ -56,6 +68,7 @@ function applyDeepSeekPreset() {
 function resetDraft(useDeepSeekDefault = true) {
   editingId.value = ''
   draftKey.value = ''
+  draftShowKey.value = false
   if (useDeepSeekDefault) {
     applyDeepSeekPreset()
     return
@@ -161,6 +174,7 @@ function applyDraft() {
         api_url: apiUrl,
         supports_thinking: draftThinking.value,
         has_api_key: item.has_api_key || !!key,
+        masked_api_key: key ? maskSecretPreview(key) : item.masked_api_key,
         pendingKey: key || item.pendingKey,
         clearKey: false,
       }
@@ -174,6 +188,7 @@ function applyDraft() {
       api_url: apiUrl,
       supports_thinking: draftThinking.value,
       has_api_key: !!key,
+      masked_api_key: key ? maskSecretPreview(key) : undefined,
       pendingKey: key,
     })
   }
@@ -317,7 +332,7 @@ defineExpose({ show })
                 <small class="muted">
                   {{ display(protocolLabel(item.protocol)) }}
                   <template v-if="item.supports_thinking"> / {{ t('ai.thinkingBadge') }}</template>
-                  <template v-if="item.has_api_key"> / {{ t('ai.keySavedBadge') }}</template>
+                  <template v-if="item.has_api_key"> / {{ t('ai.keySavedBadge') }}<template v-if="item.masked_api_key"> ({{ display(item.masked_api_key) }})</template></template>
                 </small>
                 <small class="muted">{{ display(item.model) }} ({{ display(item.api_url || t('ai.defaultEndpoint')) }})</small>
               </div>
@@ -377,7 +392,18 @@ defineExpose({ show })
               <span>{{ t('ai.apiKey') }}</span>
               <a class="ai-official-link" :href="deepSeekKeysUrl" target="_blank" rel="noopener noreferrer" @click="openExternalLink(deepSeekKeysUrl, $event)">{{ t('ai.getDeepSeekKey') }} ↗</a>
             </span>
-            <input v-model="draftKey" type="password" autocomplete="new-password" :disabled="busy" :placeholder="editingId ? t('ai.apiKeyKeepPlaceholder') : t('ai.apiKeyPlaceholder')" />
+            <div class="ai-key-input-row">
+              <input v-model="draftKey" :type="draftShowKey ? 'text' : 'password'" autocomplete="new-password" :disabled="busy" :placeholder="editingId ? t('ai.apiKeyKeepPlaceholder') : t('ai.apiKeyPlaceholder')" />
+              <button type="button" class="ai-key-toggle" :disabled="busy || !draftKey" @click="draftShowKey = !draftShowKey">
+                {{ display(draftShowKey ? t('setup.hidePassword') : t('setup.showPassword')) }}
+              </button>
+            </div>
+            <small v-if="draftKey.trim()" class="ai-key-preview">
+              {{ display(t('apiKeys.maskedPreview', [maskSecretPreview(draftKey), String(Array.from(draftKey.trim()).length)])) }}
+            </small>
+            <small v-else-if="editingModel?.masked_api_key" class="ai-key-preview">
+              {{ display(t('apiKeys.savedPreview', [editingModel.masked_api_key])) }}
+            </small>
           </label>
           <div class="ai-draft-actions">
             <button type="button" :disabled="busy" @click="applyDraft">
@@ -718,6 +744,31 @@ defineExpose({ show })
   display: flex;
   gap: 8px;
   margin-top: 8px;
+}
+
+.ai-key-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-key-input-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ai-key-toggle {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 10px;
+}
+
+.ai-key-preview {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--text-muted);
 }
 
 @media (max-width: 560px) {

@@ -24,6 +24,7 @@ export interface APIKeyInput {
   secret?: string
   clear_secret?: boolean
   notes?: string
+  locale?: string
 }
 
 export interface APIKeyNoteResult {

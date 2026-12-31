@@ -252,20 +252,25 @@ test('Security Center: feeds sync, scheduled policy, notifications (Webhook/SMTP
     await expect(page.getByRole('heading', { name: '安全中心', exact: true })).toBeVisible()
     await expect(page).toHaveTitle('安全中心 · SSH Gateway')
 
-    // 0. Before target scope is configured, unconfigured prompt banner MUST be shown and clicking Inspect Now opens Scope dialog
+    // 0. Before target scope is configured, unconfigured prompt banner MUST be shown and clicking Inspect Now opens streamlined Scope dialog (presets visible, advanced collapsed by default)
     await expect(page.locator('[data-scope-unconfigured-banner]')).toBeVisible()
     await page.locator('[data-run-security-inspect]').click()
     const scopeDialog = page.locator('[data-scope-dialog]')
     await expect(scopeDialog).toBeVisible()
-    // Explicitly select the fixture SSH target + Gateway baseline, set concurrency=8, and keep all vulnerability categories
+    await expect(scopeDialog.locator('[data-scope-preset="standard"]')).toHaveClass(/active/)
+    await expect(scopeDialog.locator('[data-scope-advanced-panel]')).toHaveCount(0)
+    await page.screenshot({ path: 'test-results/security-center-scope.png' })
+    // Explicitly select the fixture SSH target + Gateway baseline, expand advanced options to set concurrency=8
     await scopeDialog.locator(`[data-scope-target-id="${fixture.target.id}"]`).check()
+    await scopeDialog.locator('[data-toggle-scope-advanced]').click()
+    await expect(scopeDialog.locator('[data-scope-advanced-panel]')).toBeVisible()
     await scopeDialog.locator('[data-scope-concurrency]').fill('8')
     await scopeDialog.locator('[data-save-scope]').click()
     await expect(scopeDialog).not.toBeVisible()
     await expect(page.locator('[data-scope-unconfigured-banner]')).toHaveCount(0)
     await expect(page.locator('[data-scope-summary-bar]')).toBeVisible()
     await expect(page.locator('[data-scope-summary-bar]')).toContainText('并发 8 路')
-    await expect(page.locator('[data-scope-summary-bar]')).toContainText('OSV 系统包')
+    await expect(page.locator('[data-scope-summary-bar]')).toContainText('标准巡检')
 
     // 1. Switch to Vulnerability Feeds tab, sync CISA KEV & OSV, check daily/monthly added stats & browsable catalog, and add custom JSON rule
     await page.locator('[data-sec-tab="sources"]').click()
@@ -339,8 +344,10 @@ test('Security Center: feeds sync, scheduled policy, notifications (Webhook/SMTP
     await expect(polDialog).not.toBeVisible()
     await expect(page.locator('.security-workspace table').first()).toContainText('核心主机每 6 小时自动巡检')
 
-    // 2.5 Switch to Notifications tab, test Webhook & SMTP Email connectivity, and enable state-change alert notifications
+    // 2.5 Switch to Notifications tab: disabled channel forms are collapsed by default; enabling reveals fields
     await page.locator('[data-sec-tab="notifications"]').click()
+    await expect(page.locator('[data-webhook-url]')).toHaveCount(0)
+    await expect(page.locator('[data-smtp-host]')).toHaveCount(0)
     await page.locator('[data-webhook-enabled]').check()
     await page.locator('[data-webhook-provider]').selectOption('wecom')
     await page.locator('[data-webhook-url]').fill(`${mock.url}/webhook/alert?key=fictional-wecom-bot`)
@@ -363,13 +370,24 @@ test('Security Center: feeds sync, scheduled policy, notifications (Webhook/SMTP
 
     await page.locator('[data-save-notifications]').click()
     await expect(page.locator('.security-workspace > .notice')).toContainText('安全中心通知配置已保存')
-    await expect(page.locator('[data-sec-tab="notifications"] .badge')).toHaveText('2')
+    await expect(page.locator('[data-notify-enabled-summary]')).toContainText('2')
 
     // 3. Trigger Immediate Inspection and verify progress card + detected vulnerabilities + real-time sidebar risk badge + Webhook & SMTP alerts!
     await page.locator('[data-run-security-inspect]').click()
     await expect(page.locator('[data-sec-tab="findings"]')).toHaveAttribute('aria-selected', 'true')
     await expect(page.locator('[data-inspect-progress-card]')).toBeVisible()
     await expect(page.locator('[data-inspect-progress-card]')).toContainText('2 / 2')
+    await expect(page.locator('[data-open-latest-report]')).toBeVisible()
+    await page.locator('[data-open-latest-report]').click()
+    const reportDialog = page.locator('[data-run-report-dialog]')
+    await expect(reportDialog).toBeVisible()
+    await expect(reportDialog.locator('[data-report-asset="gateway"]')).toBeVisible()
+    await expect(reportDialog.locator(`[data-report-asset="${fixture.target.id}"]`)).toBeVisible()
+    await expect(reportDialog.locator(`[data-audit-check="${fixture.target.id}:osv_packages"]`)).toContainText('Ubuntu:22.04:LTS')
+    await expect(reportDialog.locator(`[data-audit-check="${fixture.target.id}:account_baseline"]`)).toHaveAttribute('data-audit-status', 'warning')
+    await page.screenshot({ path: 'test-results/security-center-audit-report.png' })
+    await reportDialog.locator('.close-button').click()
+    await expect(reportDialog).not.toBeVisible()
     await page.locator('[data-toggle-progress-logs]').click()
     await expect(page.locator('[data-progress-logs]')).toContainText('已完成')
     await page.locator('[data-toggle-progress-logs]').click()
@@ -450,43 +468,40 @@ test('Security Center: feeds sync, scheduled policy, notifications (Webhook/SMTP
     const sevColBox = await page.locator('.sec-findings-table th.sec-sev-col').boundingBox()
     expect(sevColBox!.width).toBeLessThanOrEqual(140)
 
-    // Verify top stat card click-to-filter (KEV card -> filters to KEV only, click again -> resets)
+    // Verify top stat card click-to-filter (KEV card -> filters to KEV only & shows active chip, click again -> resets)
     await page.locator('[data-stat-kev]').click()
     await expect(kevVulnRow).toBeVisible()
     await expect(page.locator('tr[data-vuln-id="SSH-BASE-EMPTY-PASS"]')).toHaveCount(0)
+    await expect(page.locator('[data-active-filters-bar] [data-filter-chip="kev"]')).toBeVisible()
     await page.locator('[data-stat-kev]').click()
     await expect(page.locator('tr[data-vuln-id="SSH-BASE-EMPTY-PASS"]')).toBeVisible()
 
-    // Verify per-asset vulnerability breakdown section is collapsed by default (keeps primary table above the fold), expandable, compact, & click category to filter
-    await expect(page.locator('[data-asset-summary-section]')).toHaveCount(0)
-    await page.locator('[data-toggle-asset-summary]').click()
-    await expect(page.locator('[data-asset-summary-section]')).toBeVisible()
-    const assetCardBox = await page.locator(`[data-asset-summary-card="${fixture.target.id}"]`).boundingBox()
-    expect(assetCardBox!.height).toBeLessThanOrEqual(80)
-    await page.locator('[data-toggle-asset-summary]').click()
-    await expect(page.locator(`[data-asset-summary-card="${fixture.target.id}"]`)).toHaveCount(0)
-    await page.locator('[data-toggle-asset-summary]').click()
-    await expect(page.locator(`[data-asset-summary-card="${fixture.target.id}"]`)).toBeVisible()
-    await page.locator(`[data-asset-cat="${fixture.target.id}:baseline"]`).click()
-    await expect(kevVulnRow).toHaveCount(0)
-    await expect(page.locator('tr[data-vuln-id="SSH-BASE-EMPTY-PASS"]')).toBeVisible()
-    // Click again to clear asset+category filter
-    await page.locator(`[data-asset-cat="${fixture.target.id}:baseline"]`).click()
+    // Verify unified asset selector + collapsible secondary filters & URL query sync
+    await expect(page.locator('[data-more-filters-panel]')).toHaveCount(0)
+    await page.locator('[data-filter-asset]').selectOption(`asset:target:${fixture.target.id}`)
+    await expect(page.locator('[data-filter-chip="asset"]')).toBeVisible()
     await expect(kevVulnRow).toBeVisible()
+    await expect(page.url()).toContain(`sec_asset=${fixture.target.id}`)
 
-    // Verify vulnerability category filter (baseline vs package_vuln vs all)
+    // Expand secondary filters to filter by category (baseline vs all), then reset all filters cleanly
+    await page.locator('[data-toggle-more-filters]').click()
+    await expect(page.locator('[data-more-filters-panel]')).toBeVisible()
     await page.locator('[data-filter-category]').selectOption('baseline')
     await expect(kevVulnRow).toHaveCount(0)
     await expect(page.locator('tr[data-vuln-id="SSH-BASE-EMPTY-PASS"]')).toBeVisible()
-    await page.locator('[data-filter-category]').selectOption('all')
+    await page.locator('[data-reset-filters-bar]').click()
+    await expect(page.locator('[data-active-filters-bar]')).toHaveCount(0)
     await expect(kevVulnRow).toBeVisible()
+    await page.locator('[data-toggle-more-filters]').click()
+    await expect(page.locator('[data-more-filters-panel]')).toHaveCount(0)
 
     const sshBaseRow = page.locator('tr[data-vuln-id="SSH-BASE-EMPTY-PASS"]')
     await expect(sshBaseRow).toBeVisible()
 
-    // Capture Policies & Runs history after inspection has recorded a run
+    // Capture Policies & Runs history after inspection has recorded a run, and verify historical report opens cleanly
     await page.locator('[data-sec-tab="policies"]').click()
     await expect(page.locator('.security-workspace table').nth(1)).toContainText('手动触发')
+    await expect(page.locator('[data-open-run-report]').first()).toBeVisible()
     await page.screenshot({ path: 'test-results/security-center-policies.png' })
     await page.locator('[data-sec-tab="findings"]').click()
 

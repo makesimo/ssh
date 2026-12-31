@@ -221,7 +221,7 @@ func RunTunnelAgent(ctx context.Context, cfg TunnelAgentConfig) error {
 	if err != nil {
 		return err
 	}
-	agentSSH, err := newAgentSSHRuntime(cfg, signer)
+	agentSSH, err := newAgentSSHRuntime(cfg, signer, extraPrefixes)
 	if err != nil {
 		return err
 	}

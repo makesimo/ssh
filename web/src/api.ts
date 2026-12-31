@@ -49,7 +49,7 @@ export interface Target {
   seq?: number
 }
 
-export type TargetOption = Pick<Target, 'id' | 'name' | 'host' | 'tags' | 'enabled' | 'jump_target_id' | 'tunnel_id' | 'default_login_id' | 'logins'>
+export type TargetOption = Pick<Target, 'id' | 'name' | 'host' | 'tags' | 'enabled' | 'os_type' | 'jump_target_id' | 'tunnel_id' | 'default_login_id' | 'logins'>
 
 export interface Event {
   id: number

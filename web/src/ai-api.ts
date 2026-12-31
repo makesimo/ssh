@@ -17,6 +17,7 @@ export interface AIModelView {
   api_url: string
   supports_thinking: boolean
   has_api_key: boolean
+  masked_api_key?: string
 }
 
 export interface AIModelInput {

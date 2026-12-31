@@ -69,6 +69,7 @@ type SecurityInspectProgress struct {
 	CompletedAssets int      `json:"completed_assets"`
 	FailedAssets    int      `json:"failed_assets"`
 	FindingsSoFar   int      `json:"findings_so_far"`
+	WarningCount    int      `json:"warning_count"`
 	StartedAt       string   `json:"started_at,omitempty"`
 	FinishedAt      string   `json:"finished_at,omitempty"`
 	Logs            []string `json:"logs,omitempty"`
@@ -334,7 +335,7 @@ func (sc *SecurityCenterManager) updateProgress(phase, currentAsset, currentStep
 	}
 }
 
-func (sc *SecurityCenterManager) finishProgress(summary string, completed, failed, findingsTotal int) {
+func (sc *SecurityCenterManager) finishProgress(summary string, completed, failed, findingsTotal, warningsTotal int) {
 	now := time.Now().UTC()
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
@@ -345,6 +346,7 @@ func (sc *SecurityCenterManager) finishProgress(summary string, completed, faile
 	sc.progress.CompletedAssets = completed
 	sc.progress.FailedAssets = failed
 	sc.progress.FindingsSoFar = findingsTotal
+	sc.progress.WarningCount = warningsTotal
 	sc.progress.FinishedAt = now.Format(time.RFC3339)
 	if summary != "" {
 		sc.progress.Logs = append(sc.progress.Logs, fmt.Sprintf("[%s] 巡检完成：%s", now.Format("15:04:05"), summary))

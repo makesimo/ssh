@@ -33,6 +33,7 @@ type storedAIModel struct {
 	APIURL           string `json:"api_url"`
 	SupportsThinking bool   `json:"supports_thinking"`
 	APIKeyEnc        string `json:"api_key_enc,omitempty"`
+	MaskedAPIKey     string `json:"masked_api_key,omitempty"`
 }
 
 type storedAISettings struct {
@@ -62,6 +63,7 @@ type AIModelView struct {
 	APIURL           string `json:"api_url"`
 	SupportsThinking bool   `json:"supports_thinking"`
 	HasAPIKey        bool   `json:"has_api_key"`
+	MaskedAPIKey     string `json:"masked_api_key,omitempty"`
 }
 
 // AIModelInput 是保存全局 AI 设置时的模型输入。
@@ -442,8 +444,10 @@ func (s *Store) saveStoredAISettings(ctx context.Context, in AISettingsInput) (s
 		}
 
 		encKey := ""
+		maskedKey := ""
 		if prev, ok := existingByID[id]; ok && !item.ClearAPIKey {
 			encKey = prev.APIKeyEnc
+			maskedKey = prev.MaskedAPIKey
 		}
 		if key := strings.TrimSpace(item.APIKey); key != "" {
 			if len(key) > 2048 || !utf8.ValidString(key) {
@@ -453,6 +457,7 @@ func (s *Store) saveStoredAISettings(ctx context.Context, in AISettingsInput) (s
 			if err != nil {
 				return storedAISettings{}, err
 			}
+			maskedKey = maskAPIKeyValue(key)
 		}
 
 		models = append(models, storedAIModel{
@@ -463,6 +468,7 @@ func (s *Store) saveStoredAISettings(ctx context.Context, in AISettingsInput) (s
 			APIURL:           apiURL,
 			SupportsThinking: item.SupportsThinking,
 			APIKeyEnc:        encKey,
+			MaskedAPIKey:     maskedKey,
 		})
 	}
 
@@ -611,6 +617,7 @@ func buildAISettingsView(cfg storedAISettings) AISettingsView {
 			APIURL:           m.APIURL,
 			SupportsThinking: m.SupportsThinking,
 			HasAPIKey:        m.APIKeyEnc != "",
+			MaskedAPIKey:     m.MaskedAPIKey,
 		})
 	}
 	return AISettingsView{

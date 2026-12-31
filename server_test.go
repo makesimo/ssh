@@ -280,6 +280,23 @@ func backendSession(ch ssh.Channel, requests <-chan *ssh.Request, remoteDir stri
 				}
 				finish(0)
 				return
+			case batchUnixShCommand, batchUnixPythonCommand, batchWinPowerShellCommand, batchWinPythonCommand:
+				rawIn, _ := io.ReadAll(ch)
+				script := strings.TrimSpace(string(rawIn))
+				if strings.Contains(script, "__BATCH_SLEEP__") {
+					io.WriteString(ch, "sleeping...\n")
+					time.Sleep(15 * time.Second)
+					finish(0)
+					return
+				}
+				if strings.Contains(script, "__BATCH_FAIL__") {
+					io.WriteString(ch, "simulated batch failure\n")
+					finish(2)
+					return
+				}
+				fmt.Fprintf(ch, "batch-exec-ok: %s\n", script)
+				finish(0)
+				return
 			case "wait":
 				// 等待客户端关闭，验证撤销能切断正在运行的会话。
 			default:

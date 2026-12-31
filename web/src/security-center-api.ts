@@ -78,6 +78,44 @@ export interface SecurityPolicyInput {
   ai_model_id?: string
 }
 
+export interface SecurityAuditCheck {
+  key: string
+  status: 'passed' | 'finding' | 'warning' | 'skipped'
+  finding_count?: number
+  detail_code?: string
+  args?: string[]
+  detail?: string
+}
+
+export interface SecurityAssetAudit {
+  asset_type: 'gateway' | 'target' | 'tunnel'
+  asset_id: string
+  asset_name: string
+  status: 'verified' | 'partial' | 'failed'
+  os_distro?: string
+  kernel?: string
+  pkg_manager?: string
+  osv_ecosystem?: string
+  login_user?: string
+  collected_packages?: number
+  analyzed_packages?: number
+  finding_count: number
+  warning_count: number
+  error?: string
+  checks: SecurityAuditCheck[]
+}
+
+export interface SecurityRunReport {
+  package_scope?: string
+  min_severity?: string
+  kev_only?: boolean
+  kev_catalog_len: number
+  osv_enabled: boolean
+  custom_rules: number
+  warning_count: number
+  assets: SecurityAssetAudit[]
+}
+
 export interface SecurityRun {
   id: string
   policy_id?: string
@@ -86,12 +124,15 @@ export interface SecurityRun {
   status: 'running' | 'completed' | 'partial' | 'failed'
   asset_count: number
   finding_count: number
+  warning_count?: number
   critical_count: number
   high_count: number
   medium_count: number
   low_count: number
   kev_count: number
   summary?: string
+  has_report?: boolean
+  report?: SecurityRunReport
   started_at: string
   finished_at?: string
 }
@@ -167,6 +208,7 @@ export interface SecurityInspectProgress {
   completed_assets: number
   failed_assets: number
   findings_so_far: number
+  warning_count?: number
   started_at?: string
   finished_at?: string
   logs?: string[]
@@ -363,6 +405,10 @@ export function runAdhocSecurityInspection(body: Record<string, unknown> = {}) {
 
 export function listSecurityRuns() {
   return api<{ items: SecurityRun[] }>('/security-center/runs')
+}
+
+export function getSecurityRun(id: string) {
+  return api<{ run: SecurityRun }>(`/security-center/runs/${encodeURIComponent(id)}`)
 }
 
 export function listSecurityFindings(params: {

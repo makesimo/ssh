@@ -750,7 +750,7 @@ func TestUninstallLegacyWindowsTunnelAgentSSHFallback(t *testing.T) {
 		Token:     created.Token,
 		EnableSSH: true,
 		SSHShell:  fakeShell,
-	}, signer)
+	}, signer, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

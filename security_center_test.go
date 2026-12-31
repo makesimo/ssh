@@ -1428,3 +1428,100 @@ func TestSecurityCenterRemediationPlanAndConsolidatedFix(t *testing.T) {
 		t.Fatalf("expected 0 findings after clear, got %d", len(afterClear))
 	}
 }
+
+func TestSecurityCenterAuditReportAndBlindSpots(t *testing.T) {
+	f := newWebFixture(t)
+	f.login(t)
+
+	// Mock OSV returning 503 so we verify OSV failure is surfaced honestly as a blind-spot warning rather than silently returning "clean 0".
+	osvFailSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream OSV unavailable", http.StatusServiceUnavailable)
+	}))
+	defer osvFailSrv.Close()
+
+	// Point built-in OSV to failing mock; leave CISA KEV unsynced (0 items) to also test kev_catalog_empty warning.
+	f.request(t, "PUT", "/api/security-center/sources/osv", map[string]any{
+		"name":    "OSV",
+		"kind":    "osv",
+		"url":     osvFailSrv.URL,
+		"enabled": true,
+	}, nil)
+	f.request(t, "PUT", "/api/security-center/sources/cisa-kev", map[string]any{
+		"name":    "CISA KEV",
+		"kind":    "cisa_kev",
+		"url":     osvFailSrv.URL,
+		"enabled": true,
+	}, nil)
+
+	targets, err := f.store.List(context.Background())
+	if err != nil || len(targets) == 0 {
+		t.Fatalf("list fixture targets: %v", err)
+	}
+	target := targets[0]
+
+	// Run inspection covering gateway + fixture SSH target (non-root fixture user cannot read /etc/shadow + OSV fails + KEV empty)
+	inspectRes := f.request(t, "POST", "/api/security-center/inspect", map[string]any{
+		"include_gateway": true,
+		"target_mode":     "ids",
+		"target_ids":      []string{target.ID},
+		"tunnel_mode":     "none",
+	}, nil)
+	if inspectRes.StatusCode != 200 {
+		b, _ := io.ReadAll(inspectRes.Body)
+		t.Fatalf("inspect failed %d: %s", inspectRes.StatusCode, b)
+	}
+	var inspectOut struct {
+		Run SecurityRun `json:"run"`
+	}
+	if err := json.NewDecoder(inspectRes.Body).Decode(&inspectOut); err != nil {
+		t.Fatalf("decode inspect output: %v", err)
+	}
+	if !inspectOut.Run.HasReport || inspectOut.Run.WarningCount < 2 {
+		t.Fatalf("expected report with >=2 blind-spot warnings (OSV failure + shadow/KEV), got hasReport=%v warnings=%d", inspectOut.Run.HasReport, inspectOut.Run.WarningCount)
+	}
+
+	// Fetch persisted audit report via GET /api/security-center/runs/{id}
+	runRes := f.request(t, "GET", "/api/security-center/runs/"+inspectOut.Run.ID, nil, nil)
+	if runRes.StatusCode != 200 {
+		b, _ := io.ReadAll(runRes.Body)
+		t.Fatalf("GET run report failed %d: %s", runRes.StatusCode, b)
+	}
+	var runOut struct {
+		Run SecurityRun `json:"run"`
+	}
+	if err := json.NewDecoder(runRes.Body).Decode(&runOut); err != nil {
+		t.Fatalf("decode run report: %v", err)
+	}
+	if runOut.Run.Report == nil || len(runOut.Run.Report.Assets) != 2 {
+		t.Fatalf("expected 2 audited assets (gateway + target), got %+v", runOut.Run.Report)
+	}
+
+	var gwAudit, hostAudit *SecurityAssetAudit
+	for i := range runOut.Run.Report.Assets {
+		a := &runOut.Run.Report.Assets[i]
+		if a.AssetType == "gateway" {
+			gwAudit = a
+		} else if a.AssetID == target.ID {
+			hostAudit = a
+		}
+	}
+	if gwAudit == nil || len(gwAudit.Checks) != 4 {
+		t.Fatalf("expected 4 explicit gateway baseline checks in audit report, got %+v", gwAudit)
+	}
+	if hostAudit == nil || hostAudit.Status != "partial" || hostAudit.CollectedPackages == 0 {
+		t.Fatalf("expected host audit partial with collected packages > 0, got %+v", hostAudit)
+	}
+	checkCodes := map[string]string{}
+	for _, ch := range hostAudit.Checks {
+		checkCodes[ch.Key] = ch.DetailCode
+	}
+	if checkCodes["osv_packages"] != "osv_query_failed" {
+		t.Fatalf("expected osv_query_failed warning when OSV returns 503, got %q (checks=%+v)", checkCodes["osv_packages"], hostAudit.Checks)
+	}
+	if checkCodes["account_baseline"] != "shadow_unreadable" {
+		t.Fatalf("expected shadow_unreadable warning for non-root account, got %q", checkCodes["account_baseline"])
+	}
+	if checkCodes["cisa_kev"] != "kev_catalog_empty" {
+		t.Fatalf("expected kev_catalog_empty warning when KEV feed has 0 items, got %q", checkCodes["cisa_kev"])
+	}
+}

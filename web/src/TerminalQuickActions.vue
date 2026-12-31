@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { msg, t, display } from './i18n'
+import { msg, t, display, locale } from './i18n'
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { api, type TargetOption } from './api'
 import Pagination from './Pagination.vue'
@@ -57,7 +57,70 @@ const filterTargets = computed(() => targets.value.map(target => target.id))
 const targetsError = ref(''), loadingTargets = ref(false)
 const dialog = ref<HTMLDialogElement>()
 const editing = ref(''), name = ref(''), command = ref(''), kind = ref<'command' | 'ai_prompt'>('command'), category = ref(''), autoEnter = ref(false), error = ref(''), busy = ref(false)
-function scopeName(id: string) { if (id === '*') return msg('text.7569582505bd'); return `${targets.value.find(t => t.id === id)?.name || (id === props.targetId ? props.targetName : id)}（${id}）` }
+const builtinEnPromptMap: Record<string, { name: string; category: string; command: string }> = {
+  更新看板: {
+    name: 'Update dashboard',
+    category: 'Dashboard',
+    command: 'Read the current machine dashboard and update it in place using Tabs grouped by category and count with the latest read-only host status (system/resources, services/ports, storage, containers, key paths & security, alerts). Keep the reply brief.',
+  },
+  安全体检: {
+    name: 'Security audit',
+    category: 'Security',
+    command: 'Run a read-only security audit on this machine: inspect SSH login policies, ~/.ssh and authorized_keys permissions, non-loopback listening ports, pending security updates, and suspicious processes, then prioritize findings.',
+  },
+  漏洞研判: {
+    name: 'Vulnerability triage',
+    category: 'Security',
+    command: 'Inspect the OS distro, installed key packages, and running services on this machine, evaluate real exposure to high-risk CVEs (accounting for distro backports), and prioritize remediation.',
+  },
+  'SSH 安全': {
+    name: 'SSH security',
+    category: 'Security',
+    command: 'Inspect effective sshd configuration, ~/.ssh and authorized_keys ownership/permissions, and recent auth failure logs (read-only), then recommend minimal-change hardening.',
+  },
+  性能排障: {
+    name: 'Performance triage',
+    category: 'Diagnostics',
+    command: 'Inspect CPU, memory, load average, and disk I/O to find top resource-consuming processes and services, analyze root causes, and suggest next steps.',
+  },
+  日志分析: {
+    name: 'Log analysis',
+    category: 'Diagnostics',
+    command: 'Review recent system error logs and failed systemd services, summarize key errors, and locate root causes.',
+  },
+  磁盘检查: {
+    name: 'Disk check',
+    category: 'Ops',
+    command: 'Check disk space and inode usage across mount points, locate the largest directories or log files, and suggest safe cleanup actions without deleting files.',
+  },
+}
+
+function localizedShortcutName(item: Shortcut): string {
+  if (locale.value === 'en' && item.kind === 'ai_prompt' && builtinEnPromptMap[item.name]) {
+    return builtinEnPromptMap[item.name].name
+  }
+  return item.name
+}
+
+function localizedShortcutCategory(item: Shortcut): string {
+  if (locale.value === 'en' && item.kind === 'ai_prompt' && builtinEnPromptMap[item.name]) {
+    return builtinEnPromptMap[item.name].category
+  }
+  return item.category || ''
+}
+
+function localizedShortcutCommand(item: Shortcut): string {
+  if (locale.value === 'en' && item.kind === 'ai_prompt' && builtinEnPromptMap[item.name]) {
+    return builtinEnPromptMap[item.name].command
+  }
+  return item.command
+}
+
+function formatParens(label: string, id: string): string {
+  return locale.value === 'en' ? `${label} (${id})` : `${label}（${id}）`
+}
+
+function scopeName(id: string) { if (id === '*') return msg('text.7569582505bd'); return formatParens(targets.value.find(t => t.id === id)?.name || (id === props.targetId ? props.targetName : id), id) }
 async function edit(item?: Shortcut) {
   if (!props.canManage) return
   formOpen.value = true; editing.value = item?.id || ''; name.value = item?.name || ''; command.value = item?.command || ''; kind.value = item?.kind === 'ai_prompt' ? 'ai_prompt' : 'command'; category.value = item?.category || ''; autoEnter.value = item?.kind === 'ai_prompt' ? false : !!item?.auto_enter; selectedTarget.value = item?.targetId ?? props.targetId; selectedTags.value = [...(item?.tags || [])]; tagSearch.value = ''; formError.value = ''; scopeType.value = (item?.targetId === '*' || (!item && !props.targetId)) ? 'global' : item?.targetId === '' ? 'tags' : 'machine'
@@ -192,26 +255,26 @@ defineExpose({ manage })
               :key="item.id"
               :class="{ 'is-editing': formOpen && editing === item.id }"
             >
-              <td :title="display(item.name)">
-                <span>{{ display(item.name) }}</span>
+              <td :title="display(localizedShortcutName(item))">
+                <span>{{ display(localizedShortcutName(item)) }}</span>
                 <span v-if="item.kind === 'ai_prompt'" class="shortcut-badge is-ai">{{ t('shortcut.kindAI') }}</span>
                 <span v-else-if="item.auto_enter" class="shortcut-badge is-enter">↵ {{ t('shortcut.autoEnterBadge') }}</span>
-                <span v-if="item.category" class="shortcut-badge">{{ display(item.category) }}</span>
+                <span v-if="localizedShortcutCategory(item)" class="shortcut-badge">{{ display(localizedShortcutCategory(item)) }}</span>
               </td>
-              <td :title="display(item.command)">
-                <code>{{ display(item.command) }}</code>
+              <td :title="display(localizedShortcutCommand(item))">
+                <code>{{ display(localizedShortcutCommand(item)) }}</code>
               </td>
               <td :title="display(itemScope(item))">
                 {{ display(itemScope(item)) }}
               </td>
               <td class="shortcut-row-actions">
                 <button
-                  :aria-label="display(t('text.2d308436ce5f', [item.name]))"
+                  :aria-label="display(t('text.2d308436ce5f', [localizedShortcutName(item)]))"
                   :disabled="busy" @click="edit(item)"
                 >
                   {{ t('text.051836569928') }}</button
                 ><button
-                  :aria-label="display(t('text.d2fa0bfde601', [item.name]))"
+                  :aria-label="display(t('text.d2fa0bfde601', [localizedShortcutName(item)]))"
                   :disabled="busy" @click="remove(item)"
                 >
                   {{ t('text.2f9daa828907') }}
@@ -271,7 +334,7 @@ defineExpose({ manage })
               <label><input v-model="scopeType" type="radio" value="global" name="shortcut-scope" />{{ t('text.63d6b47116de') }}</label>
             </div>
             <select v-if="scopeType === 'machine'" v-model="selectedTarget" :aria-label="t('text.ffe8d9cf30a7')" required :disabled="loadingTargets">
-              <option v-for="target in targets" :key="target.id" :value="display(target.id)">{{ display(target.name) }}（{{ display(target.id) }}）{{ display(target.id === targetId ? t('text.bbfaded05415') : '') }}</option>
+              <option v-for="target in targets" :key="target.id" :value="display(target.id)">{{ display(formatParens(target.name, target.id)) }}{{ display(target.id === targetId ? t('text.bbfaded05415') : '') }}</option>
               <option v-if="selectedTarget && !targets.some(target => target.id === selectedTarget)" :value="display(selectedTarget)">{{ t('text.eb5bb50951fe') }}{{ display(selectedTarget) }}）</option>
             </select>
             <div v-else-if="scopeType === 'tags'" class="shortcut-tag-field">

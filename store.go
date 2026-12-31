@@ -118,6 +118,8 @@ type Store struct {
 	mappings                *MappingManager
 	securityMu              sync.Mutex
 	security                *SecurityCenterManager
+	batchExecMu             sync.Mutex
+	batchExec               *BatchExecManager
 	tunnelMu                sync.Mutex
 	tunnels                 *tunnelHub
 	tunnelHeartbeatInterval time.Duration
@@ -265,6 +267,10 @@ CREATE TABLE IF NOT EXISTS events (
 		db.Close()
 		return nil, err
 	}
+	if err := s.migrateBatchExec(); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if aead != nil {
 		if err := s.migrateRelayPasswords(aead); err != nil {
 			db.Close()
@@ -291,6 +297,12 @@ func (s *Store) Close() error {
 	s.securityMu.Unlock()
 	if sc != nil {
 		sc.Close()
+	}
+	s.batchExecMu.Lock()
+	be := s.batchExec
+	s.batchExecMu.Unlock()
+	if be != nil {
+		be.Close()
 	}
 	s.tunnelMu.Lock()
 	th := s.tunnels

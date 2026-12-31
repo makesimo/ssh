@@ -20,6 +20,7 @@ import {
   getSecurityNotifications,
   getSecurityOverview,
   getSecurityProgress,
+  getSecurityRun,
   listSecurityFindings,
   listSecurityIntel,
   listSecurityPolicies,
@@ -35,7 +36,9 @@ import {
   syncSecuritySource,
   testSecurityNotification,
   updateSecurityFindingStatus,
+  type SecurityAssetAudit,
   type SecurityAssetSummary,
+  type SecurityAuditCheck,
   type SecurityConsolidatedResult,
   type SecurityCustomRule,
   type SecurityFinding,
@@ -69,9 +72,6 @@ const subTab = ref<'findings' | 'sources' | 'policies' | 'notifications'>(
     ? initialSecTab
     : 'findings',
 )
-watch(subTab, value => {
-  writeQueryParams({ sec_tab: value === 'findings' ? '' : value })
-})
 const loading = ref(false)
 const loaded = ref(false)
 const busy = ref('')
@@ -101,8 +101,189 @@ const overview = ref<SecurityOverview>({
 
 const liveProgress = ref<SecurityInspectProgress | null>(null)
 const showProgressLogs = ref(false)
-const showAssetSummary = ref(false)
+const showMoreFilters = ref(false)
 let progressTimer: ReturnType<typeof setInterval> | undefined
+
+// Inspection Audit Report Dialog
+const reportDialog = ref<HTMLDialogElement>()
+const activeReportRun = ref<SecurityRun | null>(null)
+const reportLoading = ref(false)
+const reportError = ref('')
+
+const latestReportRunID = computed(() => {
+  if (liveProgress.value && !liveProgress.value.running && liveProgress.value.run_id) {
+    return liveProgress.value.run_id
+  }
+  if (overview.value.last_run?.has_report && overview.value.last_run.id) {
+    return overview.value.last_run.id
+  }
+  return ''
+})
+
+const latestWarningCount = computed(() => {
+  if (liveProgress.value && !liveProgress.value.running && liveProgress.value.run_id) {
+    return liveProgress.value.warning_count ?? overview.value.last_run?.warning_count ?? 0
+  }
+  return overview.value.last_run?.warning_count ?? 0
+})
+
+async function openRunReportDialog(runID: string) {
+  if (!runID) return
+  reportError.value = ''
+  reportLoading.value = true
+  activeReportRun.value = null
+  await nextTick()
+  if (reportDialog.value && !reportDialog.value.open) {
+    reportDialog.value.showModal()
+  }
+  try {
+    const res = await getSecurityRun(runID)
+    activeReportRun.value = res.run
+  } catch (error) {
+    reportError.value = errorText(error)
+  } finally {
+    reportLoading.value = false
+  }
+}
+
+function auditCheckName(key: string): string {
+  switch (key) {
+    case 'gw_master_pwd':
+      return t('securityCenter.auditCheckGwMasterPwd')
+    case 'gw_public_origin':
+      return t('securityCenter.auditCheckGwOrigin')
+    case 'gw_open_sources':
+      return t('securityCenter.auditCheckGwSources')
+    case 'gw_legacy_ssh':
+      return t('securityCenter.auditCheckGwLegacy')
+    case 'ssh_baseline':
+      return t('securityCenter.auditCheckSshBaseline')
+    case 'account_baseline':
+      return t('securityCenter.auditCheckAccountBaseline')
+    case 'win_baseline':
+      return t('securityCenter.auditCheckWinBaseline')
+    case 'host_baseline':
+      return t('securityCenter.checkCatHostBaseShort')
+    case 'osv_packages':
+      return t('securityCenter.checkCatOSVShort')
+    case 'distro_upgrades':
+      return t('securityCenter.checkCatUpgradesShort')
+    case 'cisa_kev':
+      return 'CISA KEV'
+    case 'custom_rules':
+      return t('securityCenter.checkCatCustomShort')
+    default:
+      return key
+  }
+}
+
+function auditCheckStatusLabel(check: SecurityAuditCheck): string {
+  switch (check.status) {
+    case 'passed':
+      return t('securityCenter.auditStatusPassed')
+    case 'finding':
+      return t('securityCenter.auditStatusFinding', [String(check.finding_count || 1)])
+    case 'warning':
+      return t('securityCenter.auditStatusWarning')
+    default:
+      return t('securityCenter.auditStatusSkipped')
+  }
+}
+
+function auditCheckDetailText(check: SecurityAuditCheck): string {
+  const args = check.args || []
+  switch (check.detail_code) {
+    case 'gw_master_pwd_on':
+      return t('securityCenter.auditDetailGwMasterPwdOn')
+    case 'gw_master_pwd_off':
+      return t('securityCenter.auditDetailGwMasterPwdOff')
+    case 'gw_origin_ok':
+      return t('securityCenter.auditDetailGwOriginOk', args)
+    case 'gw_origin_http':
+      return t('securityCenter.auditDetailGwOriginHttp', args)
+    case 'gw_sources_ok':
+      return t('securityCenter.auditDetailGwSourcesOk', args)
+    case 'gw_sources_open':
+      return t('securityCenter.auditDetailGwSourcesOpen', args)
+    case 'gw_legacy_ok':
+      return t('securityCenter.auditDetailGwLegacyOk', args)
+    case 'gw_legacy_found':
+      return t('securityCenter.auditDetailGwLegacyFound', args)
+    case 'win_baseline_passed':
+      return t('securityCenter.auditDetailWinBaselinePassed')
+    case 'win_baseline_findings':
+      return t('securityCenter.auditDetailWinBaselineFindings', args)
+    case 'sshd_passed':
+      return t('securityCenter.auditDetailSshdPassed')
+    case 'sshd_findings':
+      return t('securityCenter.auditDetailSshdFindings', args)
+    case 'sshd_unreadable':
+      return t('securityCenter.auditDetailSshdUnreadable', args)
+    case 'accounts_passed':
+      return t('securityCenter.auditDetailAccountsPassed')
+    case 'accounts_findings':
+      return t('securityCenter.auditDetailAccountsFindings', args)
+    case 'shadow_unreadable':
+      return t('securityCenter.auditDetailShadowUnreadable', args)
+    case 'osv_windows_na':
+      return t('securityCenter.auditDetailOsvWindowsNa')
+    case 'osv_disabled':
+      return t('securityCenter.auditDetailOsvDisabled')
+    case 'osv_no_packages':
+      return t('securityCenter.auditDetailOsvNoPackages')
+    case 'osv_unsupported_distro':
+      return t('securityCenter.auditDetailOsvUnsupportedDistro', args)
+    case 'osv_no_matched_pkgs':
+      return t('securityCenter.auditDetailOsvNoMatchedPkgs', args)
+    case 'osv_query_failed':
+      return t('securityCenter.auditDetailOsvQueryFailed', args)
+    case 'osv_findings':
+      return t('securityCenter.auditDetailOsvFindings', args)
+    case 'osv_passed':
+      return t('securityCenter.auditDetailOsvPassed', args)
+    case 'upgrades_no_pkg_mgr':
+      return t('securityCenter.auditDetailUpgradesNoPkgMgr')
+    case 'upgrades_findings':
+      return t('securityCenter.auditDetailUpgradesFindings', args)
+    case 'upgrades_passed':
+      return t('securityCenter.auditDetailUpgradesPassed', args)
+    case 'custom_no_rules':
+      return t('securityCenter.auditDetailCustomNoRules')
+    case 'custom_findings':
+      return t('securityCenter.auditDetailCustomFindings', args)
+    case 'custom_passed':
+      return t('securityCenter.auditDetailCustomPassed', args)
+    case 'kev_catalog_empty':
+      return t('securityCenter.auditDetailKevCatalogEmpty')
+    case 'kev_findings':
+      return t('securityCenter.auditDetailKevFindings', args)
+    case 'kev_passed':
+      return t('securityCenter.auditDetailKevPassed', args)
+    case 'check_disabled':
+      return t('securityCenter.auditDetailDisabled')
+    default:
+      return display(check.detail || '—')
+  }
+}
+
+function assetAuditStatusLabel(asset: SecurityAssetAudit): string {
+  if (asset.status === 'failed') return t('securityCenter.auditAssetFailed')
+  if (asset.status === 'partial') return t('securityCenter.auditAssetPartial')
+  return t('securityCenter.auditAssetVerified')
+}
+
+function displayAuditAssetName(asset: SecurityAssetAudit): string {
+  if (asset.asset_type === 'gateway' && asset.asset_name === 'SSH Gateway 网关自身') {
+    return t('securityCenter.gatewaySelfAsset')
+  }
+  return display(asset.asset_name)
+}
+
+function packageScopeShortLabel(scope?: string): string {
+  if (scope === 'all') return t('securityCenter.pkgScopeAllShort')
+  if (scope === 'custom') return t('securityCenter.pkgScopeCustom')
+  return t('securityCenter.pkgScopePriorityShort')
+}
 
 function stopProgressPolling() {
   if (progressTimer !== undefined) {
@@ -168,6 +349,7 @@ const scopeBusy = ref(false)
 const scopeError = ref('')
 const scopeHint = ref('')
 const scopePackageNamesText = ref('')
+const showScopeAdvanced = ref(false)
 const scopeForm = reactive<SecurityInspectionScope>({
   configured: false,
   include_gateway: true,
@@ -190,6 +372,59 @@ const scopeForm = reactive<SecurityInspectionScope>({
     package_names: [],
   },
 })
+
+type ScopePresetKey = 'standard' | 'high_kev' | 'deep' | 'custom'
+
+function detectScopePreset(cs?: SecurityInspectionScope['check_scope']): ScopePresetKey {
+  if (!cs) return 'standard'
+  const allChecksOn =
+    cs.osv_packages &&
+    cs.cisa_kev &&
+    cs.distro_upgrades &&
+    cs.host_baseline &&
+    cs.gateway_baseline &&
+    cs.custom_rules
+  if (!allChecksOn || cs.kev_only) return 'custom'
+  if (cs.min_severity === 'low' && cs.package_scope === 'priority') return 'standard'
+  if (cs.min_severity === 'high' && cs.package_scope === 'priority') return 'high_kev'
+  if (cs.min_severity === 'low' && cs.package_scope === 'all') return 'deep'
+  return 'custom'
+}
+
+const currentScopePreset = computed<ScopePresetKey>(() => detectScopePreset(scopeForm.check_scope))
+
+function applyScopePreset(preset: 'standard' | 'high_kev' | 'deep') {
+  scopeForm.check_scope.osv_packages = true
+  scopeForm.check_scope.cisa_kev = true
+  scopeForm.check_scope.distro_upgrades = true
+  scopeForm.check_scope.host_baseline = true
+  scopeForm.check_scope.gateway_baseline = true
+  scopeForm.check_scope.custom_rules = true
+  scopeForm.check_scope.kev_only = false
+  if (preset === 'standard') {
+    scopeForm.check_scope.min_severity = 'low'
+    scopeForm.check_scope.package_scope = 'priority'
+  } else if (preset === 'high_kev') {
+    scopeForm.check_scope.min_severity = 'high'
+    scopeForm.check_scope.package_scope = 'priority'
+  } else {
+    scopeForm.check_scope.min_severity = 'low'
+    scopeForm.check_scope.package_scope = 'all'
+  }
+}
+
+function scopePresetLabel(preset: ScopePresetKey): string {
+  switch (preset) {
+    case 'standard':
+      return t('securityCenter.presetStandardTitle')
+    case 'high_kev':
+      return t('securityCenter.presetHighKevTitle')
+    case 'deep':
+      return t('securityCenter.presetDeepTitle')
+    default:
+      return t('securityCenter.presetCustomTitle')
+  }
+}
 
 function syncScopeFormFromOverview(sc?: SecurityInspectionScope) {
   if (!sc) return
@@ -220,6 +455,7 @@ function syncScopeFormFromOverview(sc?: SecurityInspectionScope) {
 async function openScopeDialog(promptText = '') {
   scopeError.value = ''
   scopeHint.value = promptText
+  showScopeAdvanced.value = false
   syncScopeFormFromOverview(overview.value.scope)
   await nextTick()
   if (scopeDialog.value && !scopeDialog.value.open) {
@@ -279,13 +515,21 @@ const activeTargetScopeSummary = computed(() => {
   if (sc.tunnel_mode === 'all') parts.push(t('securityCenter.scopeAllTunnels'))
   else if (sc.tunnel_mode === 'ids') parts.push(t('securityCenter.scopeSelectedTunnels', [String(sc.tunnel_ids.length)]))
   const conc = sc.concurrency && sc.concurrency > 0 ? sc.concurrency : 4
-  parts.push(t('securityCenter.scopeConcurrencyBadge', [String(conc)]))
-  return parts.join(' · ') || '—'
+  if (conc !== 4) {
+    parts.push(t('securityCenter.scopeConcurrencyBadge', [String(conc)]))
+  }
+  return parts.join(locale.value === 'zh-CN' ? '、' : ', ') || '—'
 })
 
-const activeCheckScopeSummary = computed(() => {
+const activeCheckPresetSummary = computed(() => {
   const cs = overview.value.scope?.check_scope
-  if (!cs) return '—'
+  if (!cs) return ''
+  return scopePresetLabel(detectScopePreset(cs))
+})
+
+const activeCheckScopeTooltip = computed(() => {
+  const cs = overview.value.scope?.check_scope
+  if (!cs) return ''
   const cats: string[] = []
   if (cs.osv_packages) cats.push(t('securityCenter.checkCatOSVShort'))
   if (cs.cisa_kev) cats.push('CISA KEV')
@@ -293,13 +537,12 @@ const activeCheckScopeSummary = computed(() => {
   if (cs.host_baseline) cats.push(t('securityCenter.checkCatHostBaseShort'))
   if (cs.gateway_baseline) cats.push(t('securityCenter.checkCatGWBaseShort'))
   if (cs.custom_rules) cats.push(t('securityCenter.checkCatCustomShort'))
-  const extra: string[] = []
-  extra.push(t('securityCenter.minSevSummary', [severityLabel(cs.min_severity)]))
+  const extra: string[] = [t('securityCenter.minSevSummary', [severityLabel(cs.min_severity)])]
   if (cs.kev_only) extra.push(t('securityCenter.filterKEVOnly'))
   if (cs.package_scope === 'all') extra.push(t('securityCenter.pkgScopeAllShort'))
   else if (cs.package_scope === 'custom') extra.push(t('securityCenter.pkgScopeCustomShort', [String(cs.package_names?.length || 0)]))
   else extra.push(t('securityCenter.pkgScopePriorityShort'))
-  return `${cats.join(' · ')} (${extra.join(' · ')})`
+  return `${cats.join(', ')} (${extra.join(', ')})`
 })
 
 // Vulnerability Intel Catalog browser state
@@ -669,13 +912,37 @@ function displayNotifyTitle(rec: SecurityNotificationRecord): string {
   return display(rec.title)
 }
 
-// Findings filters
-const filterStatus = ref<'open' | 'failed' | 'fixed' | 'ignored' | 'all'>('all')
-const filterSeverity = ref<'all' | 'critical' | 'high' | 'medium' | 'low'>('all')
-const filterCategory = ref<'all' | 'package_vuln' | 'baseline' | 'custom_rule'>('all')
-const filterAssetType = ref<'all' | 'target' | 'tunnel' | 'gateway'>('all')
-const filterAssetID = ref('')
-const filterKEVOnly = ref(false)
+// Findings filters (synced with URL query params)
+const initialSecStatus = readQueryParam('sec_status')
+const initialSecSev = readQueryParam('sec_sev')
+const initialSecCat = readQueryParam('sec_cat')
+const initialSecAssetType = readQueryParam('sec_asset_type')
+const initialSecAssetID = readQueryParam('sec_asset')
+const initialSecKEV = readQueryParam('sec_kev') === '1'
+const initialSecView = readQueryParam('sec_view')
+
+const filterStatus = ref<'open' | 'failed' | 'fixed' | 'ignored' | 'all'>(
+  initialSecStatus === 'open' || initialSecStatus === 'failed' || initialSecStatus === 'fixed' || initialSecStatus === 'ignored'
+    ? initialSecStatus
+    : 'all',
+)
+const filterSeverity = ref<'all' | 'critical' | 'high' | 'medium' | 'low'>(
+  initialSecSev === 'critical' || initialSecSev === 'high' || initialSecSev === 'medium' || initialSecSev === 'low'
+    ? initialSecSev
+    : 'all',
+)
+const filterCategory = ref<'all' | 'package_vuln' | 'baseline' | 'custom_rule'>(
+  initialSecCat === 'package_vuln' || initialSecCat === 'baseline' || initialSecCat === 'custom_rule'
+    ? initialSecCat
+    : 'all',
+)
+const filterAssetType = ref<'all' | 'target' | 'tunnel' | 'gateway'>(
+  initialSecAssetType === 'target' || initialSecAssetType === 'tunnel' || initialSecAssetType === 'gateway'
+    ? initialSecAssetType
+    : 'all',
+)
+const filterAssetID = ref(initialSecAssetID)
+const filterKEVOnly = ref(initialSecKEV)
 const filterQuery = ref('')
 
 const assetSummaries = computed(() => overview.value.asset_summaries || [])
@@ -694,11 +961,130 @@ function displayAssetSummaryName(a: SecurityAssetSummary): string {
   return display(a.asset_name)
 }
 
+const selectedAssetFilterValue = computed({
+  get(): string {
+    if (filterAssetID.value) {
+      return `asset:${filterAssetType.value === 'all' ? 'target' : filterAssetType.value}:${filterAssetID.value}`
+    }
+    if (filterAssetType.value !== 'all') {
+      return `type:${filterAssetType.value}`
+    }
+    return 'all'
+  },
+  set(val: string) {
+    if (!val || val === 'all') {
+      filterAssetID.value = ''
+      filterAssetType.value = 'all'
+      return
+    }
+    if (val.startsWith('type:')) {
+      const kind = val.slice(5) as 'target' | 'tunnel' | 'gateway'
+      filterAssetID.value = ''
+      filterAssetType.value = kind
+      return
+    }
+    if (val.startsWith('asset:')) {
+      const rest = val.slice(6)
+      const sep = rest.indexOf(':')
+      if (sep > 0) {
+        const kind = rest.slice(0, sep) as 'target' | 'tunnel' | 'gateway'
+        const id = rest.slice(sep + 1)
+        filterAssetType.value = kind
+        filterAssetID.value = id
+      }
+    }
+  },
+})
+
+const advancedFilterCount = computed(() => {
+  let count = 0
+  if (filterStatus.value !== 'all') count++
+  if (filterSeverity.value !== 'all') count++
+  if (filterCategory.value !== 'all') count++
+  if (filterKEVOnly.value) count++
+  return count
+})
+
+const activeFilterChips = computed(() => {
+  const chips: Array<{ key: string; label: string; clear: () => void }> = []
+  if (filterStatus.value !== 'all') {
+    chips.push({
+      key: 'status',
+      label: statusLabel(filterStatus.value),
+      clear: () => {
+        filterStatus.value = 'all'
+      },
+    })
+  }
+  if (filterSeverity.value !== 'all') {
+    chips.push({
+      key: 'severity',
+      label: severityLabel(filterSeverity.value),
+      clear: () => {
+        filterSeverity.value = 'all'
+      },
+    })
+  }
+  if (filterKEVOnly.value) {
+    chips.push({
+      key: 'kev',
+      label: t('securityCenter.filterKEVOnly'),
+      clear: () => {
+        filterKEVOnly.value = false
+      },
+    })
+  }
+  if (filterCategory.value !== 'all') {
+    chips.push({
+      key: 'category',
+      label: findingCategoryLabel(filterCategory.value),
+      clear: () => {
+        filterCategory.value = 'all'
+      },
+    })
+  }
+  if (filterAssetID.value) {
+    chips.push({
+      key: 'asset',
+      label: activeFilteredAssetName.value,
+      clear: () => {
+        filterAssetID.value = ''
+        filterAssetType.value = 'all'
+      },
+    })
+  } else if (filterAssetType.value !== 'all') {
+    chips.push({
+      key: 'asset_type',
+      label: assetTypeLabel(filterAssetType.value),
+      clear: () => {
+        filterAssetType.value = 'all'
+      },
+    })
+  }
+  if (filterQuery.value.trim()) {
+    chips.push({
+      key: 'query',
+      label: `"${filterQuery.value.trim()}"`,
+      clear: () => {
+        filterQuery.value = ''
+      },
+    })
+  }
+  return chips
+})
+
+function resetAllFilters() {
+  filterStatus.value = 'all'
+  filterSeverity.value = 'all'
+  filterCategory.value = 'all'
+  filterAssetType.value = 'all'
+  filterAssetID.value = ''
+  filterKEVOnly.value = false
+  filterQuery.value = ''
+}
+
 function applyStatFilter(kind: 'open' | 'critical' | 'high' | 'kev' | 'fixed') {
   subTab.value = 'findings'
-  filterAssetID.value = ''
-  filterAssetType.value = 'all'
-  filterCategory.value = 'all'
   if (kind === 'open') {
     const already = filterStatus.value === 'open' && filterSeverity.value === 'all' && !filterKEVOnly.value
     filterStatus.value = already ? 'all' : 'open'
@@ -720,37 +1106,6 @@ function applyStatFilter(kind: 'open' | 'critical' | 'high' | 'kev' | 'fixed') {
     filterSeverity.value = 'all'
     filterKEVOnly.value = false
   }
-}
-
-function selectAssetFilter(
-  a: SecurityAssetSummary,
-  category: 'all' | 'package_vuln' | 'baseline' | 'custom_rule' = 'all',
-  severity: 'all' | 'critical' | 'high' = 'all',
-) {
-  subTab.value = 'findings'
-  const sameAsset = filterAssetID.value === a.asset_id
-  const sameCat = filterCategory.value === category
-  const sameSev = filterSeverity.value === severity
-  if (sameAsset && sameCat && sameSev) {
-    filterAssetID.value = ''
-    filterAssetType.value = 'all'
-    filterCategory.value = 'all'
-    filterSeverity.value = 'all'
-    return
-  }
-  filterAssetID.value = a.asset_id
-  filterAssetType.value = a.asset_type
-  filterCategory.value = category
-  filterSeverity.value = severity
-  filterKEVOnly.value = false
-  if (filterStatus.value === 'fixed' || filterStatus.value === 'ignored') {
-    filterStatus.value = 'open'
-  }
-}
-
-function clearAssetFilter() {
-  filterAssetID.value = ''
-  filterAssetType.value = 'all'
 }
 
 const selectedFindingIDs = ref<string[]>([])
@@ -1327,7 +1682,24 @@ type GroupedFindingRow =
   | { kind: 'package'; key: string; group: SecurityPackageGroup; actionableIDs: string[] }
   | { kind: 'finding'; key: string; finding: SecurityFinding }
 
-const findingsViewMode = ref<'grouped' | 'detail'>('grouped')
+const findingsViewMode = ref<'grouped' | 'detail'>(
+  initialSecView === 'detail' ? 'detail' : 'grouped',
+)
+watch(
+  [subTab, findingsViewMode, filterStatus, filterSeverity, filterCategory, filterAssetType, filterAssetID, filterKEVOnly],
+  ([tab, view, status, sev, cat, assetType, assetID, kev]) => {
+    writeQueryParams({
+      sec_tab: tab === 'findings' ? '' : tab,
+      sec_view: view === 'grouped' ? '' : view,
+      sec_status: status === 'all' ? '' : status,
+      sec_sev: sev === 'all' ? '' : sev,
+      sec_cat: cat === 'all' ? '' : cat,
+      sec_asset_type: assetType === 'all' ? '' : assetType,
+      sec_asset: assetID || '',
+      sec_kev: kev ? '1' : '',
+    })
+  },
+)
 const groupedPlan = ref<SecurityRemediationPlan | null>(null)
 const groupedPage = ref(1)
 const groupedPageSize = ref(20)
@@ -1881,9 +2253,20 @@ defineExpose({ refresh })
 
 <template>
   <section v-if="active" class="security-workspace">
-    <div class="page-heading">
-      <div>
+    <div class="page-heading sec-page-heading">
+      <div class="sec-heading-main">
         <h1>{{ t('securityCenter.title') }}</h1>
+        <button
+          v-if="loaded && overview.scope_configured"
+          type="button"
+          class="sec-scope-inline-trigger"
+          data-scope-summary-bar
+          :title="`${t('securityCenter.scopeTargetsLabel')}: ${activeTargetScopeSummary}\n${t('securityCenter.scopeChecksLabel')}: ${activeCheckScopeTooltip}`"
+          @click="openScopeDialog()"
+        >
+          <span>{{ activeTargetScopeSummary }}</span>
+          <span class="sec-scope-inline-mode">{{ activeCheckPresetSummary }}</span>
+        </button>
       </div>
       <div class="page-heading-actions">
         <button
@@ -1914,7 +2297,7 @@ defineExpose({ refresh })
         </button>
         <button
           type="button"
-          class="primary"
+          :class="{ primary: overview.scope_configured && subTab !== 'notifications' }"
           data-run-security-inspect
           :disabled="!!busy || overview.running"
           @click="triggerImmediateInspect()"
@@ -1924,7 +2307,7 @@ defineExpose({ refresh })
       </div>
     </div>
 
-    <!-- Unconfigured Scope Prompt OR Unified Status & Scope Strip -->
+    <!-- Unconfigured Scope Prompt OR Active/Latest Inspection Progress -->
     <div v-if="loaded && !overview.scope_configured" class="sec-scope-alert" role="status" data-scope-unconfigured-banner>
       <div class="sec-scope-alert-text">
         <strong>{{ t('securityCenter.scopeUnconfiguredTitle') }}</strong>
@@ -1935,37 +2318,68 @@ defineExpose({ refresh })
       </button>
     </div>
     <section
-      v-else-if="(loaded && overview.scope_configured) || (liveProgress && (liveProgress.running || liveProgress.run_id))"
+      v-else-if="(liveProgress && (liveProgress.running || (subTab === 'findings' && liveProgress.run_id))) || (subTab === 'findings' && overview.last_run?.has_report)"
       class="sec-status-strip"
-      :class="{ 'is-running': liveProgress?.running }"
-      data-scope-summary-bar
+      :class="{
+        'is-running': liveProgress?.running,
+        'is-warn': !liveProgress?.running && latestWarningCount > 0,
+      }"
       data-inspect-progress-card
     >
       <div class="sec-status-strip-row">
         <div class="sec-status-strip-main">
           <template v-if="liveProgress && (liveProgress.running || liveProgress.run_id)">
-            <span class="status-pill" :class="liveProgress.running ? 'sec-st-open' : 'sec-st-fixed'">
+            <span
+              class="status-pill"
+              :class="liveProgress.running ? 'sec-st-open' : (latestWarningCount > 0 ? 'sec-st-warn' : 'sec-st-fixed')"
+            >
               <i></i>{{ liveProgress.running ? t('securityCenter.progressRunning') : progressPhaseLabel(liveProgress.phase) }}
             </span>
-            <span v-if="liveProgress.current_asset" class="badge">{{ display(liveProgress.current_asset) }}</span>
+            <span v-if="liveProgress.current_asset" class="sec-progress-asset">{{ display(liveProgress.current_asset) }}</span>
             <span class="sec-status-nums">
               {{ display(`${liveProgress.completed_assets + liveProgress.failed_assets} / ${liveProgress.total_assets}`) }}
-              · {{ t('securityCenter.progressFindings', [String(liveProgress.findings_so_far)]) }}
+            </span>
+            <span class="muted">
+              {{ t('securityCenter.progressFindings', [String(liveProgress.findings_so_far)]) }}
+            </span>
+            <span v-if="!liveProgress.running && latestWarningCount > 0" class="sec-warn-text" data-progress-warnings>
+              {{ t('securityCenter.progressWarnings', [String(latestWarningCount)]) }}
             </span>
             <span v-if="liveProgress.failed_assets > 0" class="sec-sync-err">
               {{ t('securityCenter.progressFailed', [String(liveProgress.failed_assets)]) }}
             </span>
-            <span v-if="loaded && overview.scope_configured" class="sec-scope-sep" aria-hidden="true">|</span>
           </template>
-          <span
-            v-if="loaded && overview.scope_configured"
-            class="sec-status-scope-text muted"
-            :title="`${t('securityCenter.scopeTargetsLabel')}: ${activeTargetScopeSummary} | ${t('securityCenter.scopeChecksLabel')}: ${activeCheckScopeSummary}`"
-          >
-            {{ activeTargetScopeSummary }} · {{ activeCheckScopeSummary }}
-          </span>
+          <template v-else-if="overview.last_run">
+            <span
+              class="status-pill"
+              :class="latestWarningCount > 0 ? 'sec-st-warn' : 'sec-st-fixed'"
+            >
+              <i></i>{{ t('securityCenter.lastRunSummaryLabel') }}
+            </span>
+            <span class="sec-status-nums">
+              {{ t('securityCenter.lastRunAssetsCount', [String(overview.last_run.asset_count)]) }}
+            </span>
+            <span class="muted">
+              {{ t('securityCenter.progressFindings', [String(overview.last_run.finding_count)]) }}
+            </span>
+            <span v-if="latestWarningCount > 0" class="sec-warn-text" data-progress-warnings>
+              {{ t('securityCenter.progressWarnings', [String(latestWarningCount)]) }}
+            </span>
+            <span v-if="overview.last_run.finished_at" class="muted">
+              {{ display(formatDate(overview.last_run.finished_at)) }}
+            </span>
+          </template>
         </div>
         <div class="sec-status-strip-actions">
+          <button
+            v-if="latestReportRunID && !liveProgress?.running"
+            type="button"
+            class="inline-link"
+            data-open-latest-report
+            @click="openRunReportDialog(latestReportRunID)"
+          >
+            {{ t('securityCenter.viewAuditReportBtn') }}
+          </button>
           <button
             v-if="liveProgress?.logs?.length"
             type="button"
@@ -1974,9 +2388,6 @@ defineExpose({ refresh })
             @click="showProgressLogs = !showProgressLogs"
           >
             {{ showProgressLogs ? t('securityCenter.hideProgressLogs') : t('securityCenter.showProgressLogs') }}
-          </button>
-          <button v-if="loaded && overview.scope_configured" type="button" class="inline-link" @click="openScopeDialog()">
-            {{ t('securityCenter.editScopeLink') }}
           </button>
         </div>
       </div>
@@ -2005,68 +2416,6 @@ defineExpose({ refresh })
       <button type="button" :aria-label="t('feature.close')" @click="pageNotice = ''">×</button>
     </div>
 
-    <!-- Compact Interactive Metrics Strip (click to filter) -->
-    <div class="security-stats">
-      <button
-        type="button"
-        class="sec-stat-card sec-stat-clickable"
-        :class="{ 'is-selected': subTab === 'findings' && filterStatus === 'open' && filterSeverity === 'all' && !filterKEVOnly && !filterAssetID }"
-        data-stat-open
-        @click="applyStatFilter('open')"
-      >
-        <span class="sec-stat-label">{{ t('securityCenter.statOpen') }}</span>
-        <strong class="sec-stat-value">{{ display(overview.open_total) }}</strong>
-      </button>
-      <div
-        class="sec-stat-card sec-stat-split"
-        :class="{
-          'is-critical': overview.critical_open > 0 || overview.high_open > 0,
-          'is-selected': subTab === 'findings' && (filterSeverity === 'critical' || filterSeverity === 'high'),
-        }"
-      >
-        <span class="sec-stat-label">{{ t('securityCenter.statCritHigh') }}</span>
-        <span class="sec-stat-split-values">
-          <button
-            type="button"
-            class="sec-stat-inline-btn"
-            :class="{ active: filterSeverity === 'critical' }"
-            data-stat-critical
-            :title="t('securityCenter.sevCritical')"
-            @click="applyStatFilter('critical')"
-          >{{ display(overview.critical_open) }}</button>
-          <span class="muted">/</span>
-          <button
-            type="button"
-            class="sec-stat-inline-btn"
-            :class="{ active: filterSeverity === 'high' }"
-            data-stat-high
-            :title="t('securityCenter.sevHigh')"
-            @click="applyStatFilter('high')"
-          >{{ display(overview.high_open) }}</button>
-        </span>
-      </div>
-      <button
-        type="button"
-        class="sec-stat-card sec-stat-clickable"
-        :class="{ 'is-kev': overview.kev_open > 0, 'is-selected': subTab === 'findings' && filterKEVOnly }"
-        data-stat-kev
-        @click="applyStatFilter('kev')"
-      >
-        <span class="sec-stat-label">{{ t('securityCenter.statKEV') }}</span>
-        <strong class="sec-stat-value">{{ display(overview.kev_open) }}</strong>
-      </button>
-      <button
-        type="button"
-        class="sec-stat-card sec-stat-clickable"
-        :class="{ 'is-good': overview.fixed_total > 0, 'is-selected': subTab === 'findings' && filterStatus === 'fixed' }"
-        data-stat-fixed
-        @click="applyStatFilter('fixed')"
-      >
-        <span class="sec-stat-label">{{ t('securityCenter.statFixed') }}</span>
-        <strong class="sec-stat-value">{{ display(overview.fixed_total) }}</strong>
-      </button>
-    </div>
-
     <!-- Section Sub-tabs -->
     <div class="sec-subtabs" role="tablist" :aria-label="t('securityCenter.title')">
       <button
@@ -2077,8 +2426,8 @@ defineExpose({ refresh })
         :class="{ active: subTab === 'findings' }"
         @click="subTab = 'findings'"
       >
-        {{ t('securityCenter.tabFindings') }}
-        <span class="badge">{{ display(overview.open_total) }}</span>
+        <span>{{ t('securityCenter.tabFindings') }}</span>
+        <span v-if="overview.open_total > 0" class="sec-tab-alert-count">{{ display(overview.open_total) }}</span>
       </button>
       <button
         type="button"
@@ -2088,8 +2437,7 @@ defineExpose({ refresh })
         :class="{ active: subTab === 'sources' }"
         @click="subTab = 'sources'"
       >
-        {{ t('securityCenter.tabSources') }}
-        <span class="badge">{{ display(sources.length) }}</span>
+        <span>{{ t('securityCenter.tabSources') }}</span>
       </button>
       <button
         type="button"
@@ -2099,8 +2447,7 @@ defineExpose({ refresh })
         :class="{ active: subTab === 'policies' }"
         @click="subTab = 'policies'"
       >
-        {{ t('securityCenter.tabPolicies') }}
-        <span class="badge">{{ display(policies.length) }}</span>
+        <span>{{ t('securityCenter.tabPolicies') }}</span>
       </button>
       <button
         type="button"
@@ -2110,87 +2457,175 @@ defineExpose({ refresh })
         :class="{ active: subTab === 'notifications' }"
         @click="subTab = 'notifications'"
       >
-        {{ t('securityCenter.tabNotifications') }}
-        <span class="badge">{{ display(enabledNotifyChannelsCount) }}</span>
+        <span>{{ t('securityCenter.tabNotifications') }}</span>
       </button>
     </div>
 
     <!-- TAB 1: Findings & Remediation -->
     <template v-if="subTab === 'findings'">
-      <section class="connection-list">
-      <div class="list-toolbar sec-toolbar">
-        <div class="sec-toolbar-left">
-          <strong>{{ t('securityCenter.findingsListTitle') }}</strong>
-          <span class="badge">{{ display(findingsTotal) }}</span>
-          <div class="sec-view-switch" role="group" :aria-label="t('securityCenter.viewModeLabel')">
+      <!-- Focused Interactive Metrics Bar (scoped to Findings tab only) -->
+      <div class="security-stats">
+        <button
+          type="button"
+          class="sec-stat-card sec-stat-clickable"
+          :class="{ 'is-selected': filterStatus === 'open' && filterSeverity === 'all' && !filterKEVOnly }"
+          data-stat-open
+          @click="applyStatFilter('open')"
+        >
+          <span class="sec-stat-label">{{ t('securityCenter.statOpen') }}</span>
+          <strong class="sec-stat-value">{{ display(overview.open_total) }}</strong>
+        </button>
+        <div
+          class="sec-stat-card sec-stat-split"
+          :class="{
+            'is-critical': overview.critical_open > 0 || overview.high_open > 0,
+            'is-selected': filterSeverity === 'critical' || filterSeverity === 'high',
+          }"
+        >
+          <span class="sec-stat-label">{{ t('securityCenter.statCritHigh') }}</span>
+          <span class="sec-stat-split-values">
             <button
               type="button"
-              data-view-mode="grouped"
-              :class="{ active: findingsViewMode === 'grouped' }"
-              @click="findingsViewMode = 'grouped'"
+              class="sec-stat-inline-btn"
+              :class="{ active: filterSeverity === 'critical' }"
+              data-stat-critical
+              :title="t('securityCenter.sevCritical')"
+              :aria-label="`${t('securityCenter.sevCritical')} ${display(overview.critical_open)}`"
+              @click="applyStatFilter('critical')"
+            >{{ display(overview.critical_open) }}</button>
+            <span class="muted">/</span>
+            <button
+              type="button"
+              class="sec-stat-inline-btn"
+              :class="{ active: filterSeverity === 'high' }"
+              data-stat-high
+              :title="t('securityCenter.sevHigh')"
+              :aria-label="`${t('securityCenter.sevHigh')} ${display(overview.high_open)}`"
+              @click="applyStatFilter('high')"
+            >{{ display(overview.high_open) }}</button>
+          </span>
+        </div>
+        <button
+          type="button"
+          class="sec-stat-card sec-stat-clickable"
+          :class="{ 'is-kev': overview.kev_open > 0, 'is-selected': filterKEVOnly }"
+          data-stat-kev
+          @click="applyStatFilter('kev')"
+        >
+          <span class="sec-stat-label">{{ t('securityCenter.statKEV') }}</span>
+          <strong class="sec-stat-value">{{ display(overview.kev_open) }}</strong>
+        </button>
+        <button
+          type="button"
+          class="sec-stat-card sec-stat-clickable"
+          :class="{ 'is-good': overview.fixed_total > 0, 'is-selected': filterStatus === 'fixed' }"
+          data-stat-fixed
+          @click="applyStatFilter('fixed')"
+        >
+          <span class="sec-stat-label">{{ t('securityCenter.statFixed') }}</span>
+          <strong class="sec-stat-value">{{ display(overview.fixed_total) }}</strong>
+        </button>
+      </div>
+
+      <section class="connection-list">
+        <div class="list-toolbar sec-toolbar">
+          <div class="sec-toolbar-left">
+            <div class="sec-view-switch" role="group" :aria-label="t('securityCenter.viewModeLabel')">
+              <button
+                type="button"
+                data-view-mode="grouped"
+                :class="{ active: findingsViewMode === 'grouped' }"
+                @click="findingsViewMode = 'grouped'"
+              >
+                {{ t('securityCenter.viewGrouped') }}
+              </button>
+              <button
+                type="button"
+                data-view-mode="detail"
+                :class="{ active: findingsViewMode === 'detail' }"
+                @click="findingsViewMode = 'detail'"
+              >
+                {{ t('securityCenter.viewDetail') }}
+              </button>
+            </div>
+            <button
+              v-if="selectedFindingIDs.length > 0"
+              type="button"
+              class="sec-plan-trigger-btn sec-batch-btn"
+              data-batch-remediate
+              :disabled="!!busy || consolidatedBusy"
+              @click="runBatchRemediate"
             >
-              {{ t('securityCenter.viewGrouped') }}
+              {{ display(t('securityCenter.batchFixAction', [String(selectedFindingIDs.length)])) }}
             </button>
             <button
+              v-else-if="overview.open_total > 0"
               type="button"
-              data-view-mode="detail"
-              :class="{ active: findingsViewMode === 'detail' }"
-              @click="findingsViewMode = 'detail'"
+              class="sec-plan-trigger-btn"
+              data-open-global-plan
+              :disabled="!!busy || consolidatedBusy"
+              @click="openConsolidatedPlanDialog()"
             >
-              {{ t('securityCenter.viewDetail') }}
+              {{ t('securityCenter.globalPlanBtn') }}
             </button>
           </div>
-          <button
-            v-if="overview.open_total > 0"
-            type="button"
-            class="sec-plan-trigger-btn"
-            data-open-global-plan
-            :disabled="!!busy || consolidatedBusy"
-            @click="openConsolidatedPlanDialog()"
-          >
-            {{ t('securityCenter.globalPlanBtn') }}
-          </button>
-          <button
-            v-if="findingsTotal > 0 || overview.open_total > 0"
-            type="button"
-            class="sec-clear-findings-btn"
-            data-clear-findings
-            :disabled="!!busy || consolidatedBusy || overview.running"
-            @click="handleClearFindings"
-          >
-            {{ t('securityCenter.clearFindingsBtn') }}
-          </button>
-          <span v-if="activeFilteredAssetName" class="badge sec-active-asset-chip">
-            {{ t('securityCenter.filteredAssetPrefix') }} {{ activeFilteredAssetName }}
-            <button type="button" class="sec-chip-clear" :aria-label="t('feature.close')" @click="clearAssetFilter">×</button>
-          </span>
-          <button
-            v-if="assetSummaries.length > 0"
-            type="button"
-            class="inline-link sec-asset-toggle-link"
-            data-toggle-asset-summary
-            @click="showAssetSummary = !showAssetSummary"
-          >
-            {{ t('securityCenter.assetSummaryTitle') }} ({{ display(assetSummaries.length) }}) {{ showAssetSummary ? '▴' : '▾' }}
-          </button>
-          <button
-            v-if="selectedFindingIDs.length > 0"
-            type="button"
-            class="primary sec-batch-btn"
-            data-batch-remediate
-            :disabled="!!busy || consolidatedBusy"
-            @click="runBatchRemediate"
-          >
-            {{ display(t('securityCenter.batchFixAction', [String(selectedFindingIDs.length)])) }}
-          </button>
+          <div class="connection-filters sec-filters">
+            <input
+              v-model="filterQuery"
+              class="search"
+              :aria-label="t('securityCenter.searchPlaceholder')"
+              :placeholder="t('securityCenter.searchPlaceholder')"
+            />
+            <span class="polished-select">
+              <select
+                v-model="selectedAssetFilterValue"
+                data-filter-asset
+                :aria-label="t('securityCenter.filterAsset')"
+              >
+                <option value="all">{{ t('securityCenter.assetAll') }}</option>
+                <optgroup v-if="assetSummaries.length > 0" :label="t('securityCenter.filterAssetSpecificGroup')">
+                  <option
+                    v-for="asset in assetSummaries"
+                    :key="`${asset.asset_type}:${asset.asset_id}`"
+                    :value="`asset:${asset.asset_type}:${asset.asset_id}`"
+                  >
+                    {{ displayAssetSummaryName(asset) }} ({{ display(asset.open_total) }})
+                  </option>
+                </optgroup>
+                <optgroup :label="t('securityCenter.filterAssetTypeGroup')">
+                  <option value="type:target">{{ t('securityCenter.assetTarget') }}</option>
+                  <option value="type:tunnel">{{ t('securityCenter.assetTunnel') }}</option>
+                  <option value="type:gateway">{{ t('securityCenter.assetGateway') }}</option>
+                </optgroup>
+              </select>
+            </span>
+            <button
+              type="button"
+              class="sec-more-filters-btn"
+              :class="{ active: showMoreFilters || advancedFilterCount > 0 }"
+              data-toggle-more-filters
+              :aria-expanded="showMoreFilters"
+              @click="showMoreFilters = !showMoreFilters"
+            >
+              {{ t('securityCenter.moreFiltersBtn') }}<span v-if="advancedFilterCount > 0"> ({{ display(advancedFilterCount) }})</span>
+            </button>
+            <button
+              v-if="findingsTotal > 0 || overview.open_total > 0"
+              type="button"
+              class="inline-link danger-text sec-clear-findings-link"
+              data-clear-findings
+              :disabled="!!busy || consolidatedBusy || overview.running"
+              @click="handleClearFindings"
+            >
+              {{ t('securityCenter.clearFindingsBtn') }}
+            </button>
+          </div>
         </div>
-        <div class="connection-filters sec-filters">
-          <label class="checkbox-label sec-kev-toggle">
-            <input v-model="filterKEVOnly" type="checkbox" />
-            <span>{{ t('securityCenter.filterKEVOnly') }}</span>
-          </label>
+
+        <!-- Expandable Secondary Filters Row -->
+        <div v-if="showMoreFilters" class="sec-more-filters-bar" data-more-filters-panel>
           <span class="polished-select">
-            <select v-model="filterStatus" :aria-label="t('securityCenter.filterStatus')">
+            <select v-model="filterStatus" data-filter-status :aria-label="t('securityCenter.filterStatus')">
               <option value="all">{{ t('securityCenter.statusAll') }}</option>
               <option value="open">{{ t('securityCenter.statusOpen') }}</option>
               <option value="failed">{{ t('securityCenter.statusFailed') }}</option>
@@ -2199,7 +2634,7 @@ defineExpose({ refresh })
             </select>
           </span>
           <span class="polished-select">
-            <select v-model="filterSeverity" :aria-label="t('securityCenter.filterSeverity')">
+            <select v-model="filterSeverity" data-filter-severity :aria-label="t('securityCenter.filterSeverity')">
               <option value="all">{{ t('securityCenter.sevAll') }}</option>
               <option value="critical">{{ t('securityCenter.sevCritical') }}</option>
               <option value="high">{{ t('securityCenter.sevHigh') }}</option>
@@ -2215,106 +2650,52 @@ defineExpose({ refresh })
               <option value="custom_rule">{{ t('securityCenter.catCustomRule') }}</option>
             </select>
           </span>
-          <span class="polished-select">
-            <select v-model="filterAssetType" :aria-label="t('securityCenter.filterAsset')">
-              <option value="all">{{ t('securityCenter.assetAll') }}</option>
-              <option value="target">{{ t('securityCenter.assetTarget') }}</option>
-              <option value="tunnel">{{ t('securityCenter.assetTunnel') }}</option>
-              <option value="gateway">{{ t('securityCenter.assetGateway') }}</option>
-            </select>
-          </span>
-          <input
-            v-model="filterQuery"
-            class="search"
-            :aria-label="t('securityCenter.searchPlaceholder')"
-            :placeholder="t('securityCenter.searchPlaceholder')"
-          />
-        </div>
-      </div>
-
-      <!-- Integrated Compact Per-Asset Vulnerability Strip -->
-      <div v-if="assetSummaries.length > 0 && showAssetSummary" class="sec-asset-strip" data-asset-summary-section>
-        <div class="sec-asset-summary-grid">
-          <div
-            v-for="asset in assetSummaries"
-            :key="`${asset.asset_type}:${asset.asset_id}`"
-            class="sec-asset-card"
-            :class="{ 'is-selected': filterAssetID === asset.asset_id }"
-            :data-asset-summary-card="asset.asset_id"
-            :title="`${displayAssetSummaryName(asset)} · ${assetTypeLabel(asset.asset_type)}${asset.os_distro ? ' · ' + asset.os_distro : ''}`"
+          <label class="checkbox-label sec-kev-toggle">
+            <input v-model="filterKEVOnly" type="checkbox" data-filter-kev />
+            <span>{{ t('securityCenter.filterKEVOnly') }}</span>
+          </label>
+          <button
+            v-if="activeFilterChips.length > 0"
+            type="button"
+            class="inline-link"
+            data-reset-filters
+            @click="resetAllFilters"
           >
-            <button
-              type="button"
-              class="sec-asset-card-head"
-              @click="selectAssetFilter(asset, 'all', 'all')"
-            >
-              <strong class="sec-asset-name">{{ displayAssetSummaryName(asset) }}</strong>
-              <span class="sec-asset-total" :class="{ 'is-danger': asset.critical_open > 0 || asset.kev_open > 0 }">
-                {{ display(asset.open_total) }}
-              </span>
-            </button>
-            <div class="sec-asset-card-cats">
-              <button
-                v-if="asset.pkg_vuln_open > 0"
-                type="button"
-                class="sec-cat-pill"
-                :class="{ active: filterAssetID === asset.asset_id && filterCategory === 'package_vuln' }"
-                :data-asset-cat="`${asset.asset_id}:package_vuln`"
-                @click="selectAssetFilter(asset, 'package_vuln', 'all')"
-              >
-                {{ t('securityCenter.catPackageShort') }}<strong>{{ display(asset.pkg_vuln_open) }}</strong>
-              </button>
-              <button
-                v-if="asset.baseline_open > 0"
-                type="button"
-                class="sec-cat-pill"
-                :class="{ active: filterAssetID === asset.asset_id && filterCategory === 'baseline' }"
-                :data-asset-cat="`${asset.asset_id}:baseline`"
-                @click="selectAssetFilter(asset, 'baseline', 'all')"
-              >
-                {{ t('securityCenter.catBaselineShort') }}<strong>{{ display(asset.baseline_open) }}</strong>
-              </button>
-              <button
-                v-if="asset.custom_open > 0"
-                type="button"
-                class="sec-cat-pill"
-                :class="{ active: filterAssetID === asset.asset_id && filterCategory === 'custom_rule' }"
-                :data-asset-cat="`${asset.asset_id}:custom_rule`"
-                @click="selectAssetFilter(asset, 'custom_rule', 'all')"
-              >
-                {{ t('securityCenter.catCustomShort') }}<strong>{{ display(asset.custom_open) }}</strong>
-              </button>
-              <button
-                v-if="asset.critical_open > 0"
-                type="button"
-                class="sec-cat-pill is-crit"
-                :class="{ active: filterAssetID === asset.asset_id && filterSeverity === 'critical' }"
-                @click="selectAssetFilter(asset, 'all', 'critical')"
-              >
-                {{ t('securityCenter.sevCritical') }}<strong>{{ display(asset.critical_open) }}</strong>
-              </button>
-              <button
-                v-if="asset.high_open > 0"
-                type="button"
-                class="sec-cat-pill is-high"
-                :class="{ active: filterAssetID === asset.asset_id && filterSeverity === 'high' }"
-                @click="selectAssetFilter(asset, 'all', 'high')"
-              >
-                {{ t('securityCenter.sevHigh') }}<strong>{{ display(asset.high_open) }}</strong>
-              </button>
-              <span v-if="asset.open_total === 0" class="muted sec-asset-clean">✓ 0</span>
-            </div>
-          </div>
+            {{ t('securityCenter.resetFiltersBtn') }}
+          </button>
         </div>
-      </div>
+
+        <!-- Active Filter Chips Summary -->
+        <div v-if="activeFilterChips.length > 0" class="sec-active-filters-bar" data-active-filters-bar>
+          <span v-for="chip in activeFilterChips" :key="chip.key" class="sec-filter-chip" :data-filter-chip="chip.key">
+            <span>{{ chip.label }}</span>
+            <button type="button" class="sec-chip-clear" :aria-label="t('feature.close')" @click="chip.clear">×</button>
+          </span>
+          <button type="button" class="inline-link" data-reset-filters-bar @click="resetAllFilters">
+            {{ t('securityCenter.resetFiltersBtn') }}
+          </button>
+        </div>
 
       <div v-if="loaded && findings.length === 0" class="empty-state">
         <div class="empty-icon">✓</div>
         <h2>{{ t('securityCenter.emptyFindingsTitle') }}</h2>
         <p class="muted">{{ t('securityCenter.emptyFindingsDesc') }}</p>
-        <button type="button" :disabled="!!busy" @click="triggerImmediateInspect()">
-          {{ t('securityCenter.inspectNow') }}
-        </button>
+        <div class="sec-empty-actions">
+          <button v-if="activeFilterChips.length > 0" type="button" @click="resetAllFilters">
+            {{ t('securityCenter.resetFiltersBtn') }}
+          </button>
+          <button
+            v-if="latestReportRunID"
+            type="button"
+            data-empty-open-report
+            @click="openRunReportDialog(latestReportRunID)"
+          >
+            {{ t('securityCenter.viewAuditReportBtn') }}
+          </button>
+          <button type="button" :disabled="!!busy" @click="triggerImmediateInspect()">
+            {{ t('securityCenter.inspectNow') }}
+          </button>
+        </div>
       </div>
 
       <!-- Grouped by Package View (Default) -->
@@ -2374,21 +2755,21 @@ defineExpose({ refresh })
                           >
                             <strong class="sec-vuln-title">{{ display(row.group.package_name) }}</strong>
                           </button>
-                          <span class="badge sec-pkg-count-badge">
-                            {{ t('securityCenter.pkgVulnCount', [String(row.group.finding_count)]) }}
-                          </span>
                           <span v-if="row.group.current_version || row.group.target_version" class="sec-pkg-tag">
                             <code>{{ display(row.group.current_version || '?') }}</code>
                             <template v-if="row.group.target_version"> → <code>{{ display(row.group.target_version) }}</code></template>
+                          </span>
+                          <span class="sec-pkg-count-text">
+                            {{ t('securityCenter.pkgVulnCount', [String(row.group.finding_count)]) }}
                           </span>
                         </div>
                         <span v-if="row.group.findings[0]" class="sec-vuln-zh-note">
                           {{ displayFindingTitle(row.group.findings[0]) }}
                         </span>
                         <div class="sec-vuln-meta">
-                          <span class="badge sec-cat-tag">{{ t('securityCenter.catPackageVuln') }}</span>
-                          <span v-for="cve in row.group.cve_ids.slice(0, 3)" :key="cve" class="badge">{{ display(cve) }}</span>
-                          <span v-if="row.group.cve_ids.length > 3" class="badge muted">+{{ display(row.group.cve_ids.length - 3) }}</span>
+                          <span class="sec-meta-label">{{ t('securityCenter.catPackageVuln') }}</span>
+                          <code v-for="cve in row.group.cve_ids.slice(0, 3)" :key="cve" class="sec-cve-code">{{ display(cve) }}</code>
+                          <span v-if="row.group.cve_ids.length > 3" class="muted">+{{ display(row.group.cve_ids.length - 3) }}</span>
                           <button
                             type="button"
                             class="inline-link sec-expand-cves-btn"
@@ -2403,7 +2784,7 @@ defineExpose({ refresh })
                     <td class="sec-asset-col">
                       <div class="sec-asset-cell">
                         <strong>{{ displayAssetName(row.group.findings[0]) }}</strong>
-                        <small class="muted">{{ assetTypeLabel(row.group.asset_type) }}<template v-if="row.group.os_distro"> · {{ display(row.group.os_distro) }}</template></small>
+                        <small class="muted">{{ display(row.group.os_distro || assetTypeLabel(row.group.asset_type)) }}</small>
                       </div>
                     </td>
                     <td class="sec-status-col">
@@ -2509,16 +2890,16 @@ defineExpose({ refresh })
                         <span v-if="displayFindingChineseNote(row.finding)" class="sec-vuln-zh-note">{{ displayFindingChineseNote(row.finding) }}</span>
                       </button>
                       <div class="sec-vuln-meta">
-                        <span class="badge sec-cat-tag">{{ findingCategoryLabel(row.finding.category) }}</span>
-                        <code>{{ display(row.finding.vuln_id) }}</code>
-                        <span v-if="row.finding.ai_assessment" class="badge sec-ai-tag">AI</span>
+                        <span class="sec-meta-label">{{ findingCategoryLabel(row.finding.category) }}</span>
+                        <code class="sec-cve-code">{{ display(row.finding.vuln_id) }}</code>
+                        <span v-if="row.finding.ai_assessment" class="sec-ai-label">AI</span>
                       </div>
                     </div>
                   </td>
                   <td class="sec-asset-col">
                     <div class="sec-asset-cell">
                       <strong>{{ displayAssetName(row.finding) }}</strong>
-                      <small class="muted">{{ assetTypeLabel(row.finding.asset_type) }}<template v-if="row.finding.os_distro"> · {{ display(row.finding.os_distro) }}</template></small>
+                      <small class="muted">{{ display(row.finding.os_distro || assetTypeLabel(row.finding.asset_type)) }}</small>
                     </div>
                   </td>
                   <td class="sec-status-col">
@@ -2628,22 +3009,22 @@ defineExpose({ refresh })
                     <span v-if="displayFindingChineseNote(item)" class="sec-vuln-zh-note">{{ displayFindingChineseNote(item) }}</span>
                   </button>
                   <div class="sec-vuln-meta">
-                    <span class="badge sec-cat-tag">{{ findingCategoryLabel(item.category) }}</span>
-                    <code>{{ display(item.vuln_id) }}</code>
-                    <span v-for="cve in item.cve_ids" :key="cve" class="badge">{{ display(cve) }}</span>
+                    <span class="sec-meta-label">{{ findingCategoryLabel(item.category) }}</span>
+                    <code class="sec-cve-code">{{ display(item.vuln_id) }}</code>
+                    <code v-for="cve in item.cve_ids" :key="cve" class="sec-cve-code">{{ display(cve) }}</code>
                     <span v-if="item.package_name" class="sec-pkg-tag">
-                      {{ display(item.package_name) }}:
+                      {{ display(item.package_name) }}
                       <code>{{ display(item.installed_version || '?') }}</code>
                       <template v-if="item.fixed_version"> → <code>{{ display(item.fixed_version) }}</code></template>
                     </span>
-                    <span v-if="item.ai_assessment" class="badge sec-ai-tag">AI</span>
+                    <span v-if="item.ai_assessment" class="sec-ai-label">AI</span>
                   </div>
                 </div>
               </td>
               <td class="sec-asset-col">
                 <div class="sec-asset-cell">
                   <strong>{{ displayAssetName(item) }}</strong>
-                  <small class="muted">{{ assetTypeLabel(item.asset_type) }}<template v-if="item.os_distro"> · {{ display(item.os_distro) }}</template></small>
+                  <small class="muted">{{ display(item.os_distro || assetTypeLabel(item.asset_type)) }}</small>
                 </div>
               </td>
               <td class="sec-status-col">
@@ -2726,13 +3107,10 @@ defineExpose({ refresh })
 
       <section class="connection-list">
         <div class="list-toolbar">
-          <div>
+          <div class="sec-toolbar-left">
             <strong>{{ t('securityCenter.sourcesListTitle') }}</strong>
-            <span class="badge">{{ display(sources.length) }}</span>
+            <span class="muted sec-count-text">{{ display(sources.length) }}</span>
           </div>
-          <button type="button" data-add-security-source-inline :disabled="!!busy" @click="openSourceDialog()">
-            {{ t('securityCenter.addSource') }}
-          </button>
         </div>
         <div class="table-scroll">
           <table>
@@ -2750,8 +3128,10 @@ defineExpose({ refresh })
             <tbody>
               <tr v-for="src in sources" :key="src.id" :data-source-id="src.id">
                 <td>
-                  <strong>{{ displaySourceName(src) }}</strong>
-                  <span v-if="src.builtin" class="badge" style="margin-left: 6px">{{ t('securityCenter.builtinBadge') }}</span>
+                  <div class="sec-name-inline">
+                    <strong>{{ displaySourceName(src) }}</strong>
+                    <small v-if="src.builtin" class="muted">{{ t('securityCenter.builtinBadge') }}</small>
+                  </div>
                 </td>
                 <td>{{ sourceKindLabel(src.kind) }}</td>
                 <td class="sec-url-cell">
@@ -2825,7 +3205,7 @@ defineExpose({ refresh })
         <div class="list-toolbar sec-toolbar">
           <div class="sec-toolbar-left">
             <strong>{{ t('securityCenter.intelCatalogTitle') }}</strong>
-            <span class="badge">{{ display(intelTotal) }}</span>
+            <span class="muted sec-count-text">{{ display(intelTotal) }}</span>
             <small class="muted">
               {{ t('securityCenter.sourceDailyMonthly', [String(intelDailyAdded), String(intelMonthlyAdded)]) }}
             </small>
@@ -2904,7 +3284,7 @@ defineExpose({ refresh })
                 <td class="sec-intel-date-col">{{ display(it.published_date || formatDate(it.first_seen_at)) }}</td>
                 <td class="sec-intel-source-col">
                   <div class="sec-intel-source-cell">
-                    <span class="badge">{{ displayIntelSourceName(it) }}</span>
+                    <span class="muted">{{ displayIntelSourceName(it) }}</span>
                     <button type="button" class="inline-link" data-intel-detail-btn @click="openIntelDialog(it)">
                       {{ t('securityCenter.intelDetailBtn') }}
                     </button>
@@ -2929,13 +3309,10 @@ defineExpose({ refresh })
     <template v-else-if="subTab === 'policies'">
       <section class="connection-list">
         <div class="list-toolbar">
-          <div>
+          <div class="sec-toolbar-left">
             <strong>{{ t('securityCenter.policiesListTitle') }}</strong>
-            <span class="badge">{{ display(policies.length) }}</span>
+            <span class="muted sec-count-text">{{ display(policies.length) }}</span>
           </div>
-          <button type="button" data-add-security-policy-inline :disabled="!!busy" @click="openPolicyDialog()">
-            {{ t('securityCenter.addPolicy') }}
-          </button>
         </div>
         <div class="table-scroll">
           <table>
@@ -2952,8 +3329,10 @@ defineExpose({ refresh })
             <tbody>
               <tr v-for="p in policies" :key="p.id" :data-policy-id="p.id">
                 <td>
-                  <strong>{{ displayPolicyName(p.name, p.id) }}</strong>
-                  <span v-if="p.ai_assist" class="badge sec-ai-tag" style="margin-left: 6px">{{ t('securityCenter.aiAutoBadge') }}</span>
+                  <div class="sec-name-inline">
+                    <strong>{{ displayPolicyName(p.name, p.id) }}</strong>
+                    <small v-if="p.ai_assist" class="sec-ai-label">{{ t('securityCenter.aiAutoBadge') }}</small>
+                  </div>
                 </td>
                 <td>{{ formatInterval(p.interval_minutes) }}</td>
                 <td>{{ policyScopeSummary(p) }}</td>
@@ -3003,11 +3382,11 @@ defineExpose({ refresh })
         </div>
       </section>
 
-      <section class="connection-list" style="margin-top: 16px">
+      <section class="connection-list" style="margin-top: 12px">
         <div class="list-toolbar">
-          <div>
+          <div class="sec-toolbar-left">
             <strong>{{ t('securityCenter.runsHistoryTitle') }}</strong>
-            <span class="badge">{{ display(runs.length) }}</span>
+            <span class="muted sec-count-text">{{ display(runs.length) }}</span>
           </div>
         </div>
         <div v-if="!loaded && runs.length === 0" class="table-skeleton" aria-busy="true"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
@@ -3023,23 +3402,38 @@ defineExpose({ refresh })
                 <th>{{ t('securityCenter.colRunTrigger') }}</th>
                 <th>{{ t('securityCenter.colRunAssets') }}</th>
                 <th>{{ t('securityCenter.colRunFindings') }}</th>
+                <th class="actions-heading">{{ t('securityCenter.colActions') }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="r in runs" :key="r.id">
+              <tr v-for="r in runs" :key="r.id" :data-run-row="r.id">
                 <td>{{ display(formatDate(r.started_at)) }}</td>
                 <td>{{ displayPolicyName(r.policy_name, r.policy_id) }}</td>
-                <td>
-                  <span class="badge">
-                    {{ r.trigger_type === 'scheduled' ? t('securityCenter.triggerScheduled') : t('securityCenter.triggerManual') }}
-                  </span>
+                <td class="muted">
+                  {{ r.trigger_type === 'scheduled' ? t('securityCenter.triggerScheduled') : t('securityCenter.triggerManual') }}
                 </td>
                 <td>{{ display(r.asset_count) }}</td>
                 <td>
                   <strong>{{ display(r.finding_count) }}</strong>
-                  <small class="muted" style="margin-left: 6px">
-                    ({{ t('securityCenter.sevCritical') }} {{ display(r.critical_count) }} / {{ t('securityCenter.sevHigh') }} {{ display(r.high_count) }} / KEV {{ display(r.kev_count) }})
+                  <small v-if="r.critical_count > 0 || r.high_count > 0 || r.kev_count > 0" class="muted" style="margin-left: 8px">
+                    {{ t('securityCenter.sevCritical') }} {{ display(r.critical_count) }} / {{ t('securityCenter.sevHigh') }} {{ display(r.high_count) }} / KEV {{ display(r.kev_count) }}
                   </small>
+                  <small v-if="(r.warning_count ?? 0) > 0" class="sec-warn-text" style="margin-left: 8px">
+                    {{ t('securityCenter.progressWarnings', [String(r.warning_count)]) }}
+                  </small>
+                </td>
+                <td>
+                  <div class="row-actions">
+                    <button
+                      v-if="r.has_report"
+                      type="button"
+                      data-open-run-report
+                      @click="openRunReportDialog(r.id)"
+                    >
+                      {{ t('securityCenter.viewAuditReportBtn') }}
+                    </button>
+                    <span v-else class="muted">—</span>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -3053,8 +3447,11 @@ defineExpose({ refresh })
       <form class="sec-notify-layout" @submit.prevent="submitNotifySettings">
         <section class="connection-list sec-notify-card">
           <div class="list-toolbar">
-            <div>
+            <div class="sec-toolbar-left">
               <strong>{{ t('securityCenter.notifyTriggersTitle') }}</strong>
+              <span class="muted sec-count-text" data-notify-enabled-summary>
+                {{ t('securityCenter.notifyEnabledChannelsCount', [String(enabledNotifyChannelsCount)]) }}
+              </span>
             </div>
           </div>
           <div class="sec-notify-body">
@@ -3094,9 +3491,10 @@ defineExpose({ refresh })
             <div class="list-toolbar sec-channel-header">
               <label class="checkbox-label sec-channel-toggle">
                 <input v-model="notifyForm.webhook.enabled" type="checkbox" data-webhook-enabled />
-                <strong>{{ t('securityCenter.webhookCardTitle') }}</strong>
+                <strong>{{ t('securityCenter.webhookCardShortTitle') }}</strong>
               </label>
               <button
+                v-if="notifyForm.webhook.enabled"
                 type="button"
                 data-test-webhook
                 :disabled="!!notifyBusy || !notifyForm.webhook.url.trim()"
@@ -3104,8 +3502,9 @@ defineExpose({ refresh })
               >
                 {{ notifyBusy === 'test-webhook' ? t('securityCenter.testingBtn') : t('securityCenter.testWebhookBtn') }}
               </button>
+              <span v-else class="muted sec-channel-off-hint">{{ t('securityCenter.disabled') }}</span>
             </div>
-            <div class="sec-notify-body">
+            <div v-if="notifyForm.webhook.enabled" class="sec-notify-body">
               <label>
                 {{ t('securityCenter.webhookProviderLabel') }}
                 <span class="polished-select">
@@ -3145,7 +3544,6 @@ defineExpose({ refresh })
                 <input v-model="notifyForm.webhook.clear_secret" type="checkbox" />
                 <span>{{ t('securityCenter.clearSavedSecret') }}</span>
               </label>
-              <p class="hint">{{ t('securityCenter.webhookHint') }}</p>
             </div>
           </section>
 
@@ -3154,9 +3552,10 @@ defineExpose({ refresh })
             <div class="list-toolbar sec-channel-header">
               <label class="checkbox-label sec-channel-toggle">
                 <input v-model="notifyForm.smtp.enabled" type="checkbox" data-smtp-enabled />
-                <strong>{{ t('securityCenter.smtpCardTitle') }}</strong>
+                <strong>{{ t('securityCenter.smtpCardShortTitle') }}</strong>
               </label>
               <button
+                v-if="notifyForm.smtp.enabled"
                 type="button"
                 data-test-smtp
                 :disabled="!!notifyBusy || !notifyForm.smtp.host.trim() || !notifyForm.smtp.from.trim() || !smtpToText.trim()"
@@ -3164,8 +3563,9 @@ defineExpose({ refresh })
               >
                 {{ notifyBusy === 'test-smtp' ? t('securityCenter.testingBtn') : t('securityCenter.testSMTPBtn') }}
               </button>
+              <span v-else class="muted sec-channel-off-hint">{{ t('securityCenter.disabled') }}</span>
             </div>
-            <div class="sec-notify-body">
+            <div v-if="notifyForm.smtp.enabled" class="sec-notify-body">
               <div class="form-grid">
                 <label>
                   {{ t('securityCenter.smtpHostLabel') }}
@@ -3267,11 +3667,11 @@ defineExpose({ refresh })
         </div>
       </form>
 
-      <section class="connection-list" style="margin-top: 16px">
+      <section class="connection-list" style="margin-top: 12px">
         <div class="list-toolbar">
-          <div>
+          <div class="sec-toolbar-left">
             <strong>{{ t('securityCenter.notifyHistoryTitle') }}</strong>
-            <span class="badge">{{ display(notifyHistory.length) }}</span>
+            <span class="muted sec-count-text">{{ display(notifyHistory.length) }}</span>
           </div>
         </div>
         <div v-if="!loaded && notifyHistory.length === 0" class="table-skeleton" aria-busy="true"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>
@@ -3665,7 +4065,7 @@ defineExpose({ refresh })
     <!-- Configure Target & Vulnerability Inspection Scope Dialog -->
     <dialog
       ref="scopeDialog"
-      class="sec-dialog sec-detail-dialog"
+      class="sec-dialog sec-scope-dialog"
       data-scope-dialog
       :aria-label="t('securityCenter.scopeDialogTitle')"
       @mousedown="onDialogPointerDown"
@@ -3675,11 +4075,12 @@ defineExpose({ refresh })
         <h2>{{ t('securityCenter.scopeDialogTitle') }}</h2>
         <button type="button" class="close-button" :aria-label="t('feature.close')" @click="scopeDialog?.close()">×</button>
       </div>
-      <form class="dialog-content sec-dialog-body" @submit.prevent="submitScopeForm(false)">
+      <form class="dialog-content sec-dialog-body sec-scope-body" @submit.prevent="submitScopeForm(false)">
         <p v-if="scopeHint" class="notice" role="status">{{ display(scopeHint) }}</p>
 
-        <div class="sec-picker-box">
-          <strong>{{ t('securityCenter.scopeSectionTargets') }}</strong>
+        <!-- Step 1: Target assets -->
+        <section class="sec-scope-section">
+          <h3 class="sec-scope-section-title">{{ t('securityCenter.scopeSectionTargetsClean') }}</h3>
           <label class="checkbox-label">
             <input v-model="scopeForm.include_gateway" type="checkbox" data-scope-include-gateway />
             <span>{{ t('securityCenter.policyIncludeGateway') }}</span>
@@ -3742,102 +4143,144 @@ defineExpose({ refresh })
               <span>{{ display(tun.name) }}</span>
             </label>
           </div>
+        </section>
 
-          <div class="sec-concurrency-row">
-            <label class="sec-concurrency-field">
-              <span>{{ t('securityCenter.scopeConcurrencyLabel') }}</span>
+        <!-- Step 2: Check depth preset -->
+        <section class="sec-scope-section">
+          <div class="sec-scope-section-head">
+            <h3 class="sec-scope-section-title">{{ t('securityCenter.scopeSectionModeClean') }}</h3>
+            <span v-if="currentScopePreset === 'custom'" class="muted sec-preset-custom-note">{{ t('securityCenter.presetCustomTitle') }}</span>
+          </div>
+          <div class="sec-preset-grid" role="radiogroup" :aria-label="t('securityCenter.scopeSectionModeClean')">
+            <button
+              type="button"
+              class="sec-preset-option"
+              :class="{ active: currentScopePreset === 'standard' }"
+              data-scope-preset="standard"
+              :aria-pressed="currentScopePreset === 'standard'"
+              @click="applyScopePreset('standard')"
+            >
+              <strong>{{ t('securityCenter.presetStandardTitle') }}</strong>
+              <span class="muted">{{ t('securityCenter.presetStandardDesc') }}</span>
+            </button>
+            <button
+              type="button"
+              class="sec-preset-option"
+              :class="{ active: currentScopePreset === 'high_kev' }"
+              data-scope-preset="high_kev"
+              :aria-pressed="currentScopePreset === 'high_kev'"
+              @click="applyScopePreset('high_kev')"
+            >
+              <strong>{{ t('securityCenter.presetHighKevTitle') }}</strong>
+              <span class="muted">{{ t('securityCenter.presetHighKevDesc') }}</span>
+            </button>
+            <button
+              type="button"
+              class="sec-preset-option"
+              :class="{ active: currentScopePreset === 'deep' }"
+              data-scope-preset="deep"
+              :aria-pressed="currentScopePreset === 'deep'"
+              @click="applyScopePreset('deep')"
+            >
+              <strong>{{ t('securityCenter.presetDeepTitle') }}</strong>
+              <span class="muted">{{ t('securityCenter.presetDeepDesc') }}</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Collapsible Advanced Detection Options -->
+        <section class="sec-scope-advanced">
+          <button
+            type="button"
+            class="sec-advanced-toggle"
+            data-toggle-scope-advanced
+            :aria-expanded="showScopeAdvanced"
+            @click="showScopeAdvanced = !showScopeAdvanced"
+          >
+            <span>{{ t('securityCenter.scopeAdvancedToggle') }}</span>
+            <span class="muted">{{ showScopeAdvanced ? '▴' : '▾' }}</span>
+          </button>
+
+          <div v-if="showScopeAdvanced" class="sec-advanced-body" data-scope-advanced-panel>
+            <div class="sec-trigger-checks">
+              <label class="checkbox-label" :title="t('securityCenter.checkCatOSV')">
+                <input v-model="scopeForm.check_scope.osv_packages" type="checkbox" data-check-osv />
+                <span>{{ t('securityCenter.checkCatOSVShort') }}</span>
+              </label>
+              <label class="checkbox-label" :title="t('securityCenter.checkCatKEV')">
+                <input v-model="scopeForm.check_scope.cisa_kev" type="checkbox" data-check-kev />
+                <span>CISA KEV</span>
+              </label>
+              <label class="checkbox-label" :title="t('securityCenter.checkCatUpgrades')">
+                <input v-model="scopeForm.check_scope.distro_upgrades" type="checkbox" data-check-upgrades />
+                <span>{{ t('securityCenter.checkCatUpgradesShort') }}</span>
+              </label>
+              <label class="checkbox-label" :title="t('securityCenter.checkCatHostBase')">
+                <input v-model="scopeForm.check_scope.host_baseline" type="checkbox" data-check-host-base />
+                <span>{{ t('securityCenter.checkCatHostBaseShort') }}</span>
+              </label>
+              <label class="checkbox-label" :title="t('securityCenter.checkCatGWBase')">
+                <input v-model="scopeForm.check_scope.gateway_baseline" type="checkbox" data-check-gw-base />
+                <span>{{ t('securityCenter.checkCatGWBaseShort') }}</span>
+              </label>
+              <label class="checkbox-label" :title="t('securityCenter.checkCatCustom')">
+                <input v-model="scopeForm.check_scope.custom_rules" type="checkbox" data-check-custom />
+                <span>{{ t('securityCenter.checkCatCustomShort') }}</span>
+              </label>
+            </div>
+
+            <div class="form-grid">
+              <label>
+                {{ t('securityCenter.checkMinSevLabel') }}
+                <span class="polished-select">
+                  <select v-model="scopeForm.check_scope.min_severity" data-check-min-severity>
+                    <option value="low">{{ t('securityCenter.minSevLow') }}</option>
+                    <option value="medium">{{ t('securityCenter.minSevMedium') }}</option>
+                    <option value="high">{{ t('securityCenter.minSevHigh') }}</option>
+                    <option value="critical">{{ t('securityCenter.minSevCritical') }}</option>
+                  </select>
+                </span>
+              </label>
+              <label>
+                {{ t('securityCenter.checkPkgScopeLabel') }}
+                <span class="polished-select">
+                  <select v-model="scopeForm.check_scope.package_scope" data-check-pkg-scope>
+                    <option value="priority">{{ t('securityCenter.pkgScopePriorityShort') }}</option>
+                    <option value="all">{{ t('securityCenter.pkgScopeAllShort') }}</option>
+                    <option value="custom">{{ t('securityCenter.pkgScopeCustom') }}</option>
+                  </select>
+                </span>
+              </label>
+            </div>
+
+            <label v-if="scopeForm.check_scope.package_scope === 'custom'">
+              {{ t('securityCenter.checkPkgNamesLabel') }}
               <input
-                v-model.number="scopeForm.concurrency"
-                type="number"
-                min="1"
-                max="20"
-                step="1"
-                data-scope-concurrency
+                v-model="scopePackageNamesText"
+                data-check-pkg-names
+                placeholder="openssh-server, openssl, nginx, sudo"
               />
             </label>
-            <div class="sec-concurrency-presets" role="group" :aria-label="t('securityCenter.scopeConcurrencyLabel')">
-              <button
-                v-for="n in [1, 4, 8, 12]"
-                :key="n"
-                type="button"
-                class="sec-cat-pill"
-                :class="{ active: scopeForm.concurrency === n }"
-                @click="scopeForm.concurrency = n"
-              >
-                {{ display(n) }}
-              </button>
+
+            <div class="sec-advanced-footer-row">
+              <label class="checkbox-label">
+                <input v-model="scopeForm.check_scope.kev_only" type="checkbox" data-check-kev-only />
+                <span>{{ t('securityCenter.checkKEVOnlyLabel') }}</span>
+              </label>
+              <label class="sec-concurrency-field" :title="t('securityCenter.scopeConcurrencyHint')">
+                <span>{{ t('securityCenter.scopeConcurrencyLabel') }}</span>
+                <input
+                  v-model.number="scopeForm.concurrency"
+                  type="number"
+                  min="1"
+                  max="20"
+                  step="1"
+                  data-scope-concurrency
+                />
+              </label>
             </div>
-            <span class="hint">{{ t('securityCenter.scopeConcurrencyHint') }}</span>
           </div>
-        </div>
-
-        <div class="sec-picker-box">
-          <strong>{{ t('securityCenter.scopeSectionChecks') }}</strong>
-          <div class="sec-trigger-checks">
-            <label class="checkbox-label">
-              <input v-model="scopeForm.check_scope.osv_packages" type="checkbox" data-check-osv />
-              <span>{{ t('securityCenter.checkCatOSV') }}</span>
-            </label>
-            <label class="checkbox-label">
-              <input v-model="scopeForm.check_scope.cisa_kev" type="checkbox" data-check-kev />
-              <span>{{ t('securityCenter.checkCatKEV') }}</span>
-            </label>
-            <label class="checkbox-label">
-              <input v-model="scopeForm.check_scope.distro_upgrades" type="checkbox" data-check-upgrades />
-              <span>{{ t('securityCenter.checkCatUpgrades') }}</span>
-            </label>
-            <label class="checkbox-label">
-              <input v-model="scopeForm.check_scope.host_baseline" type="checkbox" data-check-host-base />
-              <span>{{ t('securityCenter.checkCatHostBase') }}</span>
-            </label>
-            <label class="checkbox-label">
-              <input v-model="scopeForm.check_scope.gateway_baseline" type="checkbox" data-check-gw-base />
-              <span>{{ t('securityCenter.checkCatGWBase') }}</span>
-            </label>
-            <label class="checkbox-label">
-              <input v-model="scopeForm.check_scope.custom_rules" type="checkbox" data-check-custom />
-              <span>{{ t('securityCenter.checkCatCustom') }}</span>
-            </label>
-          </div>
-
-          <div class="form-grid">
-            <label>
-              {{ t('securityCenter.checkMinSevLabel') }}
-              <span class="polished-select">
-                <select v-model="scopeForm.check_scope.min_severity" data-check-min-severity>
-                  <option value="low">{{ t('securityCenter.minSevLow') }}</option>
-                  <option value="medium">{{ t('securityCenter.minSevMedium') }}</option>
-                  <option value="high">{{ t('securityCenter.minSevHigh') }}</option>
-                  <option value="critical">{{ t('securityCenter.minSevCritical') }}</option>
-                </select>
-              </span>
-            </label>
-            <label>
-              {{ t('securityCenter.checkPkgScopeLabel') }}
-              <span class="polished-select">
-                <select v-model="scopeForm.check_scope.package_scope" data-check-pkg-scope>
-                  <option value="priority">{{ t('securityCenter.pkgScopePriority') }}</option>
-                  <option value="all">{{ t('securityCenter.pkgScopeAll') }}</option>
-                  <option value="custom">{{ t('securityCenter.pkgScopeCustom') }}</option>
-                </select>
-              </span>
-            </label>
-          </div>
-
-          <label v-if="scopeForm.check_scope.package_scope === 'custom'">
-            {{ t('securityCenter.checkPkgNamesLabel') }}
-            <input
-              v-model="scopePackageNamesText"
-              data-check-pkg-names
-              placeholder="openssh-server, openssl, nginx, sudo"
-            />
-          </label>
-
-          <label class="checkbox-label">
-            <input v-model="scopeForm.check_scope.kev_only" type="checkbox" data-check-kev-only />
-            <span>{{ t('securityCenter.checkKEVOnlyLabel') }}</span>
-          </label>
-        </div>
+        </section>
 
         <p v-if="scopeError" class="error" role="alert">{{ display(scopeError) }}</p>
         <div class="dialog-footer" style="padding: 8px 0 0">
@@ -4040,6 +4483,109 @@ defineExpose({ refresh })
         <button type="button" @click="consolidatedDialog?.close()">{{ t('feature.close') }}</button>
       </div>
     </dialog>
+
+    <!-- Inspection Audit & Coverage Report Dialog -->
+    <dialog
+      ref="reportDialog"
+      class="sec-dialog sec-plan-dialog"
+      data-run-report-dialog
+      :aria-label="t('securityCenter.auditReportDialogTitle')"
+      @mousedown="onDialogPointerDown"
+      @click="onDialogBackdropClick($event)"
+    >
+      <div class="dialog-heading">
+        <h2>{{ t('securityCenter.auditReportDialogTitle') }}</h2>
+        <button type="button" class="close-button" :aria-label="t('feature.close')" @click="reportDialog?.close()">×</button>
+      </div>
+      <div class="dialog-content sec-dialog-body sec-report-body">
+        <p v-if="reportLoading" class="muted">{{ t('securityCenter.auditReportLoading') }}</p>
+        <p v-else-if="reportError" class="error" role="alert">{{ display(reportError) }}</p>
+        <template v-else-if="activeReportRun && activeReportRun.report">
+          <div class="sec-report-meta muted">
+            <span>{{ displayPolicyName(activeReportRun.policy_name, activeReportRun.policy_id) }}</span>
+            <span>{{ display(formatDate(activeReportRun.finished_at || activeReportRun.started_at)) }}</span>
+            <span>{{ packageScopeShortLabel(activeReportRun.report.package_scope) }}</span>
+            <span>KEV {{ display(activeReportRun.report.kev_catalog_len) }}</span>
+          </div>
+
+          <div class="sec-plan-summary-strip" data-report-summary>
+            <div class="sec-plan-metric">
+              <span class="muted">{{ t('securityCenter.auditMetricAssets') }}</span>
+              <strong>{{ display(activeReportRun.report.assets.length) }}</strong>
+            </div>
+            <div class="sec-plan-metric">
+              <span class="muted">{{ t('securityCenter.auditMetricFindings') }}</span>
+              <strong>{{ display(activeReportRun.finding_count) }}</strong>
+            </div>
+            <div class="sec-plan-metric" :class="{ 'is-warn': activeReportRun.report.warning_count > 0 }">
+              <span class="muted">{{ t('securityCenter.auditMetricWarnings') }}</span>
+              <strong data-report-warning-count>{{ display(activeReportRun.report.warning_count) }}</strong>
+            </div>
+            <div class="sec-plan-metric">
+              <span class="muted">{{ t('securityCenter.auditMetricMinSev') }}</span>
+              <strong>{{ severityLabel(activeReportRun.report.min_severity || 'low') }}</strong>
+            </div>
+          </div>
+
+          <div v-if="activeReportRun.report.warning_count > 0" class="sec-report-warning-banner" role="status" data-report-warning-banner>
+            {{ t('securityCenter.auditReportWarningHint', [String(activeReportRun.report.warning_count)]) }}
+          </div>
+
+          <div class="sec-report-assets">
+            <section
+              v-for="asset in activeReportRun.report.assets"
+              :key="`${asset.asset_type}:${asset.asset_id}`"
+              class="sec-report-asset"
+              :data-report-asset="asset.asset_id"
+            >
+              <div class="sec-report-asset-head">
+                <div class="sec-report-asset-title">
+                  <strong>{{ displayAuditAssetName(asset) }}</strong>
+                  <span v-if="asset.os_distro" class="muted">{{ display(asset.os_distro) }}</span>
+                  <span v-if="asset.kernel" class="muted">{{ display(asset.kernel) }}</span>
+                </div>
+                <span
+                  class="sec-audit-pill"
+                  :class="`is-${asset.status}`"
+                  :data-report-asset-status="asset.status"
+                >
+                  {{ assetAuditStatusLabel(asset) }}
+                </span>
+              </div>
+
+              <div v-if="asset.asset_type !== 'gateway' && asset.status !== 'failed'" class="sec-report-facts muted">
+                <span v-if="asset.login_user">{{ t('securityCenter.auditFactLoginUser', [asset.login_user]) }}</span>
+                <span v-if="asset.pkg_manager">{{ t('securityCenter.auditFactPkgMgr', [asset.pkg_manager]) }}</span>
+                <span v-if="asset.collected_packages">
+                  {{ t('securityCenter.auditFactPackages', [String(asset.analyzed_packages || 0), String(asset.collected_packages)]) }}
+                </span>
+                <span v-if="asset.osv_ecosystem">{{ display(asset.osv_ecosystem) }}</span>
+              </div>
+
+              <p v-if="asset.error" class="error sec-report-asset-err">{{ display(asset.error) }}</p>
+
+              <div v-if="asset.checks?.length" class="sec-audit-check-list">
+                <div
+                  v-for="check in asset.checks"
+                  :key="check.key"
+                  class="sec-audit-check-row"
+                  :data-audit-check="`${asset.asset_id}:${check.key}`"
+                  :data-audit-status="check.status"
+                >
+                  <span class="sec-audit-check-name">{{ auditCheckName(check.key) }}</span>
+                  <span class="sec-audit-pill" :class="`is-${check.status}`">{{ auditCheckStatusLabel(check) }}</span>
+                  <span class="sec-audit-check-detail muted">{{ auditCheckDetailText(check) }}</span>
+                </div>
+              </div>
+            </section>
+          </div>
+        </template>
+        <p v-else class="muted">{{ t('securityCenter.auditReportUnavailable') }}</p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" @click="reportDialog?.close()">{{ t('feature.close') }}</button>
+      </div>
+    </dialog>
   </section>
 </template>
 
@@ -4136,136 +4682,112 @@ defineExpose({ refresh })
   border-color: var(--accent, #2563eb);
 }
 
-.sec-asset-strip {
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-subtle, rgba(148, 163, 184, 0.04));
+.sec-page-heading {
+  align-items: flex-start;
+  margin-bottom: 4px;
 }
 
-.sec-asset-toggle-link {
-  font-size: 12px !important;
-  padding: 0 4px !important;
-}
-
-.sec-asset-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 6px;
-  padding: 8px 14px;
-  max-height: 136px;
-  overflow-y: auto;
-}
-
-.sec-asset-card {
+.sec-heading-main {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
-  padding: 5px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-}
-
-.sec-asset-card.is-selected {
-  border-color: var(--accent, #2563eb);
-  box-shadow: 0 0 0 1px var(--accent, #2563eb);
-}
-
-.sec-asset-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-  padding: 0 !important;
-  min-height: 18px;
-  font-size: 12px !important;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-
-.sec-asset-card-head:hover:not(:disabled) {
-  background: transparent;
-  border-color: transparent;
-}
-
-.sec-asset-name {
-  font-size: 12.5px;
-  line-height: 1.3;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   min-width: 0;
 }
 
-.sec-asset-total {
-  flex-shrink: 0;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--bg-muted, rgba(148, 163, 184, 0.2));
-  font-size: 11px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.sec-asset-total.is-danger {
-  background: rgba(220, 38, 38, 0.15);
-  color: #dc2626;
-}
-
-.sec-asset-card-cats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.sec-cat-pill {
+.sec-scope-inline-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 1px 6px !important;
-  min-height: 18px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-subtle, transparent);
-  font-size: 11px !important;
-  line-height: 1.25;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 !important;
+  min-height: 20px !important;
+  border: 0 !important;
+  background: transparent !important;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
   cursor: pointer;
+  text-align: left;
+  box-shadow: none !important;
 }
 
-.sec-asset-clean {
+.sec-scope-inline-trigger:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.sec-scope-inline-mode {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-muted, rgba(148, 163, 184, 0.14));
+  color: var(--text-secondary, var(--muted));
+  font-size: 11.5px;
+}
+
+.sec-tab-alert-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(220, 38, 38, 0.14);
+  color: #dc2626;
   font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
-.sec-cat-pill.active,
-.sec-cat-pill:hover:not(:disabled) {
+.sec-more-filters-btn {
+  padding: 5px 11px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.sec-more-filters-btn.active {
   border-color: var(--accent, #2563eb);
+  background: var(--accent-soft, rgba(37, 99, 235, 0.1));
+  color: var(--accent-text, var(--accent, #2563eb));
+}
+
+.sec-clear-findings-link {
+  padding: 0 4px !important;
+  font-size: 12px !important;
+  white-space: nowrap;
+}
+
+.sec-more-filters-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+  background: var(--bg-subtle, rgba(148, 163, 184, 0.04));
+}
+
+.sec-active-filters-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+  font-size: 12px;
+}
+
+.sec-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
   background: var(--accent-soft, rgba(37, 99, 235, 0.12));
   color: var(--accent-text, var(--accent, #2563eb));
-}
-
-.sec-cat-pill.is-crit strong {
-  color: #dc2626;
-}
-
-.sec-cat-pill.is-high strong {
-  color: #ea580c;
-}
-
-.sec-badge-danger {
-  background: rgba(220, 38, 38, 0.15);
-  color: #dc2626;
-}
-
-.sec-active-asset-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--accent-soft, rgba(37, 99, 235, 0.14));
-  color: var(--accent-text, var(--accent, #2563eb));
+  font-size: 12px;
 }
 
 .sec-chip-clear {
@@ -4275,6 +4797,57 @@ defineExpose({ refresh })
   background: transparent;
   color: inherit;
   cursor: pointer;
+}
+
+.sec-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sec-count-text {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-name-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sec-meta-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.sec-cve-code {
+  font-size: 11.5px;
+  color: var(--text-secondary, var(--muted));
+}
+
+.sec-ai-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #7c3aed;
+}
+
+.sec-pkg-count-text {
+  font-size: 12px;
+  color: var(--accent-text, var(--accent, #2563eb));
+  font-variant-numeric: tabular-nums;
+}
+
+.sec-channel-off-hint {
+  font-size: 12px;
+}
+
+.sec-progress-asset {
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .sec-subtabs {
@@ -4386,13 +4959,15 @@ defineExpose({ refresh })
   align-items: flex-start;
   gap: 3px;
   width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
+  padding: 0 !important;
+  min-height: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
   text-align: left;
   color: inherit;
   cursor: pointer;
   font-weight: inherit;
+  box-shadow: none !important;
 }
 
 .sec-vuln-trigger:hover:not(:disabled) {
@@ -4541,6 +5116,9 @@ defineExpose({ refresh })
 
 .status-pill.sec-st-open i {
   background: #eab308;
+}
+.status-pill.sec-st-warn i {
+  background: #d97706;
 }
 .status-pill.sec-st-failed i {
   background: #dc2626;
@@ -4791,6 +5369,21 @@ defineExpose({ refresh })
   border-color: var(--accent, #2563eb);
 }
 
+.sec-status-strip.is-warn {
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.sec-warn-text {
+  color: #b45309;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+:root[data-theme='dark'] .sec-warn-text {
+  color: #fbbf24;
+}
+
 .sec-status-strip-row {
   display: flex;
   align-items: center;
@@ -4814,13 +5407,6 @@ defineExpose({ refresh })
   font-weight: 500;
 }
 
-.sec-status-scope-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
 .sec-status-strip-actions {
   display: flex;
   align-items: center;
@@ -4831,11 +5417,6 @@ defineExpose({ refresh })
 .sec-status-strip-actions .inline-link {
   padding: 0 !important;
   font-size: 12px !important;
-}
-
-.sec-scope-sep {
-  opacity: 0.35;
-  flex-shrink: 0;
 }
 
 .sec-progress-bar-track {
@@ -4951,35 +5532,22 @@ defineExpose({ refresh })
 }
 
 .sec-plan-trigger-btn {
-  padding: 3px 9px !important;
+  padding: 3px 10px !important;
   min-height: 26px;
   font-size: 12px !important;
   border-color: var(--accent, #2563eb);
   color: var(--accent-text, var(--accent, #2563eb));
 }
 
-.sec-clear-findings-btn {
-  padding: 3px 9px !important;
-  min-height: 26px;
-  font-size: 12px !important;
-  color: var(--danger, #dc2626);
-}
-
 .sec-pkg-head-line {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 
 .sec-pkg-title-btn {
   width: auto !important;
-}
-
-.sec-pkg-count-badge {
-  background: rgba(37, 99, 235, 0.12);
-  color: var(--accent-text, var(--accent, #2563eb));
-  font-weight: 600;
 }
 
 .sec-expand-cves-btn {
@@ -5121,12 +5689,127 @@ defineExpose({ refresh })
   font-size: 12.5px;
 }
 
-.sec-concurrency-row {
+.sec-scope-dialog {
+  width: min(640px, calc(100vw - 24px));
+}
+
+.sec-scope-body {
+  gap: 18px;
+}
+
+.sec-scope-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sec-scope-section + .sec-scope-section {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+
+.sec-scope-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sec-scope-section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sec-preset-custom-note {
+  font-size: 12px;
+}
+
+.sec-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sec-preset-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  white-space: normal;
+  height: auto;
+}
+
+.sec-preset-option strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sec-preset-option span {
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.sec-preset-option:hover:not(:disabled) {
+  border-color: var(--accent, #2563eb);
+}
+
+.sec-preset-option.active {
+  border-color: var(--accent, #2563eb);
+  background: var(--accent-soft, rgba(37, 99, 235, 0.08));
+  box-shadow: 0 0 0 1px var(--accent, #2563eb);
+}
+
+.sec-scope-advanced {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle, var(--border));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sec-advanced-toggle {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 2px 0 !important;
+  min-height: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary, var(--muted));
+  cursor: pointer;
+  box-shadow: none !important;
+}
+
+.sec-advanced-toggle:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.sec-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sec-advanced-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 4px;
+  gap: 12px;
 }
 
 .sec-concurrency-field {
@@ -5135,16 +5818,176 @@ defineExpose({ refresh })
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
+  margin: 0;
 }
 
 .sec-concurrency-field input {
   width: 72px;
 }
 
-.sec-concurrency-presets {
+.sec-report-body {
+  gap: 14px;
+}
+
+.sec-report-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+}
+
+.sec-plan-metric.is-warn strong {
+  color: #b45309;
+}
+
+:root[data-theme='dark'] .sec-plan-metric.is-warn strong {
+  color: #fbbf24;
+}
+
+.sec-report-warning-banner {
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+:root[data-theme='dark'] .sec-report-warning-banner {
+  color: #fde68a;
+}
+
+.sec-report-assets {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sec-report-asset {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle, var(--border));
+}
+
+.sec-report-asset:first-child {
+  padding-top: 4px;
+  border-top: 0;
+}
+
+.sec-report-asset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sec-report-asset-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.sec-report-asset-title .muted {
+  font-size: 12px;
+}
+
+.sec-report-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+}
+
+.sec-report-asset-err {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.sec-audit-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sec-audit-check-row {
+  display: grid;
+  grid-template-columns: 140px auto 1fr;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12.5px;
+  padding: 4px 0;
+}
+
+.sec-audit-check-name {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.sec-audit-check-detail {
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.sec-audit-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sec-audit-pill.is-passed,
+.sec-audit-pill.is-verified {
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+}
+
+:root[data-theme='dark'] .sec-audit-pill.is-passed,
+:root[data-theme='dark'] .sec-audit-pill.is-verified {
+  color: #4ade80;
+}
+
+.sec-audit-pill.is-finding,
+.sec-audit-pill.is-failed {
+  background: rgba(220, 38, 38, 0.14);
+  color: #dc2626;
+}
+
+:root[data-theme='dark'] .sec-audit-pill.is-finding,
+:root[data-theme='dark'] .sec-audit-pill.is-failed {
+  color: #f87171;
+}
+
+.sec-audit-pill.is-warning,
+.sec-audit-pill.is-partial {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+:root[data-theme='dark'] .sec-audit-pill.is-warning,
+:root[data-theme='dark'] .sec-audit-pill.is-partial {
+  color: #fbbf24;
+}
+
+.sec-audit-pill.is-skipped {
+  background: var(--bg-muted, rgba(148, 163, 184, 0.16));
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .sec-audit-check-row {
+    grid-template-columns: 1fr auto;
+  }
+  .sec-audit-check-detail {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 960px) {
@@ -5154,7 +5997,8 @@ defineExpose({ refresh })
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .sec-notify-channels-grid,
-  .sec-trigger-checks {
+  .sec-trigger-checks,
+  .sec-preset-grid {
     grid-template-columns: 1fr;
   }
 }

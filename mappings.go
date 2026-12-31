@@ -230,9 +230,9 @@ func (m *MappingManager) Views(ctx context.Context) ([]MappingView, error) {
 	if err != nil {
 		return nil, err
 	}
-	hosts := map[string]string{}
+	targetByID := map[string]Target{}
 	for _, t := range targets {
-		hosts[t.ID] = t.Host
+		targetByID[t.ID] = t
 	}
 	ips := localMappingIPs()
 	out := make([]MappingView, 0, len(records))
@@ -251,7 +251,18 @@ func (m *MappingManager) Views(ctx context.Context) ([]MappingView, error) {
 		if item.Scope == "loopback" {
 			v.AccessAddresses = append(v.AccessAddresses, net.JoinHostPort("127.0.0.1", fmt.Sprint(item.ListenPort)))
 		} else if item.Direction == "reverse" {
-			v.AccessAddresses = append(v.AccessAddresses, net.JoinHostPort(hosts[item.TargetID], fmt.Sprint(item.ListenPort)))
+			target := targetByID[item.TargetID]
+			if isTunnelAgentSSHTarget(target.TunnelID, target.Host) {
+				if live, ok := m.store.tunnelHub().snapshot(target.TunnelID); ok && len(live.Meta.LocalIPs) > 0 {
+					for _, ip := range live.Meta.LocalIPs {
+						v.AccessAddresses = append(v.AccessAddresses, net.JoinHostPort(ip, fmt.Sprint(item.ListenPort)))
+					}
+				} else {
+					v.AccessAddresses = append(v.AccessAddresses, net.JoinHostPort(target.Host, fmt.Sprint(item.ListenPort)))
+				}
+			} else {
+				v.AccessAddresses = append(v.AccessAddresses, net.JoinHostPort(target.Host, fmt.Sprint(item.ListenPort)))
+			}
 		} else {
 			for _, ip := range ips {
 				v.AccessAddresses = append(v.AccessAddresses, net.JoinHostPort(ip, fmt.Sprint(item.ListenPort)))
@@ -422,12 +433,12 @@ func (m *MappingManager) run(ctx context.Context, r *mappingRun, selected record
 			go func(c net.Conn) {
 				defer streams.Done()
 				defer func() { <-slots; <-m.streams; m.mu.Lock(); r.connections--; m.mu.Unlock() }()
-				m.pipe(ctx, r, client, c)
+				m.pipe(ctx, r, selected, client, c)
 			}(conn)
 		}
 	}
 }
-func (m *MappingManager) pipe(ctx context.Context, r *mappingRun, client *ssh.Client, in net.Conn) {
+func (m *MappingManager) pipe(ctx context.Context, r *mappingRun, selected record, client *ssh.Client, in net.Conn) {
 	defer in.Close()
 	stopIn := context.AfterFunc(ctx, func() { in.Close() })
 	defer stopIn()
@@ -437,7 +448,13 @@ func (m *MappingManager) pipe(ctx context.Context, r *mappingRun, client *ssh.Cl
 	var out net.Conn
 	var err error
 	if r.config.Direction == "local" {
-		out, err = client.DialContext(dialCtx, "tcp", address)
+		// 反连通道内置 SSH 目标（agent.internal）本身就是通道主机，本地转发直走外层隧道，
+		// 避免内层再套一层 SSH 隧道，同时兼容已部署的旧版反连客户端。
+		if isTunnelAgentSSHTarget(selected.TunnelID, selected.Host) {
+			out, err = m.store.dialTunnelTCP(dialCtx, selected.TunnelID, address)
+		} else {
+			out, err = client.DialContext(dialCtx, "tcp", address)
+		}
 	} else {
 		out, err = (&net.Dialer{}).DialContext(dialCtx, "tcp", address)
 	}

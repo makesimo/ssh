@@ -94,9 +94,14 @@ func (s *Store) putMapping(ctx context.Context, in Mapping, source string, creat
 	}
 	key := "local"
 	if in.Direction == "reverse" {
-		key = "remote:" + strings.ToLower(target.Host)
+		hostKey := strings.ToLower(target.Host)
 		if ip := net.ParseIP(target.Host); ip != nil {
-			key = "remote:" + ip.String()
+			hostKey = ip.String()
+		}
+		if target.TunnelID != "" {
+			key = "remote:tunnel:" + target.TunnelID + ":" + hostKey
+		} else {
+			key = "remote:" + hostKey
 		}
 	}
 	if create {

@@ -16,7 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const securityLinuxProbeCommand = `uname -s; printf '\n__SG_SEC_OS__\n'; cat /etc/os-release 2>/dev/null; printf '\n__SG_SEC_KERNEL__\n'; uname -r; printf '\n__SG_SEC_PKG_MGR__\n'; if command -v dpkg-query >/dev/null 2>&1; then echo dpkg; dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\n' 2>/dev/null; printf '\n__SG_SEC_UPGRADES__\n'; LC_ALL=C apt-get -s upgrade 2>/dev/null | grep '^Inst ' || true; elif command -v apk >/dev/null 2>&1; then echo apk; apk info -v 2>/dev/null; printf '\n__SG_SEC_UPGRADES__\n'; apk version -l '<' 2>/dev/null || true; elif command -v rpm >/dev/null 2>&1; then echo rpm; rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' 2>/dev/null; printf '\n__SG_SEC_UPGRADES__\n'; (dnf -q check-update 2>/dev/null || yum -q check-update 2>/dev/null || true) | head -n 400; fi; printf '\n__SG_SEC_SSHD__\n'; grep -Ehv '^\s*(#|$)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true; printf '\n__SG_SEC_USERS__\n'; awk -F: '($3 == 0 && $1 != "root") {print "UID0:" $1}' /etc/passwd 2>/dev/null || true; awk -F: '($2 == "" ) {print "EMPTY_PASS:" $1}' /etc/shadow 2>/dev/null || true; printf '\n__SG_SEC_PORTS__\n'; (ss -tuln 2>/dev/null || netstat -tuln 2>/dev/null || true) | head -n 120; printf '\n__SG_SEC_END__\n'`
+const securityLinuxProbeCommand = `uname -s; printf '\n__SG_SEC_OS__\n'; cat /etc/os-release 2>/dev/null; printf '\n__SG_SEC_KERNEL__\n'; uname -r; printf '\n__SG_SEC_PKG_MGR__\n'; if command -v dpkg-query >/dev/null 2>&1; then echo dpkg; dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\n' 2>/dev/null; printf '\n__SG_SEC_UPGRADES__\n'; LC_ALL=C apt-get -s upgrade 2>/dev/null | grep '^Inst ' || true; elif command -v apk >/dev/null 2>&1; then echo apk; apk info -v 2>/dev/null; printf '\n__SG_SEC_UPGRADES__\n'; apk version -l '<' 2>/dev/null || true; elif command -v rpm >/dev/null 2>&1; then echo rpm; rpm -qa --qf '%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' 2>/dev/null; printf '\n__SG_SEC_UPGRADES__\n'; (dnf -q check-update 2>/dev/null || yum -q check-update 2>/dev/null || true) | head -n 400; fi; printf '\n__SG_SEC_SSHD__\n'; grep -Ehv '^\s*(#|$)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true; printf '\n__SG_SEC_USERS__\n'; awk -F: '($3 == 0 && $1 != "root") {print "UID0:" $1}' /etc/passwd 2>/dev/null || true; awk -F: '($2 == "" ) {print "EMPTY_PASS:" $1}' /etc/shadow 2>/dev/null || true; printf '\n__SG_SEC_PORTS__\n'; (ss -tuln 2>/dev/null || netstat -tuln 2>/dev/null || true) | head -n 120; printf '\n__SG_SEC_META__\n'; if [ -r /etc/ssh/sshd_config ]; then echo 'READABLE_SSHD=1'; else echo 'READABLE_SSHD=0'; fi; if [ -r /etc/shadow ]; then echo 'READABLE_SHADOW=1'; else echo 'READABLE_SHADOW=0'; fi; printf 'UID=%s\n' "$(id -u 2>/dev/null || echo unknown)"; printf '\n__SG_SEC_END__\n'`
 
 const securityWindowsProbeScript = `$ErrorActionPreference='SilentlyContinue'
 [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
@@ -73,6 +73,10 @@ type hostSecuritySnapshot struct {
 	WinGuestEnabled    bool
 	LoginUser          string
 	LoginAuthType      string
+	MetaSeen           bool
+	SSHDReadable       bool
+	ShadowReadable     bool
+	EffectiveUID       string
 }
 
 func (sc *SecurityCenterManager) startScheduler(web *Web) {
@@ -191,7 +195,7 @@ func (web *Web) runSecurityInspectionWithScope(ctx context.Context, triggerType 
 		run.Status = "failed"
 		run.Summary = "读取安全源失败：" + err.Error()
 		_ = web.store.finishSecurityRun(ctx, run)
-		sc.finishProgress(run.Summary, 0, 1, 0)
+		sc.finishProgress(run.Summary, 0, 1, 0, 0)
 		return run, err
 	}
 
@@ -291,16 +295,31 @@ func (web *Web) runSecurityInspectionWithScope(ctx context.Context, triggerType 
 	var inspectedAssets int
 	var failedAssets []string
 	var allFindings []SecurityFinding
+	var assetAudits []SecurityAssetAudit
+	totalCustomRules := 0
+	for _, src := range customSources {
+		totalCustomRules += len(src.Rules)
+	}
 
 	// 1. Gateway self-baseline inspection
 	if runGateway {
 		sc.updateProgress("gateway", "SSH Gateway 网关自身", "正在检查网关自身安全基线（主密码、HTTPS、来源限制、Legacy SSH）...", inspectedAssets, len(failedAssets), len(allFindings), "正在检查：SSH Gateway 网关自身基线")
-		gwFindings, gwErr := web.inspectGatewayBaseline(ctx)
+		gwFindings, gwAudit, gwErr := web.inspectGatewayBaseline(ctx)
 		if gwErr != nil {
 			failedAssets = append(failedAssets, "网关基线: "+gwErr.Error())
+			assetAudits = append(assetAudits, SecurityAssetAudit{
+				AssetType: "gateway",
+				AssetID:   "gateway",
+				AssetName: "SSH Gateway 网关自身",
+				Status:    "failed",
+				OSDistro:  "SSH Gateway",
+				Error:     gwErr.Error(),
+			})
 			sc.updateProgress("gateway", "SSH Gateway 网关自身", "网关基线检查失败", inspectedAssets, len(failedAssets), len(allFindings), "网关基线检查失败："+gwErr.Error())
 		} else {
 			gwFindings = filterFindingsByCheckScope(gwFindings, checkScope)
+			gwAudit.FindingCount = len(gwFindings)
+			assetAudits = append(assetAudits, gwAudit)
 			inspectedAssets++
 			_ = web.store.upsertAssetFindings(ctx, run.ID, "gateway", "gateway", gwFindings)
 			allFindings = append(allFindings, gwFindings...)
@@ -380,7 +399,7 @@ func (web *Web) runSecurityInspectionWithScope(ctx context.Context, triggerType 
 				resMu.Unlock()
 				sc.updateProgress(job.phase, job.assetName, fmt.Sprintf("并发 %d 路巡检中：%s", workers, job.assetName), curDone, curFail, curFind, fmt.Sprintf("正在巡检%s：%s", job.label, job.assetName))
 
-				itemFindings, itemErr := web.inspectSSHAsset(ctx, sc, job.assetType, job.assetID, job.assetName, osvSource, customSources, kevMap, checkScope)
+				itemFindings, itemAudit, itemErr := web.inspectSSHAsset(ctx, sc, job.assetType, job.assetID, job.assetName, osvSource, customSources, kevMap, checkScope)
 
 				resMu.Lock()
 				if itemErr != nil {
@@ -389,12 +408,20 @@ func (web *Web) runSecurityInspectionWithScope(ctx context.Context, triggerType 
 						errPrefix = "通道 " + job.assetName
 					}
 					failedAssets = append(failedAssets, fmt.Sprintf("%s: %s", errPrefix, itemErr.Error()))
+					assetAudits = append(assetAudits, SecurityAssetAudit{
+						AssetType: job.assetType,
+						AssetID:   job.assetID,
+						AssetName: job.assetName,
+						Status:    "failed",
+						Error:     itemErr.Error(),
+					})
 					doneNow, failNow, findNow := inspectedAssets, len(failedAssets), len(allFindings)
 					resMu.Unlock()
 					sc.updateProgress(job.phase, job.assetName, fmt.Sprintf("连接或采集失败：%s", job.assetName), doneNow, failNow, findNow, fmt.Sprintf("%s巡检失败：%s（%s）", job.label, job.assetName, itemErr.Error()))
 					return
 				}
 				inspectedAssets++
+				assetAudits = append(assetAudits, itemAudit)
 				_ = web.store.upsertAssetFindings(ctx, run.ID, job.assetType, job.assetID, itemFindings)
 				allFindings = append(allFindings, itemFindings...)
 				doneNow, failNow, findNow := inspectedAssets, len(failedAssets), len(allFindings)
@@ -429,6 +456,34 @@ func (web *Web) runSecurityInspectionWithScope(ctx context.Context, triggerType 
 		}
 	}
 
+	sort.Slice(assetAudits, func(i, j int) bool {
+		if assetAudits[i].AssetType == "gateway" && assetAudits[j].AssetType != "gateway" {
+			return true
+		}
+		if assetAudits[i].AssetType != "gateway" && assetAudits[j].AssetType == "gateway" {
+			return false
+		}
+		return assetAudits[i].AssetName < assetAudits[j].AssetName
+	})
+
+	totalWarnings := 0
+	for _, a := range assetAudits {
+		totalWarnings += a.WarningCount
+	}
+	report := &SecurityRunReport{
+		PackageScope:  checkScope.PackageScope,
+		MinSeverity:   checkScope.MinSeverity,
+		KEVOnly:       checkScope.KEVOnly,
+		KEVCatalogLen: len(kevMap),
+		OSVEnabled:    osvSource != nil,
+		CustomRules:   totalCustomRules,
+		WarningCount:  totalWarnings,
+		Assets:        assetAudits,
+	}
+	run.WarningCount = totalWarnings
+	run.HasReport = true
+	run.Report = report
+
 	switch {
 	case len(failedAssets) > 0 && inspectedAssets == 0:
 		run.Status = "failed"
@@ -439,6 +494,9 @@ func (web *Web) runSecurityInspectionWithScope(ctx context.Context, triggerType 
 	}
 
 	summaryParts := []string{fmt.Sprintf("已巡检 %d 项资产，检出 %d 个风险项", inspectedAssets, len(allFindings))}
+	if totalWarnings > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("含 %d 项未完整核验", totalWarnings))
+	}
 	if len(failedAssets) > 0 {
 		limit := len(failedAssets)
 		if limit > 3 {
@@ -456,7 +514,7 @@ func (web *Web) runSecurityInspectionWithScope(ctx context.Context, triggerType 
 	web.store.logEvent("security-center", actorSource, fmt.Sprintf("安全巡检完成（%s）：%s", triggerType, run.Summary))
 	sc.updateProgress("notifying", "", "正在评估告警去重策略与通知推送...", inspectedAssets, len(failedAssets), len(allFindings), "")
 	web.evaluateAndSendInspectionNotifications(ctx, run, policy, failedAssets)
-	sc.finishProgress(run.Summary, inspectedAssets, len(failedAssets), len(allFindings))
+	sc.finishProgress(run.Summary, inspectedAssets, len(failedAssets), len(allFindings), totalWarnings)
 	return run, nil
 }
 
@@ -525,8 +583,15 @@ func (web *Web) selectTunnelsForPolicy(ctx context.Context, policy SecurityPolic
 	}
 }
 
-func (web *Web) inspectGatewayBaseline(ctx context.Context) ([]SecurityFinding, error) {
+func (web *Web) inspectGatewayBaseline(ctx context.Context) ([]SecurityFinding, SecurityAssetAudit, error) {
 	var findings []SecurityFinding
+	audit := SecurityAssetAudit{
+		AssetType: "gateway",
+		AssetID:   "gateway",
+		AssetName: "SSH Gateway 网关自身",
+		Status:    "verified",
+		OSDistro:  "SSH Gateway",
+	}
 
 	mp := web.store.MasterPasswordStatus()
 	if !mp.Enabled {
@@ -546,11 +611,27 @@ func (web *Web) inspectGatewayBaseline(ctx context.Context) ([]SecurityFinding, 
 			FixKind:        "gateway_setting",
 			FixExplanation: "请在网关安全设置或 CLI 中启用主密码加密保护托管凭据。",
 		})
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:          "gw_master_pwd",
+			Status:       "finding",
+			FindingCount: 1,
+			DetailCode:   "gw_master_pwd_off",
+			Detail:       "master_password.enabled = false",
+		})
+	} else {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "gw_master_pwd",
+			Status:     "passed",
+			DetailCode: "gw_master_pwd_on",
+			Detail:     "master_password.enabled = true",
+		})
 	}
 
+	httpOriginFinding := false
 	if web.publicOrigin != nil && web.publicOrigin.Scheme == "http" {
 		host := web.publicOrigin.Hostname()
 		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+			httpOriginFinding = true
 			findings = append(findings, SecurityFinding{
 				Fingerprint:    "gateway:self:baseline:GW-BASE-HTTP-ORIGIN",
 				AssetType:      "gateway",
@@ -567,7 +648,28 @@ func (web *Web) inspectGatewayBaseline(ctx context.Context) ([]SecurityFinding, 
 				FixKind:        "gateway_setting",
 				FixExplanation: "配置 HTTPS 反向代理并将网关外部来源更新为 https:// 地址。",
 			})
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:          "gw_public_origin",
+				Status:       "finding",
+				FindingCount: 1,
+				DetailCode:   "gw_origin_http",
+				Args:         []string{web.publicOrigin.String()},
+				Detail:       "public_origin = " + web.publicOrigin.String(),
+			})
 		}
+	}
+	if !httpOriginFinding {
+		originStr := "localhost"
+		if web.publicOrigin != nil && web.publicOrigin.String() != "" {
+			originStr = web.publicOrigin.String()
+		}
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "gw_public_origin",
+			Status:     "passed",
+			DetailCode: "gw_origin_ok",
+			Args:       []string{originStr},
+			Detail:     "public_origin = " + originStr,
+		})
 	}
 
 	targets, err := web.store.List(ctx)
@@ -580,12 +682,14 @@ func (web *Web) inspectGatewayBaseline(ctx context.Context) ([]SecurityFinding, 
 				activeGlobal++
 			}
 		}
+		enabledCount := 0
 		var unrestrictedNames []string
 		var legacyTargets []string
 		for _, t := range targets {
 			if !t.Enabled {
 				continue
 			}
+			enabledCount++
 			if t.SourceMode != "private" && len(t.AllowedSources) == 0 && activeGlobal == 0 {
 				unrestrictedNames = append(unrestrictedNames, t.Name)
 			} else {
@@ -619,6 +723,22 @@ func (web *Web) inspectGatewayBaseline(ctx context.Context) ([]SecurityFinding, 
 				FixCommand:     "gateway:restrict-private-sources",
 				FixExplanation: "确认后将未限制来源网段的目标服务器批量收敛为“仅内网/回环网段（private）”访问模式。",
 			})
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:          "gw_open_sources",
+				Status:       "finding",
+				FindingCount: 1,
+				DetailCode:   "gw_sources_open",
+				Args:         []string{strconv.Itoa(len(unrestrictedNames)), strconv.Itoa(enabledCount)},
+				Detail:       strings.Join(unrestrictedNames, ", "),
+			})
+		} else {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:        "gw_open_sources",
+				Status:     "passed",
+				DetailCode: "gw_sources_ok",
+				Args:       []string{strconv.Itoa(enabledCount)},
+				Detail:     fmt.Sprintf("checked %d enabled targets", enabledCount),
+			})
 		}
 		if len(legacyTargets) > 0 {
 			findings = append(findings, SecurityFinding{
@@ -637,10 +757,27 @@ func (web *Web) inspectGatewayBaseline(ctx context.Context) ([]SecurityFinding, 
 				FixKind:        "gateway_setting",
 				FixExplanation: "升级目标主机 OpenSSH 后，在目标服务器编辑页关闭“兼容旧版 SSH 算法”。",
 			})
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:          "gw_legacy_ssh",
+				Status:       "finding",
+				FindingCount: 1,
+				DetailCode:   "gw_legacy_found",
+				Args:         []string{strconv.Itoa(len(legacyTargets)), strconv.Itoa(enabledCount)},
+				Detail:       strings.Join(legacyTargets, ", "),
+			})
+		} else {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:        "gw_legacy_ssh",
+				Status:     "passed",
+				DetailCode: "gw_legacy_ok",
+				Args:       []string{strconv.Itoa(enabledCount)},
+				Detail:     fmt.Sprintf("checked %d enabled targets", enabledCount),
+			})
 		}
 	}
 
-	return findings, nil
+	audit.FindingCount = len(findings)
+	return findings, audit, nil
 }
 
 func (web *Web) dialSecurityAssetSSH(ctx context.Context, assetType, assetID string) (*ssh.Client, bool, string, string, error) {
@@ -790,13 +927,13 @@ func (web *Web) inspectSSHAsset(
 	customSources []SecuritySource,
 	kevMap map[string]SecurityKEVEntry,
 	checkScope SecurityCheckScope,
-) ([]SecurityFinding, error) {
+) ([]SecurityFinding, SecurityAssetAudit, error) {
 	opCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
 	client, isWin, loginUser, loginAuthType, err := web.dialSecurityAssetSSH(opCtx, assetType, assetID)
 	if err != nil {
-		return nil, err
+		return nil, SecurityAssetAudit{}, err
 	}
 	defer client.Close()
 
@@ -806,7 +943,7 @@ func (web *Web) inspectSSHAsset(
 	}
 	rawOut, err := runSSHCommand(opCtx, client, probeCmd, 2<<20)
 	if err != nil && strings.TrimSpace(rawOut) == "" {
-		return nil, fmt.Errorf("执行主机安全采集失败：%w", err)
+		return nil, SecurityAssetAudit{}, fmt.Errorf("执行主机安全采集失败：%w", err)
 	}
 
 	snap := parseHostSecuritySnapshot(rawOut, isWin)
@@ -817,20 +954,165 @@ func (web *Web) inspectSSHAsset(
 		sc.updateProgress("", assetName, fmt.Sprintf("已采集 %s（%d 个软件包），正在比对漏洞库与基线...", assetName, len(snap.Packages)), -1, -1, -1, "")
 	}
 
+	audit := SecurityAssetAudit{
+		AssetType:         assetType,
+		AssetID:           assetID,
+		AssetName:         assetName,
+		Status:            "verified",
+		OSDistro:          snap.DistroPretty,
+		Kernel:            snap.Kernel,
+		PkgManager:        snap.PkgManager,
+		LoginUser:         loginUser,
+		CollectedPackages: len(snap.Packages),
+	}
+
 	var findings []SecurityFinding
 
 	// 1. Deterministic Host Baseline Checks
 	if checkScope.HostBaseline {
-		findings = append(findings, evaluateHostBaseline(assetType, assetID, assetName, snap)...)
+		baseFindings := evaluateHostBaseline(assetType, assetID, assetName, snap)
+		findings = append(findings, baseFindings...)
+		if snap.IsWindows {
+			if len(baseFindings) > 0 {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:          "win_baseline",
+					Status:       "finding",
+					FindingCount: len(baseFindings),
+					DetailCode:   "win_baseline_findings",
+					Args:         []string{strconv.Itoa(len(baseFindings))},
+				})
+			} else {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:        "win_baseline",
+					Status:     "passed",
+					DetailCode: "win_baseline_passed",
+				})
+			}
+		} else {
+			sshdReadable := snap.SSHDReadable
+			shadowReadable := snap.ShadowReadable
+			if !snap.MetaSeen {
+				sshdReadable = strings.TrimSpace(snap.SSHDRaw) != ""
+				shadowReadable = strings.EqualFold(loginUser, "root")
+			}
+			sshFindings := 0
+			acctFindings := 0
+			for _, f := range baseFindings {
+				if strings.HasPrefix(f.VulnID, "SSH-BASE-") {
+					sshFindings++
+				} else if strings.HasPrefix(f.VulnID, "HOST-BASE-") {
+					acctFindings++
+				}
+			}
+			if !sshdReadable {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:        "ssh_baseline",
+					Status:     "warning",
+					DetailCode: "sshd_unreadable",
+					Args:       []string{defaultIfEmpty(loginUser, "unknown")},
+					Detail:     "unable to read /etc/ssh/sshd_config",
+				})
+			} else if sshFindings > 0 {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:          "ssh_baseline",
+					Status:       "finding",
+					FindingCount: sshFindings,
+					DetailCode:   "sshd_findings",
+					Args:         []string{strconv.Itoa(sshFindings)},
+				})
+			} else {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:        "ssh_baseline",
+					Status:     "passed",
+					DetailCode: "sshd_passed",
+				})
+			}
+
+			if acctFindings > 0 {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:          "account_baseline",
+					Status:       "finding",
+					FindingCount: acctFindings,
+					DetailCode:   "accounts_findings",
+					Args:         []string{strconv.Itoa(acctFindings)},
+				})
+			} else if !shadowReadable {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:        "account_baseline",
+					Status:     "warning",
+					DetailCode: "shadow_unreadable",
+					Args:       []string{defaultIfEmpty(loginUser, "unknown")},
+					Detail:     "unable to read /etc/shadow without root privileges",
+				})
+			} else {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:        "account_baseline",
+					Status:     "passed",
+					DetailCode: "accounts_passed",
+				})
+			}
+		}
+	} else {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "host_baseline",
+			Status:     "skipped",
+			DetailCode: "check_disabled",
+		})
 	}
 
 	// 2. OSV.dev Package Vulnerability Matching (Linux distros)
-	if !snap.IsWindows && checkScope.OSVPackages && osvSource != nil && len(snap.Packages) > 0 {
+	if snap.IsWindows {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "osv_packages",
+			Status:     "skipped",
+			DetailCode: "osv_windows_na",
+		})
+	} else if !checkScope.OSVPackages || osvSource == nil {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "osv_packages",
+			Status:     "skipped",
+			DetailCode: "osv_disabled",
+		})
+	} else if len(snap.Packages) == 0 {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "osv_packages",
+			Status:     "warning",
+			DetailCode: "osv_no_packages",
+			Detail:     "no installed packages collected from dpkg/rpm/apk",
+		})
+	} else {
 		eco := osvEcosystemForDistro(snap.DistroID, snap.DistroVersion, snap.DistroPretty)
+		audit.OSVEcosystem = eco
 		scopedPkgs := filterPackagesByCheckScope(snap.Packages, checkScope)
-		if eco != "" && len(scopedPkgs) > 0 {
+		if eco == "" {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:        "osv_packages",
+				Status:     "warning",
+				DetailCode: "osv_unsupported_distro",
+				Args:       []string{defaultIfEmpty(snap.DistroPretty, "Linux")},
+				Detail:     "distro not mapped to an OSV ecosystem",
+			})
+		} else if len(scopedPkgs) == 0 {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:        "osv_packages",
+				Status:     "warning",
+				DetailCode: "osv_no_matched_pkgs",
+				Args:       []string{strconv.Itoa(len(snap.Packages))},
+				Detail:     "no packages matched configured package_scope",
+			})
+		} else {
+			audit.AnalyzedPackages = len(scopedPkgs)
 			osvVulns, osvErr := sc.queryOSVForPackages(opCtx, osvSource.URL, eco, scopedPkgs)
-			if osvErr == nil {
+			if osvErr != nil {
+				audit.Checks = append(audit.Checks, SecurityAuditCheck{
+					Key:        "osv_packages",
+					Status:     "warning",
+					DetailCode: "osv_query_failed",
+					Args:       []string{truncateString(osvErr.Error(), 180)},
+					Detail:     osvErr.Error(),
+				})
+			} else {
+				osvCount := 0
 				for pkgName, vulns := range osvVulns {
 					pkgInfo := snap.PackageMap[pkgName]
 					for _, v := range vulns {
@@ -885,14 +1167,44 @@ func (web *Web) inspectSSHAsset(
 							continue
 						}
 						findings = append(findings, finding)
+						osvCount++
 					}
+				}
+				if osvCount > 0 {
+					audit.Checks = append(audit.Checks, SecurityAuditCheck{
+						Key:          "osv_packages",
+						Status:       "finding",
+						FindingCount: osvCount,
+						DetailCode:   "osv_findings",
+						Args:         []string{strconv.Itoa(len(scopedPkgs)), strconv.Itoa(len(snap.Packages)), eco, strconv.Itoa(osvCount)},
+					})
+				} else {
+					audit.Checks = append(audit.Checks, SecurityAuditCheck{
+						Key:        "osv_packages",
+						Status:     "passed",
+						DetailCode: "osv_passed",
+						Args:       []string{strconv.Itoa(len(scopedPkgs)), strconv.Itoa(len(snap.Packages)), eco},
+					})
 				}
 			}
 		}
 	}
 
 	// 3. Pending distro security-pocket upgrades not already covered by OSV
-	if !snap.IsWindows && checkScope.DistroUpgrades {
+	if snap.IsWindows || !checkScope.DistroUpgrades {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "distro_upgrades",
+			Status:     "skipped",
+			DetailCode: "check_disabled",
+		})
+	} else if snap.PkgManager == "" {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "distro_upgrades",
+			Status:     "warning",
+			DetailCode: "upgrades_no_pkg_mgr",
+			Detail:     "no supported package manager found",
+		})
+	} else {
 		coveredPkgs := make(map[string]bool)
 		for _, f := range findings {
 			if f.PackageName != "" {
@@ -905,6 +1217,7 @@ func (web *Web) inspectSSHAsset(
 				customAllow[strings.ToLower(strings.TrimSpace(n))] = true
 			}
 		}
+		upgradeCount := 0
 		for _, p := range snap.Packages {
 			if !p.SecurityRepo || p.CandidateVer == "" || coveredPkgs[p.Name] {
 				continue
@@ -938,11 +1251,45 @@ func (web *Web) inspectSSHAsset(
 				FixCommand:       fixCmd,
 				FixExplanation:   fixExp,
 			})
+			upgradeCount++
+		}
+		if upgradeCount > 0 {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:          "distro_upgrades",
+				Status:       "finding",
+				FindingCount: upgradeCount,
+				DetailCode:   "upgrades_findings",
+				Args:         []string{snap.PkgManager, strconv.Itoa(upgradeCount)},
+			})
+		} else {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:        "distro_upgrades",
+				Status:     "passed",
+				DetailCode: "upgrades_passed",
+				Args:       []string{snap.PkgManager},
+			})
 		}
 	}
 
 	// 4. Custom Security Sources (URL & Inline JSON Rules)
-	if checkScope.CustomRules {
+	totalCustomRules := 0
+	for _, src := range customSources {
+		totalCustomRules += len(src.Rules)
+	}
+	if !checkScope.CustomRules {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "custom_rules",
+			Status:     "skipped",
+			DetailCode: "check_disabled",
+		})
+	} else if totalCustomRules == 0 {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "custom_rules",
+			Status:     "skipped",
+			DetailCode: "custom_no_rules",
+		})
+	} else {
+		customCount := 0
 		for _, src := range customSources {
 			for _, rule := range src.Rules {
 				if matched, finding := evaluateCustomRule(assetType, assetID, assetName, src.ID, rule, snap); matched {
@@ -950,12 +1297,78 @@ func (web *Web) inspectSSHAsset(
 						enrichFindingWithKEV(&finding, kevMap)
 					}
 					findings = append(findings, finding)
+					customCount++
 				}
 			}
 		}
+		if customCount > 0 {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:          "custom_rules",
+				Status:       "finding",
+				FindingCount: customCount,
+				DetailCode:   "custom_findings",
+				Args:         []string{strconv.Itoa(totalCustomRules), strconv.Itoa(customCount)},
+			})
+		} else {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:        "custom_rules",
+				Status:     "passed",
+				DetailCode: "custom_passed",
+				Args:       []string{strconv.Itoa(totalCustomRules)},
+			})
+		}
 	}
 
-	return filterFindingsByCheckScope(findings, checkScope), nil
+	// 5. CISA KEV Cross-Reference Check
+	if !checkScope.CISAKEV {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "cisa_kev",
+			Status:     "skipped",
+			DetailCode: "check_disabled",
+		})
+	} else if len(kevMap) == 0 {
+		audit.Checks = append(audit.Checks, SecurityAuditCheck{
+			Key:        "cisa_kev",
+			Status:     "warning",
+			DetailCode: "kev_catalog_empty",
+			Detail:     "local CISA KEV catalog is empty; sync the CISA KEV feed first",
+		})
+	} else {
+		kevHits := 0
+		for _, f := range findings {
+			if f.IsKEV {
+				kevHits++
+			}
+		}
+		if kevHits > 0 {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:          "cisa_kev",
+				Status:       "finding",
+				FindingCount: kevHits,
+				DetailCode:   "kev_findings",
+				Args:         []string{strconv.Itoa(kevHits), strconv.Itoa(len(kevMap))},
+			})
+		} else {
+			audit.Checks = append(audit.Checks, SecurityAuditCheck{
+				Key:        "cisa_kev",
+				Status:     "passed",
+				DetailCode: "kev_passed",
+				Args:       []string{strconv.Itoa(len(kevMap))},
+			})
+		}
+	}
+
+	filtered := filterFindingsByCheckScope(findings, checkScope)
+	audit.FindingCount = len(filtered)
+	for _, ch := range audit.Checks {
+		if ch.Status == "warning" {
+			audit.WarningCount++
+		}
+	}
+	if audit.WarningCount > 0 {
+		audit.Status = "partial"
+	}
+	return filtered, audit, nil
 }
 
 func enrichFindingWithKEV(f *SecurityFinding, kevMap map[string]SecurityKEVEntry) {
@@ -1035,6 +1448,18 @@ func parseHostSecuritySnapshot(raw string, isWinHint bool) hostSecuritySnapshot 
 		case "__SG_SEC_WIN_SMB1__":
 			if strings.Contains(strings.ToLower(line), "enabled") {
 				snap.WinSMB1Enabled = true
+			}
+		case "__SG_SEC_META__":
+			snap.MetaSeen = true
+			if k, v, ok := strings.Cut(line, "="); ok {
+				switch strings.TrimSpace(k) {
+				case "READABLE_SSHD":
+					snap.SSHDReadable = strings.TrimSpace(v) == "1"
+				case "READABLE_SHADOW":
+					snap.ShadowReadable = strings.TrimSpace(v) == "1"
+				case "UID":
+					snap.EffectiveUID = strings.TrimSpace(v)
+				}
 			}
 		}
 	}
@@ -1644,7 +2069,7 @@ func (web *Web) RemediateSecurityFinding(ctx context.Context, actorSource, findi
 		kevMap, _ = web.store.loadKEVMap(ctx)
 	}
 
-	verifyFindings, verifyErr := web.inspectSSHAsset(ctx, sc, finding.AssetType, finding.AssetID, finding.AssetName, osvSource, customSources, kevMap, defaultSecurityCheckScope())
+	verifyFindings, _, verifyErr := web.inspectSSHAsset(ctx, sc, finding.AssetType, finding.AssetID, finding.AssetName, osvSource, customSources, kevMap, defaultSecurityCheckScope())
 	verifyAt := time.Now().UTC().Format(time.RFC3339)
 	if verifyErr != nil {
 		outLog := strings.TrimSpace(cleanOut + "\n\n[自动复检提示] 修复命令已执行成功，但二次复检采集未完成：" + verifyErr.Error())
@@ -1712,7 +2137,7 @@ func (web *Web) remediateGatewayFinding(ctx context.Context, actorSource string,
 	}
 
 	web.store.logEvent("gateway", actorSource, fmt.Sprintf("安全中心已收敛公网来源限制：%d 台目标设为仅内网访问", len(updated)))
-	gwFindings, _ := web.inspectGatewayBaseline(ctx)
+	gwFindings, _, _ := web.inspectGatewayBaseline(ctx)
 	_ = web.store.upsertAssetFindings(ctx, finding.RunID, "gateway", "gateway", gwFindings)
 	stillOpen := false
 	for _, gf := range gwFindings {
@@ -1936,6 +2361,7 @@ func (web *Web) securityCenterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/security-center/inspect", web.administrator(web.runAdhocSecurityInspection))
 	mux.HandleFunc("GET /api/security-center/runs", web.administrator(web.listSecurityRuns))
+	mux.HandleFunc("GET /api/security-center/runs/{id}", web.administrator(web.getSecurityRun))
 
 	mux.HandleFunc("GET /api/security-center/findings", web.administrator(web.listSecurityFindings))
 	mux.HandleFunc("DELETE /api/security-center/findings", web.administrator(web.clearSecurityFindingsHandler))
@@ -2170,6 +2596,15 @@ func (web *Web) listSecurityRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, 200, map[string]any{"items": items})
+}
+
+func (web *Web) getSecurityRun(w http.ResponseWriter, r *http.Request) {
+	run, err := web.store.GetSecurityRun(r.Context(), r.PathValue("id"))
+	if err != nil {
+		machineFailure(w, err)
+		return
+	}
+	jsonResponse(w, 200, map[string]any{"run": run})
 }
 
 func (web *Web) listSecurityFindings(w http.ResponseWriter, r *http.Request) {

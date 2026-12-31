@@ -111,22 +111,63 @@ type SecurityPolicyInput struct {
 	AIModelID       string   `json:"ai_model_id,omitempty"`
 }
 
+type SecurityAuditCheck struct {
+	Key          string   `json:"key"`
+	Status       string   `json:"status"` // "passed" | "finding" | "warning" | "skipped"
+	FindingCount int      `json:"finding_count,omitempty"`
+	DetailCode   string   `json:"detail_code,omitempty"`
+	Args         []string `json:"args,omitempty"`
+	Detail       string   `json:"detail,omitempty"`
+}
+
+type SecurityAssetAudit struct {
+	AssetType         string               `json:"asset_type"` // "gateway" | "target" | "tunnel"
+	AssetID           string               `json:"asset_id"`
+	AssetName         string               `json:"asset_name"`
+	Status            string               `json:"status"` // "verified" | "partial" | "failed"
+	OSDistro          string               `json:"os_distro,omitempty"`
+	Kernel            string               `json:"kernel,omitempty"`
+	PkgManager        string               `json:"pkg_manager,omitempty"`
+	OSVEcosystem      string               `json:"osv_ecosystem,omitempty"`
+	LoginUser         string               `json:"login_user,omitempty"`
+	CollectedPackages int                  `json:"collected_packages,omitempty"`
+	AnalyzedPackages  int                  `json:"analyzed_packages,omitempty"`
+	FindingCount      int                  `json:"finding_count"`
+	WarningCount      int                  `json:"warning_count"`
+	Error             string               `json:"error,omitempty"`
+	Checks            []SecurityAuditCheck `json:"checks"`
+}
+
+type SecurityRunReport struct {
+	PackageScope  string               `json:"package_scope,omitempty"`
+	MinSeverity   string               `json:"min_severity,omitempty"`
+	KEVOnly       bool                 `json:"kev_only,omitempty"`
+	KEVCatalogLen int                  `json:"kev_catalog_len"`
+	OSVEnabled    bool                 `json:"osv_enabled"`
+	CustomRules   int                  `json:"custom_rules"`
+	WarningCount  int                  `json:"warning_count"`
+	Assets        []SecurityAssetAudit `json:"assets"`
+}
+
 type SecurityRun struct {
-	ID            string `json:"id"`
-	PolicyID      string `json:"policy_id,omitempty"`
-	PolicyName    string `json:"policy_name,omitempty"`
-	TriggerType   string `json:"trigger_type"` // "manual" | "scheduled"
-	Status        string `json:"status"`       // "running" | "completed" | "partial" | "failed"
-	AssetCount    int    `json:"asset_count"`
-	FindingCount  int    `json:"finding_count"`
-	CriticalCount int    `json:"critical_count"`
-	HighCount     int    `json:"high_count"`
-	MediumCount   int    `json:"medium_count"`
-	LowCount      int    `json:"low_count"`
-	KEVCount      int    `json:"kev_count"`
-	Summary       string `json:"summary,omitempty"`
-	StartedAt     string `json:"started_at"`
-	FinishedAt    string `json:"finished_at,omitempty"`
+	ID            string             `json:"id"`
+	PolicyID      string             `json:"policy_id,omitempty"`
+	PolicyName    string             `json:"policy_name,omitempty"`
+	TriggerType   string             `json:"trigger_type"` // "manual" | "scheduled"
+	Status        string             `json:"status"`       // "running" | "completed" | "partial" | "failed"
+	AssetCount    int                `json:"asset_count"`
+	FindingCount  int                `json:"finding_count"`
+	WarningCount  int                `json:"warning_count"`
+	CriticalCount int                `json:"critical_count"`
+	HighCount     int                `json:"high_count"`
+	MediumCount   int                `json:"medium_count"`
+	LowCount      int                `json:"low_count"`
+	KEVCount      int                `json:"kev_count"`
+	Summary       string             `json:"summary,omitempty"`
+	HasReport     bool               `json:"has_report"`
+	Report        *SecurityRunReport `json:"report,omitempty"`
+	StartedAt     string             `json:"started_at"`
+	FinishedAt    string             `json:"finished_at,omitempty"`
 }
 
 type SecurityFinding struct {
@@ -285,12 +326,14 @@ CREATE TABLE IF NOT EXISTS security_runs (
  status TEXT NOT NULL,
  asset_count INTEGER NOT NULL DEFAULT 0,
  finding_count INTEGER NOT NULL DEFAULT 0,
+ warning_count INTEGER NOT NULL DEFAULT 0,
  critical_count INTEGER NOT NULL DEFAULT 0,
  high_count INTEGER NOT NULL DEFAULT 0,
  medium_count INTEGER NOT NULL DEFAULT 0,
  low_count INTEGER NOT NULL DEFAULT 0,
  kev_count INTEGER NOT NULL DEFAULT 0,
  summary TEXT NOT NULL DEFAULT '',
+ report_json TEXT NOT NULL DEFAULT '',
  started_at TEXT NOT NULL,
  finished_at TEXT NOT NULL DEFAULT ''
 );
@@ -369,6 +412,9 @@ CREATE TABLE IF NOT EXISTS security_ai_cache (
 );
 `)
 	if err != nil {
+		return err
+	}
+	if err := s.ensureSecurityRunColumns(); err != nil {
 		return err
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -1134,12 +1180,48 @@ VALUES(?, ?, ?, ?, ?, ?)`, run.ID, run.PolicyID, run.PolicyName, run.TriggerType
 	return run, err
 }
 
+func (s *Store) ensureSecurityRunColumns() error {
+	rows, err := s.db.Query(`PRAGMA table_info(security_runs)`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil {
+			cols[strings.ToLower(name)] = true
+		}
+	}
+	rows.Close()
+	if !cols["warning_count"] {
+		if _, err := s.db.Exec(`ALTER TABLE security_runs ADD COLUMN warning_count INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !cols["report_json"] {
+		if _, err := s.db.Exec(`ALTER TABLE security_runs ADD COLUMN report_json TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) finishSecurityRun(ctx context.Context, run SecurityRun) error {
 	if run.FinishedAt == "" {
 		run.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE security_runs SET status=?, asset_count=?, finding_count=?, critical_count=?, high_count=?, medium_count=?, low_count=?, kev_count=?, summary=?, finished_at=? WHERE id=?`,
-		run.Status, run.AssetCount, run.FindingCount, run.CriticalCount, run.HighCount, run.MediumCount, run.LowCount, run.KEVCount, run.Summary, run.FinishedAt, run.ID)
+	reportJSON := ""
+	if run.Report != nil {
+		if b, err := json.Marshal(run.Report); err == nil {
+			reportJSON = string(b)
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE security_runs SET status=?, asset_count=?, finding_count=?, warning_count=?, critical_count=?, high_count=?, medium_count=?, low_count=?, kev_count=?, summary=?, report_json=?, finished_at=? WHERE id=?`,
+		run.Status, run.AssetCount, run.FindingCount, run.WarningCount, run.CriticalCount, run.HighCount, run.MediumCount, run.LowCount, run.KEVCount, run.Summary, reportJSON, run.FinishedAt, run.ID)
 	return err
 }
 
@@ -1147,7 +1229,7 @@ func (s *Store) ListSecurityRuns(ctx context.Context, limit int) ([]SecurityRun,
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, policy_id, policy_name, trigger_type, status, asset_count, finding_count, critical_count, high_count, medium_count, low_count, kev_count, summary, started_at, finished_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, policy_id, policy_name, trigger_type, status, asset_count, finding_count, warning_count, critical_count, high_count, medium_count, low_count, kev_count, summary, CASE WHEN report_json <> '' THEN 1 ELSE 0 END, started_at, finished_at
 FROM security_runs ORDER BY started_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -1156,12 +1238,36 @@ FROM security_runs ORDER BY started_at DESC LIMIT ?`, limit)
 	out := []SecurityRun{}
 	for rows.Next() {
 		var r SecurityRun
-		if err := rows.Scan(&r.ID, &r.PolicyID, &r.PolicyName, &r.TriggerType, &r.Status, &r.AssetCount, &r.FindingCount, &r.CriticalCount, &r.HighCount, &r.MediumCount, &r.LowCount, &r.KEVCount, &r.Summary, &r.StartedAt, &r.FinishedAt); err != nil {
+		var hasReport int
+		if err := rows.Scan(&r.ID, &r.PolicyID, &r.PolicyName, &r.TriggerType, &r.Status, &r.AssetCount, &r.FindingCount, &r.WarningCount, &r.CriticalCount, &r.HighCount, &r.MediumCount, &r.LowCount, &r.KEVCount, &r.Summary, &hasReport, &r.StartedAt, &r.FinishedAt); err != nil {
 			return nil, err
 		}
+		r.HasReport = hasReport != 0
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) GetSecurityRun(ctx context.Context, id string) (SecurityRun, error) {
+	var r SecurityRun
+	var reportJSON string
+	err := s.db.QueryRowContext(ctx, `SELECT id, policy_id, policy_name, trigger_type, status, asset_count, finding_count, warning_count, critical_count, high_count, medium_count, low_count, kev_count, summary, report_json, started_at, finished_at
+FROM security_runs WHERE id = ?`, strings.TrimSpace(id)).
+		Scan(&r.ID, &r.PolicyID, &r.PolicyName, &r.TriggerType, &r.Status, &r.AssetCount, &r.FindingCount, &r.WarningCount, &r.CriticalCount, &r.HighCount, &r.MediumCount, &r.LowCount, &r.KEVCount, &r.Summary, &reportJSON, &r.StartedAt, &r.FinishedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SecurityRun{}, fail(404, "巡检记录不存在")
+	}
+	if err != nil {
+		return SecurityRun{}, err
+	}
+	if strings.TrimSpace(reportJSON) != "" {
+		var rep SecurityRunReport
+		if err := json.Unmarshal([]byte(reportJSON), &rep); err == nil {
+			r.HasReport = true
+			r.Report = &rep
+		}
+	}
+	return r, nil
 }
 
 func (s *Store) upsertAssetFindings(ctx context.Context, runID, assetType, assetID string, assetFindings []SecurityFinding) error {
